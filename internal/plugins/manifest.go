@@ -7,7 +7,6 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -15,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -84,6 +82,20 @@ func AllPlatforms() []Platform {
 	}
 
 	return platforms
+}
+
+// PlatformFor returns the platform with the given operating system, CPU
+// architecture and C library, written the way the manifest names them. The C
+// library is empty for every platform that is not a Linux one. It reports false
+// when there is no such platform.
+func PlatformFor(os, arch, libc string) (Platform, bool) {
+	for _, info := range knownPlatforms {
+		if info.os == os && info.arch == arch && info.libc == libc {
+			return info.platform, true
+		}
+	}
+
+	return "", false
 }
 
 // info returns the parts of the platform, or the zero value for an unknown one.
@@ -298,11 +310,15 @@ var compileSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 })
 
 // decodeDocument decodes data into generic values, with numbers kept as
-// json.Number, or reports that data is not valid JSON.
+// json.Number, or reports that data is not valid JSON or has a duplicate key.
 func decodeDocument(data []byte) (any, error) {
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return nil, &ValidationError{Errors: []string{fmt.Sprintf("manifest is not valid JSON: %v", err)}}
+	}
+
+	if err := RejectDuplicateKeys(data); err != nil {
+		return nil, &ValidationError{Errors: []string{err.Error()}}
 	}
 
 	return document, nil
@@ -333,11 +349,11 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	}
 
 	if err := schema.Validate(instance); err != nil {
-		var schemaErr *jsonschema.ValidationError
-		if !errors.As(err, &schemaErr) {
-			return nil, err
+		if problems := SchemaProblems(err); problems != nil {
+			return nil, &ValidationError{Errors: problems}
 		}
-		return nil, &ValidationError{Errors: collectSchemaErrors(schemaErr)}
+
+		return nil, err
 	}
 
 	var manifest Manifest
@@ -387,26 +403,25 @@ func (m *Manifest) Name() string {
 
 // semanticErrors runs the checks that JSON Schema cannot express.
 func (m *Manifest) semanticErrors() []string {
-	var found problemList
+	var found ProblemList
 
 	commandNames := make(map[string]string, len(m.Commands))
 
 	for i, command := range m.Commands {
 		commandPath := itemPath("", "commands", i)
 
-		found.checkUnique(commandNames, command.Name, commandPath, "name", "command name")
+		found.CheckUnique(commandNames, command.Name, commandPath, "name", "command name")
 
 		if command.Timeout != "" {
-			timeout, err := time.ParseDuration(command.Timeout)
-			if err != nil || timeout <= 0 {
-				found.addf("%s.timeout: %q must be a Go duration greater than zero, for example \"30s\" or \"10m\"", commandPath, command.Timeout)
+			if err := CheckTimeout(command.Timeout); err != nil {
+				found.Addf("%s.timeout: %v", commandPath, err)
 			}
 		}
 
 		exitCodes := make(map[string]string, len(command.ExitCodes))
 
 		for j, exitCode := range command.ExitCodes {
-			found.checkUnique(exitCodes, strconv.Itoa(exitCode.Code), itemPath(commandPath, "exitCodes", j), "code", "exit code")
+			found.CheckUnique(exitCodes, strconv.Itoa(exitCode.Code), itemPath(commandPath, "exitCodes", j), "code", "exit code")
 		}
 
 		flagNames := make(map[string]string, len(command.Flags))
@@ -416,9 +431,9 @@ func (m *Manifest) semanticErrors() []string {
 			flagPath := itemPath(commandPath, "flags", j)
 
 			if slices.Contains(reservedFlagNames, flag.Name) {
-				found.addf("%s.name: flag %q collides with a flag owned by the CLI", flagPath, flag.Name)
+				found.Addf("%s.name: flag %q collides with a flag owned by the CLI", flagPath, flag.Name)
 			}
-			found.checkUnique(flagNames, flag.Name, flagPath, "name", "flag name")
+			found.CheckUnique(flagNames, flag.Name, flagPath, "name", "flag name")
 			found.checkFlagMetadata(flagPath, flag)
 
 			if flag.Shorthand == "" {
@@ -426,9 +441,9 @@ func (m *Manifest) semanticErrors() []string {
 			}
 
 			if slices.Contains(reservedFlagShorthands, flag.Shorthand) {
-				found.addf("%s.shorthand: shorthand %q collides with a shorthand owned by the CLI", flagPath, flag.Shorthand)
+				found.Addf("%s.shorthand: shorthand %q collides with a shorthand owned by the CLI", flagPath, flag.Shorthand)
 			}
-			found.checkUnique(flagShorthands, flag.Shorthand, flagPath, "shorthand", "shorthand")
+			found.CheckUnique(flagShorthands, flag.Shorthand, flagPath, "shorthand", "shorthand")
 		}
 
 		if command.Permissions == nil {
@@ -438,7 +453,7 @@ func (m *Manifest) semanticErrors() []string {
 		scopeNames := make(map[string]string, len(command.Permissions.Scopes))
 
 		for j, scope := range command.Permissions.Scopes {
-			found.checkUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
+			found.CheckUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
 		}
 
 		secretPaths := make(map[string]string, len(command.Permissions.Secrets))
@@ -447,7 +462,7 @@ func (m *Manifest) semanticErrors() []string {
 			secretPath := itemPath(commandPath+".permissions", "secrets", j)
 
 			if first, duplicate := secretPaths[strings.ToLower(secret.Path)]; duplicate {
-				found.addf("%s.path: duplicate secret path %q, already used by %s", secretPath, secret.Path, first)
+				found.Addf("%s.path: duplicate secret path %q, already used by %s", secretPath, secret.Path, first)
 				continue
 			}
 
@@ -459,7 +474,7 @@ func (m *Manifest) semanticErrors() []string {
 				return strings.HasPrefix(env.Name, prefix)
 			})
 			if reserved {
-				found.addf("%s.name: %q uses a prefix reserved by the CLI (%s)",
+				found.Addf("%s.name: %q uses a prefix reserved by the CLI (%s)",
 					itemPath(commandPath+".permissions", "env", j), env.Name, strings.Join(reservedEnvPrefixes, ", "))
 			}
 		}
@@ -552,30 +567,30 @@ func flagValueKey(flagType FlagType, value string) (string, bool) {
 
 // checkFlagMetadata adds a problem for every default, enum or required value of
 // the flag at path that does not fit the flag type or contradicts another one.
-func (p *problemList) checkFlagMetadata(path string, flag Flag) {
+func (p *ProblemList) checkFlagMetadata(path string, flag Flag) {
 	if flag.Required && flag.Default != "" {
-		p.addf("%s.default: flag %q is required, so it cannot also have a default, remove the default or set required to false", path, flag.Name)
+		p.Addf("%s.default: flag %q is required, so it cannot also have a default, remove the default or set required to false", path, flag.Name)
 	}
 
 	switch flag.Type {
 	case FlagTypeBool:
 		if flag.Required {
-			p.addf("%s.required: a bool flag cannot be required, remove required or use another flag type", path)
+			p.Addf("%s.required: a bool flag cannot be required, remove required or use another flag type", path)
 		}
 
 		if len(flag.Enum) > 0 {
-			p.addf("%s.enum: a bool flag cannot have an enum, remove the enum or use another flag type", path)
+			p.Addf("%s.enum: a bool flag cannot have an enum, remove the enum or use another flag type", path)
 		}
 	case FlagTypeStringArray:
 		if flag.Default != "" {
-			p.addf("%s.default: a stringArray flag cannot have a default, remove the default", path)
+			p.Addf("%s.default: a stringArray flag cannot have a default, remove the default", path)
 		}
 	case FlagTypeString, FlagTypeInt, FlagTypeFloat:
 	}
 
 	if flag.Default != "" && flag.Type != FlagTypeStringArray {
 		if problem := flagValueProblem(flag.Type, flag.Default); problem != "" {
-			p.addf("%s.default: %q %s", path, flag.Default, problem)
+			p.Addf("%s.default: %q %s", path, flag.Default, problem)
 		}
 	}
 
@@ -589,7 +604,7 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 
 	for i, value := range flag.Enum {
 		if problem := flagValueProblem(flag.Type, value); problem != "" {
-			p.addf("%s.enum[%d]: %q %s", path, i, value, problem)
+			p.Addf("%s.enum[%d]: %q %s", path, i, value, problem)
 			continue
 		}
 
@@ -599,7 +614,7 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 		}
 
 		if first, duplicate := firstWithValue[key]; duplicate {
-			p.addf("%s.enum[%d]: duplicate enum value %q, it is the same number as %q in %s.enum[%d]", path, i, value, flag.Enum[first], path, first)
+			p.Addf("%s.enum[%d]: duplicate enum value %q, it is the same number as %q in %s.enum[%d]", path, i, value, flag.Enum[first], path, first)
 			continue
 		}
 
@@ -607,6 +622,6 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 	}
 
 	if flag.Default != "" && len(flag.Enum) > 0 && !slices.Contains(flag.Enum, flag.Default) {
-		p.addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
+		p.Addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
 	}
 }
