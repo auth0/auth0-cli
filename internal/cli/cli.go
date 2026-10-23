@@ -66,6 +66,17 @@ type cli struct {
 	// The transport of the Management API clients, so a command can see or keep their requests.
 	transport *switchableTransport
 
+	// The access token and tenant domain of the session that
+	// setupWithAuthentication opened, kept in memory only, so that a plugin run
+	// can hand the token to its proxy without reading the keyring again. They are
+	// empty until a session was set up. The token must never be printed.
+	accessToken   string
+	sessionDomain string
+
+	// The names of the installed plugins that a core command shadows, with the
+	// plugin ID, see registerPluginCommands.
+	shadowedPlugins map[string]string
+
 	Config config.Config
 }
 
@@ -246,6 +257,10 @@ func (c *cli) initManagementClients(domain, accessToken string) error {
 
 	c.api = auth0.NewAPI(api)
 	c.apiv3 = auth0.NewAPIV3(apiv3)
+
+	// Kept in memory only, so a plugin run can hand the session to its proxy.
+	c.accessToken = accessToken
+	c.sessionDomain = domain
 
 	return nil
 }
