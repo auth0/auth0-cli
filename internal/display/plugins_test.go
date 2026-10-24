@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,25 +171,31 @@ func TestPluginListView(t *testing.T) {
 			name:     "empty",
 			entry:    PluginListEntry{},
 			wantRow:  []string{"", "", "no", "", "0 B"},
-			wantJSON: `{"id":"","name":"","version":"","stability":"","pinned":false,"previous":"","sizeBytes":0}`,
+			wantJSON: `{"id":"","name":"","version":"","stability":"","pinned":false,"previous":"","sizeBytes":0,"linked":false}`,
 		},
 		{
 			name:     "pinned with a previous version",
 			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "2.0.0", Stability: "stable", Pinned: true, Previous: "1.0.0", SizeBytes: 90_500_000},
 			wantRow:  []string{"auth0/checkmate", "2.0.0", "yes", "1.0.0", "90.5 MB"},
-			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"2.0.0","stability":"stable","pinned":true,"previous":"1.0.0","sizeBytes":90500000}`,
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"2.0.0","stability":"stable","pinned":true,"previous":"1.0.0","sizeBytes":90500000,"linked":false}`,
 		},
 		{
 			name:     "a beta has its tag after the version",
 			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "1.0.0-beta.2", Stability: "beta", Previous: "1.0.0-beta.1", SizeBytes: 1536},
 			wantRow:  []string{"auth0/checkmate", "1.0.0-beta.2 [beta]", "no", "1.0.0-beta.1", "1.5 kB"},
 			wantCSV:  []string{"auth0/checkmate", "1.0.0-beta.2", "no", "1.0.0-beta.1", "1.5 kB", "beta"},
-			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0-beta.2","stability":"beta","pinned":false,"previous":"1.0.0-beta.1","sizeBytes":1536}`,
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0-beta.2","stability":"beta","pinned":false,"previous":"1.0.0-beta.1","sizeBytes":1536,"linked":false}`,
 		},
 		{
 			name:    "hostile text is cleaned in the row",
 			entry:   PluginListEntry{ID: "auth0/" + hostilePluginText, Version: hostilePluginText, Previous: hostilePluginText, SizeBytes: 1536},
 			wantRow: []string{"auth0/" + cleanPluginText, cleanPluginText, "no", cleanPluginText, "1.5 kB"},
+		},
+		{
+			name:     "a linked plugin",
+			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "2.0.0", Linked: true},
+			wantRow:  []string{"auth0/checkmate", "2.0.0", "no", "", "0 B"},
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"2.0.0","stability":"","pinned":false,"previous":"","sizeBytes":0,"linked":true}`,
 		},
 	}
 
@@ -217,6 +224,13 @@ func TestPluginListView(t *testing.T) {
 			assert.Equal(t, test.entry, decoded)
 		})
 	}
+}
+
+func TestPluginListView_LinkedColumn(t *testing.T) {
+	view := &pluginListView{PluginListEntry: PluginListEntry{ID: "auth0/checkmate", Version: "2.0.0", Linked: true}, withLinked: true}
+
+	assert.Equal(t, []string{"ID", "Version", "Pinned", "Previous", "Size", "Linked"}, view.AsTableHeader())
+	assert.Equal(t, []string{"auth0/checkmate", "2.0.0", "no", "", "0 B", "yes"}, view.AsTableRow())
 }
 
 func TestPluginChangeView(t *testing.T) {
@@ -304,6 +318,26 @@ func TestPluginInfoView(t *testing.T) {
 				{"INSTALLED", "1.0.0"},
 				{"DEPRECATED", "Unmaintained (use auth0/other instead)"},
 				{"APPROVED TENANTS", "acme.us.auth0.com, other.us.auth0.com (different permissions)"},
+			},
+		},
+		{
+			name:   "a linked plugin",
+			mutate: func(d *PluginDetails) { d.Linked = true },
+			want: [][]string{
+				{"ID", ansi.Faint("auth0/checkmate")},
+				{"VERSION", "2.0.0"},
+				{"DESCRIPTION", "Audits a tenant"},
+				{"OWNER", "Tools https://example.com/bugs"},
+				{"HOMEPAGE", "https://example.com/checkmate"},
+				{"REQUIRES", "auth0-cli >=1.38.0"},
+				{"PLATFORMS", "darwin-arm64, linux-x64"},
+				{"PERMISSIONS", "2 scopes, 1 host, 0 file paths, 0 environment variables"},
+				{"PERMISSIONS HASH", "sha256:aaa"},
+				{"VERSIONS", "2.0.0 (latest), 1.1.0 (revoked), 1.0.0"},
+				{"INSTALLED", "1.0.0"},
+				{"DEPRECATED", "Unmaintained (use auth0/other instead)"},
+				{"APPROVED TENANTS", "acme.us.auth0.com, other.us.auth0.com (different permissions)"},
+				{"LINKED", "yes, a local build runs in place of any installed copy"},
 			},
 		},
 		{
@@ -407,7 +441,7 @@ func TestPluginInfoView(t *testing.T) {
 		view := &pluginInfoView{PluginDetails: PluginDetails{Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}}}
 
 		assert.JSONEq(t, `{"id":"","version":"","stability":"","description":"","owner":{"team":"","bugs":""},"homepage":"","requires":"","platforms":null,
-			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0,"secrets":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[],
+			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0,"secrets":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[],"linked":false,
 			"secrets":null,"removedFields":{"anywhere":null,"paths":null},"commands":null}`, jsonOf(t, view))
 	})
 
@@ -817,6 +851,13 @@ func TestRenderer_PluginList(t *testing.T) {
 		assert.Equal(t, "ID,Version,Pinned,Previous,Size,Stability\nauth0/checkmate,2.0.0,yes,1.0.0,1.5 kB,stable\n", stdout.String())
 	})
 
+	t.Run("has the column of linked plugins only when a plugin is linked", func(t *testing.T) {
+		r, stdout, _ := pluginRenderer(OutputFormatCSV)
+		r.PluginList(append(slices.Clone(installed), PluginListEntry{ID: "auth0/mine", Version: "0.1.0", Linked: true}))
+
+		assert.Equal(t, "ID,Version,Pinned,Previous,Size,Linked,Stability\nauth0/checkmate,2.0.0,yes,1.0.0,1.5 kB,no,stable\nauth0/mine,0.1.0,no,,0 B,yes,stable\n", stdout.String())
+	})
+
 	t.Run("says when nothing is installed", func(t *testing.T) {
 		r, stdout, stderr := pluginRenderer("")
 		r.PluginList(nil)
@@ -911,7 +952,7 @@ func TestRenderer_PluginStability(t *testing.T) {
 
 		r, stdout, _ = pluginRenderer(OutputFormatJSONCompact)
 		r.PluginList([]PluginListEntry{{ID: "auth0/a", Version: "1.0.0-rc.1"}})
-		assert.JSONEq(t, `[{"id":"auth0/a","name":"","version":"1.0.0-rc.1","stability":"rc","pinned":false,"previous":"","sizeBytes":0}]`, stdout.String())
+		assert.JSONEq(t, `[{"id":"auth0/a","name":"","version":"1.0.0-rc.1","stability":"rc","pinned":false,"previous":"","sizeBytes":0,"linked":false}]`, stdout.String())
 
 		r, stdout, _ = pluginRenderer(OutputFormatJSON)
 		r.PluginInfo(PluginDetails{ID: "auth0/a", Version: "1.0.0-alpha.3", Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}})
