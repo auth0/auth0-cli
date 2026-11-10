@@ -12,10 +12,13 @@ type PluginProblem struct {
 }
 
 // PluginValidation is the result of checking a plugin manifest. Problems is empty,
-// and not null, when the manifest is valid.
+// and not null, when the manifest is valid. Warnings are things that do not make
+// the manifest invalid but that a person should fix, and are also empty, and not
+// null, when there are none.
 type PluginValidation struct {
 	Valid    bool            `json:"valid"`
 	Problems []PluginProblem `json:"problems"`
+	Warnings []string        `json:"warnings"`
 }
 
 // PluginLinkResult is the result of linking a local build of a plugin. Banner is
@@ -49,8 +52,13 @@ func (v *pluginProblemView) Object() any {
 
 // PluginValidation prints the result of checking a manifest. A person gets a
 // table of the problems, or a line when there are none, and JSON gets the result
-// as it is.
+// with the warnings. A person is not shown the warnings here, because the command
+// has already warned them on stderr.
 func (r *Renderer) PluginValidation(result PluginValidation) {
+	if result.Warnings == nil {
+		result.Warnings = []string{}
+	}
+
 	switch {
 	case r.Format == OutputFormatJSON:
 		r.JSONResult(result)
