@@ -11,6 +11,7 @@ func TestRenderer_PluginValidation(t *testing.T) {
 		{Path: "commands[0].name", Message: "does not match the pattern"},
 		{Path: "id", Message: "is required"},
 	}}
+	warned := PluginValidation{Valid: true, Problems: []PluginProblem{}, Warnings: []string{"scope read:clients still has the placeholder reason"}}
 	hostile := PluginValidation{Problems: []PluginProblem{{Path: "id", Message: hostilePluginText}}}
 	valid := PluginValidation{Valid: true, Problems: []PluginProblem{}}
 
@@ -25,13 +26,24 @@ func TestRenderer_PluginValidation(t *testing.T) {
 			name:       "JSON has the result",
 			format:     OutputFormatJSONCompact,
 			result:     invalid,
-			wantStdout: `{"valid":false,"problems":[{"path":"commands[0].name","message":"does not match the pattern"},{"path":"id","message":"is required"}]}`,
+			wantStdout: `{"valid":false,"problems":[{"path":"commands[0].name","message":"does not match the pattern"},{"path":"id","message":"is required"}],"warnings":[]}`,
 		},
 		{
 			name:       "JSON has an empty list, not null, when the manifest is valid",
 			format:     OutputFormatJSONCompact,
 			result:     valid,
-			wantStdout: `{"valid":true,"problems":[]}`,
+			wantStdout: `{"valid":true,"problems":[],"warnings":[]}`,
+		},
+		{
+			name:       "JSON has the warnings of a valid manifest",
+			format:     OutputFormatJSONCompact,
+			result:     warned,
+			wantStdout: `{"valid":true,"problems":[],"warnings":["scope read:clients still has the placeholder reason"]}`,
+		},
+		{
+			name:       "a person is not shown the warnings twice",
+			result:     warned,
+			wantStderr: "The plugin manifest is valid.",
 		},
 		{
 			name:       "a person is told when the manifest is valid",
