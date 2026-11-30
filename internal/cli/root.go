@@ -70,7 +70,8 @@ In agent mode the CLI:
     A bare 'auth0 login' still works but requires a human: the CLI emits the device
     verification URL and code as a JSON object on stdout, then waits while a person
     approves it in a browser.
-  • Exits 0 on success and 130 when interrupted; every other failure exits 1, so
+  • Exits 0 on success and 130 when interrupted. A plugin that ends with a non-zero
+    exit code makes the CLI exit with that code; every other failure exits 1, so
     scripts that treat any non-zero exit as failure keep working. The specific
     failure class (usage, auth, validation, not_found, conflict, rate_limit, api, plugin) is carried
     by the JSON error envelope's "code" field, not by the exit code.`
@@ -199,15 +200,35 @@ func Execute() {
 	cli.tracker.Wait(timeoutCtx) // No event should be tracked after this has run.
 
 	if err != nil {
-		if cli.wantsJSONError() {
-			cli.renderer.ErrorJSON(buildErrorEnvelope(err))
-		} else {
-			renderErrorMessage(cli.renderer, err)
-		}
-
-		instrumentation.ReportException(err)
-		os.Exit(exitCodeForError(err)) // nolint:gocritic
+		os.Exit(finishWithError(cli, err)) // nolint:gocritic
 	}
+}
+
+// reportException sends an error to crash reporting. It is a variable so that a
+// test can see whether an error was sent.
+var reportException = instrumentation.ReportException
+
+// finishWithError reports the error of the command and returns the exit code of the
+// process. In JSON and agent mode the error envelope goes to stderr. Otherwise the
+// error is printed for a human, except when a plugin exited with a non-zero code:
+// the plugin printed its own message then, and a line of the CLI would only repeat
+// it. That exit is the plugin's result and not a failure of the CLI, so it is not
+// sent to crash reporting either.
+func finishWithError(cli *cli, err error) int {
+	_, pluginExited := pluginExitCode(err)
+
+	switch {
+	case cli.wantsJSONError():
+		cli.renderer.ErrorJSON(buildErrorEnvelope(err))
+	case !pluginExited:
+		renderErrorMessage(cli.renderer, err)
+	}
+
+	if !pluginExited {
+		reportException(err)
+	}
+
+	return exitCodeForError(err)
 }
 
 // unknownSubcommandFromHelp detects a help request that carries an unknown
@@ -879,9 +900,18 @@ func resolveInstallIDForTracking(cli *cli) string {
 }
 
 func classifyCommandFailure(err error) map[string]string {
-	return map[string]string{
+	properties := map[string]string{
 		"success":      "false",
 		"error_class":  errorClass(err),
 		"error_reason": errorReason(err),
 	}
+
+	// A plugin that exits with a non-zero code is the outcome of the plugin and not
+	// an error of the CLI, so it is recorded with the exit code of the process.
+	if code, ok := pluginExitCode(err); ok {
+		properties["outcome"] = "plugin_exit"
+		properties["exit_code"] = strconv.Itoa(code)
+	}
+
+	return properties
 }
