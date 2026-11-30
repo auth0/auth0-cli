@@ -31,6 +31,9 @@ type rule struct {
 	path     string
 	segments []segment
 	anyOf    []string
+
+	// The field scopes also allow the call, but only on this rule.
+	fieldScopes []string
 }
 
 // Policy holds the scope rules and the secret fields of a registry index,
@@ -116,7 +119,7 @@ func compileRule(source registry.ScopeRule) rule {
 		}
 	}
 
-	return rule{method: source.Method, path: source.Path, segments: segments, anyOf: slices.Clone(source.AnyOf)}
+	return rule{method: source.Method, path: source.Path, segments: segments, anyOf: slices.Clone(source.AnyOf), fieldScopes: slices.Clone(source.FieldScopes)}
 }
 
 // compareRules orders rules so that, of two rules that match the same call, the
@@ -192,13 +195,16 @@ func (r *rule) matches(segments []string, equal func(a, b string) bool) bool {
 }
 
 // allowedBy reports whether the command declared at least one of the scopes that
-// allow the call.
+// allow the call: one of the alternatives, or one of the field scopes that this
+// rule lists. A field scope that another rule lists does not count.
 func (r *rule) allowedBy(declared map[string]struct{}) bool {
-	return slices.ContainsFunc(r.anyOf, func(scope string) bool {
+	declares := func(scope string) bool {
 		_, ok := declared[scope]
 
 		return ok
-	})
+	}
+
+	return slices.ContainsFunc(r.anyOf, declares) || slices.ContainsFunc(r.fieldScopes, declares)
 }
 
 // compileSecretPath compiles a pattern that the registry package validated.

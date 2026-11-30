@@ -73,6 +73,37 @@ type ScopeRule struct {
 	// AnyOf lists the scopes that allow the call. A plugin that declared at least
 	// one of them may make it.
 	AnyOf []string `json:"anyOf"`
+
+	// FieldScopes lists the scopes that also allow the call because they show more
+	// fields of the answer. A plugin that declared at least one of them, or one of
+	// the AnyOf scopes, may make the call. A field scope allows only the routes that
+	// list it.
+	FieldScopes []string `json:"fieldScopes,omitempty"`
+}
+
+// FieldScopeNames returns the scopes that some rule lists in FieldScopes and no
+// rule lists in AnyOf. These scopes only show more fields of calls that other
+// scopes already allow, so a consent screen can present them apart from the
+// scopes that open calls on their own.
+func (t ScopeTable) FieldScopeNames() map[string]struct{} {
+	names := make(map[string]struct{})
+	opening := make(map[string]struct{})
+
+	for _, rule := range t.Rules {
+		for _, scope := range rule.FieldScopes {
+			names[scope] = struct{}{}
+		}
+
+		for _, scope := range rule.AnyOf {
+			opening[scope] = struct{}{}
+		}
+	}
+
+	for scope := range opening {
+		delete(names, scope)
+	}
+
+	return names
 }
 
 // SecretFields lists the fields that the plugin proxy removes from every
@@ -438,7 +469,8 @@ func (t ScopeTable) problems() plugins.ProblemList {
 }
 
 // extraProblems runs the checks on the scope table that JSON Schema cannot
-// express: no dot segments, and no two rules for the same call.
+// express: no dot segments, no two rules for the same call, and no scope that is
+// both an alternative and a field scope of one rule.
 func (t ScopeTable) extraProblems() plugins.ProblemList {
 	var found plugins.ProblemList
 
@@ -457,6 +489,12 @@ func (t ScopeTable) extraProblems() plugins.ProblemList {
 
 			if strings.HasPrefix(segment, "{") {
 				segments[m] = "{}"
+			}
+		}
+
+		for m, scope := range rule.FieldScopes {
+			if slices.Contains(rule.AnyOf, scope) {
+				found.Addf("%s.fieldScopes[%d]: scope %q is also in anyOf, list it in only one of them", rulePath, m, scope)
 			}
 		}
 

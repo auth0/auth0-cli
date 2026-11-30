@@ -254,6 +254,63 @@ func TestRule_allowedBy(t *testing.T) {
 	}
 }
 
+func TestRule_allowedByAFieldScope(t *testing.T) {
+	r := rule{anyOf: []string{"read:connections"}, fieldScopes: []string{"read:connections_options", "read:connections_extra"}}
+	other := rule{anyOf: []string{"read:connections"}}
+
+	tests := []struct {
+		name     string
+		rule     rule
+		declared []string
+		want     bool
+	}{
+		{name: "the alternative", rule: r, declared: []string{"read:connections"}, want: true},
+		{name: "only a field scope", rule: r, declared: []string{"read:connections_options"}, want: true},
+		{name: "only the other field scope", rule: r, declared: []string{"read:connections_extra"}, want: true},
+		{name: "both kinds", rule: r, declared: []string{"read:connections", "read:connections_options"}, want: true},
+		{name: "a field scope that the rule does not list", rule: other, declared: []string{"read:connections_options"}},
+		{name: "a field scope in another case", rule: r, declared: []string{"READ:CONNECTIONS_OPTIONS"}},
+		{name: "an unrelated scope", rule: r, declared: []string{"read:clients"}},
+		{name: "nothing declared", rule: r},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, test.rule.allowedBy(scopeSet(test.declared...)))
+		})
+	}
+}
+
+func TestNewPolicy_CompilesFieldScopesIntoTheirOwnRule(t *testing.T) {
+	policy := testPolicy(t)
+
+	withField, ok := policy.match("GET", []string{"connections", "con_123"})
+	require.True(t, ok)
+	assert.Equal(t, []string{"read:connections"}, withField.anyOf)
+	assert.Equal(t, []string{"read:connections_options"}, withField.fieldScopes)
+
+	without, ok := policy.match("GET", []string{"connections"})
+	require.True(t, ok)
+	assert.Empty(t, without.fieldScopes)
+}
+
+func TestPolicy_ambiguousIgnoresFieldScopes(t *testing.T) {
+	// The rules overlap when letter case is ignored, and one of them has a field
+	// scope. The call must still be ambiguous, whatever the command declared.
+	policy, err := NewPolicy(indexWith([]registry.ScopeRule{
+		{Method: "GET", Path: "/api/v2/organizations/{id}/members", AnyOf: []string{"read:organization_members"}, FieldScopes: []string{"read:organization_members_extra"}},
+		{Method: "GET", Path: "/api/v2/organizations/name/{name}", AnyOf: []string{"read:organizations"}},
+	}, "client_secret"))
+	require.NoError(t, err)
+
+	segments := []string{"organizations", "NAME", "members"}
+	matched, ok := policy.match("GET", segments)
+	require.True(t, ok)
+
+	assert.True(t, policy.ambiguous("GET", segments, matched))
+	assert.False(t, policy.ambiguous("GET", []string{"organizations", "org_ABC", "members"}, matched))
+}
+
 func TestPolicy_isSecret(t *testing.T) {
 	policy := testPolicy(t)
 
