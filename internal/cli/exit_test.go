@@ -139,7 +139,8 @@ func TestErrorReason(t *testing.T) {
 func TestExitCodeForError(t *testing.T) {
 	// Exit codes are intentionally coarse: success is 0 and every failure class
 	// collapses to the generic code, so scripts that only distinguish success from
-	// failure keep working. The granular class lives in the JSON error envelope.
+	// failure keep working. The granular class lives in the JSON error envelope. The
+	// one exception is a plugin that exits by itself, which passes on its own code.
 	tests := []struct {
 		name     string
 		err      error
@@ -150,7 +151,15 @@ func TestExitCodeForError(t *testing.T) {
 		{name: "auth error", err: config.ErrInvalidToken, expected: exitGeneric},
 		{name: "server validation error", err: fakeManagementError{status: 400}, expected: exitGeneric},
 		{name: "local validation error", err: validationError{err: errors.New("bad payload")}, expected: exitGeneric},
-		{name: "plugin error", err: pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 7}, expected: exitGeneric},
+		{name: "plugin exit", err: pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 7}, expected: 7},
+		{name: "plugin timeout", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, expected: exitGeneric},
+		{name: "plugin interrupted", err: pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"}, expected: exitGeneric},
+		{name: "plugin not approved", err: pluginError{err: errors.New("not approved"), reason: "plugin_not_approved"}, expected: exitGeneric},
+		{name: "plugin start failed", err: pluginError{err: errors.New("no such file"), reason: "plugin_start_failed"}, expected: exitGeneric},
+		{name: "plugin timeout that carries a code", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout", exitCode: 9}, expected: exitGeneric},
+		{name: "wrapped plugin exit", err: fmt.Errorf("wrap: %w", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 3}), expected: 3},
+		{name: "wrapped usage error", err: fmt.Errorf("wrap: %w", usageError{err: errors.New("bad flag")}), expected: exitGeneric},
+		{name: "context canceled", err: context.Canceled, expected: exitGeneric},
 		{name: "not found error", err: fakeManagementError{status: 404}, expected: exitGeneric},
 		{name: "rate limit error", err: fakeManagementError{status: 429}, expected: exitGeneric},
 		{name: "api error", err: fakeManagementError{status: 500}, expected: exitGeneric},
@@ -162,6 +171,64 @@ func TestExitCodeForError(t *testing.T) {
 			assert.Equal(t, test.expected, exitCodeForError(test.err))
 		})
 	}
+}
+
+// TestPluginExitCode covers how the exit code of a plugin becomes the exit code of
+// the process: a code in 1..255 is passed on unchanged, and a code that the
+// operating system would cut to its low byte is mapped so it never becomes 0.
+func TestPluginExitCode(t *testing.T) {
+	tests := []struct {
+		name     string
+		code     int
+		expected int
+	}{
+		{name: "one", code: 1, expected: 1},
+		{name: "three", code: 3, expected: 3},
+		{name: "a code from a shell", code: 127, expected: 127},
+		{name: "a signal that ended the plugin", code: 128 + 15, expected: 143},
+		{name: "kill", code: 128 + 9, expected: 137},
+		{name: "highest code", code: 255, expected: 255},
+		{name: "256 would become 0", code: 256, expected: 1},
+		{name: "257", code: 257, expected: 2},
+		{name: "511", code: 511, expected: 1},
+		{name: "510", code: 510, expected: 255},
+		{name: "300", code: 300, expected: 45},
+		{name: "65537", code: 65537, expected: 2},
+		{name: "unknown", code: -1, expected: exitGeneric},
+		{name: "negative", code: -2, expected: 253},
+		{name: "very negative", code: -255, expected: 255},
+		{name: "minus 256", code: -256, expected: 254},
+		{name: "zero is not an exit by the plugin", code: 0, expected: exitGeneric},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: test.code}
+
+			code, ok := pluginExitCode(err)
+
+			assert.True(t, ok)
+			assert.Equal(t, test.expected, code)
+			assert.Equal(t, test.expected, exitCodeForError(err))
+			assert.NotEqual(t, exitOK, code, "a failure never becomes success")
+			assert.GreaterOrEqual(t, code, 1)
+			assert.LessOrEqual(t, code, 255)
+		})
+	}
+
+	t.Run("other errors are not a plugin exit", func(t *testing.T) {
+		for _, err := range []error{
+			nil,
+			errors.New("boom"),
+			usageError{err: errors.New("bad flag")},
+			pluginError{err: errors.New("slow"), reason: "plugin_timeout", exitCode: 4},
+		} {
+			code, ok := pluginExitCode(err)
+
+			assert.False(t, ok)
+			assert.Zero(t, code)
+		}
+	})
 }
 
 // TestAgentModeHelpMatchesExitCodes guards the help text against re-introducing

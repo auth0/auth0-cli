@@ -1659,7 +1659,7 @@ func TestPluginRun_Results(t *testing.T) {
 		class, reason := reasonOf(err)
 		assert.Equal(t, "plugin", class)
 		assert.Equal(t, "plugin_exit", reason)
-		assert.Equal(t, exitGeneric, exitCodeForError(err), "the process exits with the generic code")
+		assert.Equal(t, 7, exitCodeForError(err), "the process exits with the code of the plugin")
 		assert.Equal(t, "checkmate 1.0.0 exited with code 7", err.Error())
 
 		envelope := buildErrorEnvelope(err)
@@ -1667,6 +1667,77 @@ func TestPluginRun_Results(t *testing.T) {
 		assert.Equal(t, "plugin", envelope.Error.Code)
 		assert.Equal(t, "plugin_exit", envelope.Error.Reason)
 		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7}`, string(envelope.Error.Details))
+	})
+
+	t.Run("the process exits with the code of the plugin", func(t *testing.T) {
+		tests := []struct {
+			name string
+			code string
+			exit int
+		}{
+			{"one", "1", 1},
+			{"three", "3", 3},
+			{"the highest code", "255", 255},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				r := newRunEnv(t, fixtureCommands())
+				r.approve()
+
+				err := r.exec("checkmate", "--mode=exit", "--code="+test.code)
+
+				require.Error(t, err)
+				assert.Equal(t, test.exit, exitCodeForError(err))
+
+				var reported []error
+
+				defer func(previous func(error) bool) { reportException = previous }(reportException)
+				reportException = func(err error) bool {
+					reported = append(reported, err)
+					return true
+				}
+
+				// A person gets no line of the CLI: the plugin printed its own message.
+				messages := &strings.Builder{}
+				r.cli.renderer = &display.Renderer{MessageWriter: messages, ResultWriter: &strings.Builder{}}
+
+				assert.Equal(t, test.exit, finishWithError(r.cli, err))
+				assert.Empty(t, messages.String())
+				assert.Empty(t, reported, "the exit of a plugin is not sent to crash reporting")
+
+				// A script that asks for JSON gets the envelope, and the same exit code.
+				messages.Reset()
+				r.cli.json = true
+
+				assert.Equal(t, test.exit, finishWithError(r.cli, err))
+				assert.Empty(t, reported)
+
+				var envelope struct {
+					Error struct {
+						Code    string          `json:"code"`
+						Reason  string          `json:"reason"`
+						Message string          `json:"message"`
+						Details json.RawMessage `json:"details"`
+					} `json:"error"`
+				}
+
+				require.NoError(t, json.Unmarshal([]byte(messages.String()), &envelope), messages.String())
+				assert.Equal(t, "plugin", envelope.Error.Code)
+				assert.Equal(t, "plugin_exit", envelope.Error.Reason)
+				assert.Equal(t, "checkmate 1.0.0 exited with code "+test.code, envelope.Error.Message)
+				assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":`+test.code+`}`, string(envelope.Error.Details))
+
+				// So does an agent.
+				messages.Reset()
+				r.cli.json = false
+				r.cli.agentMode = true
+
+				assert.Equal(t, test.exit, finishWithError(r.cli, err))
+				assert.Contains(t, messages.String(), `"reason":"plugin_exit"`)
+				assert.Empty(t, reported)
+			})
+		}
 	})
 
 	t.Run("a plugin that runs out of time", func(t *testing.T) {
@@ -2235,17 +2306,19 @@ func TestPluginError(t *testing.T) {
 	assert.Equal(t, "it failed", err.Error())
 	assert.Equal(t, "plugin", errorClass(err))
 	assert.Equal(t, "plugin_exit", errorReason(err))
-	assert.Equal(t, exitGeneric, exitCodeForError(err))
+	assert.Equal(t, 3, exitCodeForError(err))
 	assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3}`, string(err.ErrorDetails()))
 
 	wrapped := fmt.Errorf("wrap: %w", err)
 
 	assert.Equal(t, "plugin", errorClass(wrapped))
 	assert.Equal(t, "plugin_exit", errorReason(wrapped))
+	assert.Equal(t, 3, exitCodeForError(wrapped))
 
 	timeout := pluginError{err: errors.New("slow"), reason: "plugin_timeout", pluginID: pluginTestID, version: "1.0.0"}
 
 	assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0"}`, string(timeout.ErrorDetails()), "no exit code when the plugin did not exit")
+	assert.Equal(t, exitGeneric, exitCodeForError(timeout), "a failure of the CLI keeps the generic code")
 }
 
 func TestPluginFailure(t *testing.T) {
