@@ -261,9 +261,18 @@ func (p *Proxy) Env() []string {
 
 // Summary returns one line that says which calls were denied, or an empty string
 // when none was. It counts the calls the proxy denied and, apart from them, the
-// calls that Auth0 refused because the session lacks a scope.
+// calls that Auth0 refused, which says apart the ones that lack a scope.
 func (p *Proxy) Summary() string {
 	return p.denials.summary(p.pluginID)
+}
+
+// DeniedCalls returns the different calls that the proxy denied, in the order
+// they first happened, and then the ones that Auth0 refused, each with how often.
+// At most 20 of each are kept, and the rest are only counted in the summary.
+// It is a copy, safe to call while the proxy runs and after Close, and it is
+// empty but not nil when no call was denied.
+func (p *Proxy) DeniedCalls() []DeniedCall {
+	return p.denials.deniedCalls()
 }
 
 // Close stops the proxy, closes the idle connections of the transport it built
@@ -466,8 +475,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 
-	if response.status == http.StatusForbidden {
-		p.denials.refuse()
+	if response.status >= 400 && response.status < 500 {
+		path, _, _ := strings.Cut(r.RequestURI, "?")
+		code, message := upstreamError(response)
+		p.denials.refuse(r.Method, path, response.status, code, message)
 	}
 
 	cleaned, rej := p.inspect(response)
