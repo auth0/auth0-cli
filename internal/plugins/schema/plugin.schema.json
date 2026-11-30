@@ -118,6 +118,27 @@
           "type": "array",
           "items": { "$ref": "#/$defs/flag" }
         },
+        "exitCodes": {
+          "description": "Exit codes the command can return, for documentation. The CLI shows them and does not use them to decide anything. Each code can appear once per command.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "meaning"],
+            "properties": {
+              "code": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 255
+              },
+              "meaning": {
+                "description": "What the exit code means, up to 200 characters.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200
+              }
+            }
+          }
+        },
         "interactive": {
           "type": "boolean",
           "default": false

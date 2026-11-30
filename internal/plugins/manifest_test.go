@@ -32,6 +32,7 @@ var manifestTextFields = []struct {
 	{name: "a file path", path: []any{"commands", 0, "permissions", "files", 0, "path"}, want: "commands[0].permissions.files[0].path:", max: 1024},
 	{name: "an env reason", path: []any{"commands", 0, "permissions", "env", 0, "reason"}, want: "commands[0].permissions.env[0].reason:", max: 200},
 	{name: "a flag default", path: []any{"commands", 0, "flags", 0, "default"}, want: "commands[0].flags[0].default:", max: 200},
+	{name: "an exit code meaning", path: []any{"commands", 0, "exitCodes", 0, "meaning"}, want: "commands[0].exitCodes[0].meaning:", max: 200},
 }
 
 // manifestCase mutates the valid example manifest and lists the substrings
@@ -278,6 +279,10 @@ func TestParseManifest_Valid(t *testing.T) {
 			{Name: "format", Type: FlagTypeString, Description: "Report format", Default: "table", Enum: []string{"table", "markdown", "sarif"}},
 			{Name: "report-name", Type: FlagTypeString, Description: "Name of the saved report", Required: true},
 		}, command.Flags)
+		assert.Equal(t, []ExitCode{
+			{Code: 1, Meaning: "Findings at or above the threshold"},
+			{Code: 3, Meaning: "A source was denied with --strict"},
+		}, command.ExitCodes)
 		assert.Equal(t, &Output{JSON: true, AgentMode: true}, command.Output)
 		require.NotNil(t, command.Permissions)
 		assert.Equal(t, []ScopePermission{
@@ -969,4 +974,86 @@ func TestParseManifest_FlagMetadata_Invalid(t *testing.T) {
 		_, err := ParseManifest(mutateManifest(t, setValue(commands, "commands")))
 		requireValidationError(t, err, "commands[0].flags[0].required:", "commands[1].flags[0].default:")
 	})
+}
+
+func TestParseManifest_ExitCodes_Valid(t *testing.T) {
+	tests := []struct {
+		name  string
+		codes any
+		want  []ExitCode
+	}{
+		{name: "the lowest code", codes: []any{exitCodeOf(1, "Failed")}, want: []ExitCode{{Code: 1, Meaning: "Failed"}}},
+		{name: "the highest code", codes: []any{exitCodeOf(255, "Killed")}, want: []ExitCode{{Code: 255, Meaning: "Killed"}}},
+		{name: "several codes in any order", codes: []any{exitCodeOf(5, "Five"), exitCodeOf(2, "Two")}, want: []ExitCode{{Code: 5, Meaning: "Five"}, {Code: 2, Meaning: "Two"}}},
+		{name: "an empty list", codes: []any{}},
+	}
+
+	for _, test := range tests {
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			manifest := parseMutated(t, setCommand(test.codes, "exitCodes"))
+
+			if test.want == nil {
+				assert.Empty(t, manifest.Commands[0].ExitCodes)
+				return
+			}
+
+			assert.Equal(t, test.want, manifest.Commands[0].ExitCodes)
+		})
+	}
+
+	t.Run("accepts a command without exit codes", func(t *testing.T) {
+		manifest := parseMutated(t, removeCommand("exitCodes"))
+
+		assert.Empty(t, manifest.Commands[0].ExitCodes)
+	})
+
+	t.Run("accepts the same code on different commands", func(t *testing.T) {
+		commands := []any{
+			map[string]any{"name": "one", "description": "One", "exitCodes": []any{exitCodeOf(2, "Two")}},
+			map[string]any{"name": "two", "description": "Two", "exitCodes": []any{exitCodeOf(2, "Two")}},
+		}
+
+		parseMutated(t, setValue(commands, "commands"))
+	})
+}
+
+func TestParseManifest_ExitCodes_Invalid(t *testing.T) {
+	const path = "commands[0].exitCodes"
+
+	tests := []struct {
+		name     string
+		codes    any
+		wantErrs []string
+	}{
+		{name: "code 0", codes: []any{exitCodeOf(0, "Zero")}, wantErrs: []string{path + "[0].code:"}},
+		{name: "code 256", codes: []any{exitCodeOf(256, "Too big")}, wantErrs: []string{path + "[0].code:"}},
+		{name: "a negative code", codes: []any{exitCodeOf(-1, "Negative")}, wantErrs: []string{path + "[0].code:"}},
+		{name: "a code that is not a whole number", codes: []any{exitCodeOf(1.5, "Fraction")}, wantErrs: []string{path + "[0].code:"}},
+		{name: "a code that is text", codes: []any{exitCodeOf("3", "Text")}, wantErrs: []string{path + "[0].code:"}},
+		{name: "a missing code", codes: []any{map[string]any{"meaning": "No code"}}, wantErrs: []string{path + "[0].code: required field is missing"}},
+		{name: "a missing meaning", codes: []any{map[string]any{"code": 2}}, wantErrs: []string{path + "[0].meaning: required field is missing"}},
+		{name: "an empty meaning", codes: []any{exitCodeOf(2, "")}, wantErrs: []string{path + "[0].meaning:"}},
+		{name: "a meaning with a bidirectional override", codes: []any{exitCodeOf(2, "a"+string(rune(0x202e))+"b")}, wantErrs: []string{path + "[0].meaning:"}},
+		{name: "a meaning longer than 200 characters", codes: []any{exitCodeOf(2, strings.Repeat("a", 201))}, wantErrs: []string{path + "[0].meaning:"}},
+		{name: "an unknown key in an entry", codes: []any{map[string]any{"code": 2, "meaning": "Two", "fatal": true}}, wantErrs: []string{path + "[0].fatal: unknown field"}},
+		{name: "exit codes that are not a list", codes: map[string]any{"code": 2, "meaning": "Two"}, wantErrs: []string{path + ":"}},
+		{
+			name:     "a duplicate code",
+			codes:    []any{exitCodeOf(2, "Two"), exitCodeOf(3, "Three"), exitCodeOf(2, "Again")},
+			wantErrs: []string{path + "[2].code: duplicate exit code", "already used by " + path + "[0]"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			manifest, err := ParseManifest(mutateManifest(t, setCommand(test.codes, "exitCodes")))
+			assert.Nil(t, manifest)
+			requireValidationError(t, err, test.wantErrs...)
+		})
+	}
+}
+
+// exitCodeOf returns an exit code entry for a mutation.
+func exitCodeOf(code any, meaning string) map[string]any {
+	return map[string]any{"code": code, "meaning": meaning}
 }

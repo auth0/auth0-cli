@@ -80,6 +80,23 @@ func TestParseInstalledManifest_AcceptsFlagMetadata(t *testing.T) {
 	})
 }
 
+func TestParseInstalledManifest_AcceptsExitCodes(t *testing.T) {
+	data := mutateManifest(t, setCommand([]any{exitCodeOf(1, "Failed"), exitCodeOf(3, "Denied")}, "exitCodes"))
+
+	installed, err := ParseInstalledManifest(data)
+	require.NoError(t, err)
+
+	assert.Equal(t, []ExitCode{{Code: 1, Meaning: "Failed"}, {Code: 3, Meaning: "Denied"}}, installed.Commands[0].ExitCodes)
+
+	t.Run("still applies the exit code rules", func(t *testing.T) {
+		bad := mutateManifest(t, setCommand([]any{exitCodeOf(2, "Two"), exitCodeOf(2, "Again")}, "exitCodes"))
+
+		manifest, err := ParseInstalledManifest(bad)
+		assert.Nil(t, manifest)
+		requireValidationError(t, err, "commands[0].exitCodes[1].code: duplicate exit code")
+	})
+}
+
 func TestParseInstalledManifest_AcceptsMissingPermissionLists(t *testing.T) {
 	for _, list := range []string{"scopes", "hosts", "files", "env"} {
 		t.Run("a manifest without "+list, func(t *testing.T) {

@@ -44,6 +44,16 @@
           "required": true
         }
       ],
+      "exitCodes": [
+        {
+          "code": 1,
+          "meaning": "Findings at or above the threshold"
+        },
+        {
+          "code": 3,
+          "meaning": "A source was denied with --strict"
+        }
+      ],
       "interactive": false,
       "timeout": "10m",
       "output": {
