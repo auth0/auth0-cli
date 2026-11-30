@@ -1621,6 +1621,379 @@ func TestProxy_StopsWaitingForATokenSourceThatHangs(t *testing.T) {
 	}
 }
 
+// blockedSource returns a function for a funcTokens that waits until release is
+// called and does not look at its context, as a careless token source would. It
+// then answers with token. Release returns when every call that started has
+// returned, and the test cleanup calls it too, so no goroutine outlives the test.
+func blockedSource(t *testing.T, token string) (source func(context.Context) (string, error), release func()) {
+	t.Helper()
+
+	var (
+		running atomic.Int32
+		once    sync.Once
+		gate    = make(chan struct{})
+	)
+
+	release = func() {
+		once.Do(func() { close(gate) })
+
+		assert.Eventually(t, func() bool { return running.Load() == 0 }, 5*time.Second, 5*time.Millisecond,
+			"the calls to the source returned")
+	}
+
+	t.Cleanup(release)
+
+	source = func(context.Context) (string, error) {
+		running.Add(1)
+		defer running.Add(-1)
+
+		<-gate
+
+		return token, nil
+	}
+
+	return source, release
+}
+
+func TestProxy_token(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, okJSON)
+	e.proxy.timeout = 50 * time.Millisecond
+
+	t.Run("a source that answers is not changed", func(t *testing.T) {
+		var deadline time.Time
+
+		token, err := e.proxy.token(t.Context(), func(ctx context.Context) (string, error) {
+			deadline, _ = ctx.Deadline()
+
+			return "real-token", nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "real-token", token)
+		assert.False(t, deadline.IsZero(), "the source got the upstream timeout")
+	})
+
+	t.Run("the error of a source is returned as it is", func(t *testing.T) {
+		failure := errors.New("the keyring is locked")
+
+		token, err := e.proxy.token(t.Context(), func(context.Context) (string, error) { return "", failure })
+
+		assert.Empty(t, token)
+		assert.ErrorIs(t, err, failure)
+	})
+
+	t.Run("a source that ignores its context is not waited for", func(t *testing.T) {
+		source, _ := blockedSource(t, "late-token")
+
+		type answer struct {
+			token string
+			err   error
+		}
+
+		answered := make(chan answer, 1)
+
+		go func() {
+			token, err := e.proxy.token(t.Context(), source)
+			answered <- answer{token: token, err: err}
+		}()
+
+		select {
+		case a := <-answered:
+			assert.Empty(t, a.token)
+			assert.ErrorIs(t, a.err, context.DeadlineExceeded)
+		case <-time.After(2 * time.Second):
+			t.Fatal("the proxy kept waiting for a source that ignores its context")
+		}
+	})
+}
+
+func TestProxy_StopsWaitingForATokenSourceThatIgnoresItsContext(t *testing.T) {
+	t.Run("hung Token calls do not hold the slots", func(t *testing.T) {
+		blocked, _ := blockedSource(t, "late-token")
+
+		var hung atomic.Bool
+
+		hung.Store(true)
+
+		tokens := &funcTokens{token: func(ctx context.Context) (string, error) {
+			if hung.Load() {
+				return blocked(ctx)
+			}
+
+			return "real-token", nil
+		}}
+
+		e := startProxy(t, []string{"read:clients"}, okJSON, func(c *Config) { c.Tokens = tokens })
+		e.proxy.timeout = 100 * time.Millisecond
+		e.client.Timeout = 10 * time.Second
+
+		start := time.Now()
+
+		var wg sync.WaitGroup
+
+		for range maxInFlight {
+			wg.Go(func() {
+				resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+				assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+				assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+			})
+		}
+
+		wg.Wait()
+
+		assert.Less(t, time.Since(start), 5*time.Second, "the calls stopped waiting after the timeout")
+		assert.Empty(t, e.upstream.requests(), "no request was made without a token")
+		assert.Eventually(t, func() bool { return len(e.proxy.slots) == 0 }, 5*time.Second, 10*time.Millisecond,
+			"the slots of the calls were given back")
+
+		hung.Store(false)
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "a later call gets through")
+	})
+
+	t.Run("a hung Refresh gives back the refresh mutex", func(t *testing.T) {
+		blocked, release := blockedSource(t, "late-token")
+		source := &fakeTokens{current: "real-token", refreshTo: "new-token"}
+
+		var refreshes atomic.Int32
+
+		tokens := &funcTokens{
+			token: source.Token,
+			refresh: func(ctx context.Context) (string, error) {
+				if refreshes.Add(1) == 1 {
+					return blocked(ctx)
+				}
+
+				return source.Refresh(ctx)
+			},
+		}
+
+		e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer new-token" {
+				okJSON(w, r)
+
+				return
+			}
+
+			w.WriteHeader(http.StatusUnauthorized)
+		}, func(c *Config) { c.Tokens = tokens })
+		e.proxy.timeout = 100 * time.Millisecond
+		e.client.Timeout = 10 * time.Second
+
+		const callers = 4
+
+		statuses := make(chan int, callers)
+
+		var wg sync.WaitGroup
+
+		for range callers {
+			wg.Go(func() {
+				resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+				statuses <- resp.StatusCode
+			})
+		}
+
+		wg.Wait()
+		close(statuses)
+
+		for status := range statuses {
+			assert.Equal(t, http.StatusUnauthorized, status, "the calls waited for the one refresh in flight and gave up with it")
+		}
+
+		assert.Equal(t, int32(1), refreshes.Load(), "the source was not asked again while the hung refresh was in flight")
+		assert.Zero(t, source.refreshCount(), "the hung refresh never reached the source")
+
+		require.True(t, e.proxy.refreshMu.TryLock(), "the refresh mutex was given back")
+		e.proxy.refreshMu.Unlock()
+
+		assert.Eventually(t, func() bool { return len(e.proxy.slots) == 0 }, 5*time.Second, 10*time.Millisecond,
+			"the slots of the calls were given back")
+
+		// Once the hung call returned, a new refresh may start.
+		release()
+		awaitNoRefresh(t, e.proxy)
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "a later call gets through")
+		assert.Equal(t, 1, source.refreshCount())
+	})
+}
+
+// awaitNoRefresh waits until the proxy has no call to Refresh in flight.
+func awaitNoRefresh(t *testing.T, p *Proxy) {
+	t.Helper()
+
+	assert.Eventually(t, func() bool {
+		p.refreshMu.Lock()
+		defer p.refreshMu.Unlock()
+
+		return p.inflight == nil
+	}, 5*time.Second, 5*time.Millisecond, "the call to Refresh returned")
+}
+
+func TestProxy_KeepsAtMostOneRefreshInFlight(t *testing.T) {
+	var (
+		calls   atomic.Int32
+		running atomic.Int32
+		peak    atomic.Int32
+		once    sync.Once
+		gate    = make(chan struct{})
+	)
+
+	free := func() { once.Do(func() { close(gate) }) }
+
+	// The source ignores its context, as a careless one would, so that it only
+	// returns when the test frees it.
+	tokens := &funcTokens{
+		token: func(context.Context) (string, error) { return "real-token", nil },
+		refresh: func(context.Context) (string, error) {
+			calls.Add(1)
+
+			now := running.Add(1)
+			defer running.Add(-1)
+
+			for {
+				seen := peak.Load()
+				if now <= seen || peak.CompareAndSwap(seen, now) {
+					break
+				}
+			}
+
+			<-gate
+
+			return "new-token", nil
+		},
+	}
+
+	e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer new-token" {
+			okJSON(w, r)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusUnauthorized)
+	}, func(c *Config) { c.Tokens = tokens })
+	e.proxy.timeout = 50 * time.Millisecond
+	e.client.Timeout = 10 * time.Second
+
+	t.Cleanup(func() {
+		free()
+
+		assert.Eventually(t, func() bool { return running.Load() == 0 }, 5*time.Second, 5*time.Millisecond,
+			"the calls to the source returned")
+	})
+
+	// Every call is rejected, asks for a refresh and gives up on the hung one.
+	for range 3 {
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+	}
+
+	_, err := e.proxy.refresh(t.Context(), "real-token")
+	assert.ErrorIs(t, err, context.DeadlineExceeded, "a call that waits for the refresh in flight gives up at the timeout")
+
+	assert.Equal(t, int32(1), calls.Load(), "the source was asked once while its call was in flight")
+	assert.Equal(t, int32(1), peak.Load(), "the source never had two calls at once")
+
+	free()
+	awaitNoRefresh(t, e.proxy)
+
+	resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "the proxy answers once the source returned")
+	assert.Equal(t, int32(2), calls.Load(), "a new refresh started after the first one returned")
+	assert.Equal(t, int32(1), peak.Load())
+}
+
+func TestProxy_DiscardsWhatAnAbandonedTokenSourceReturnsLate(t *testing.T) {
+	tests := []struct {
+		name string
+		// The build gives the source whose first call hangs, and what frees it.
+		build func(t *testing.T) (*funcTokens, func())
+	}{
+		{
+			name: "Token",
+			build: func(t *testing.T) (*funcTokens, func()) {
+				blocked, release := blockedSource(t, "late-token")
+
+				var asked atomic.Int32
+
+				return &funcTokens{
+					token: func(ctx context.Context) (string, error) {
+						if asked.Add(1) == 1 {
+							return blocked(ctx)
+						}
+
+						return "real-token", nil
+					},
+					refresh: func(context.Context) (string, error) { return "new-token", nil },
+				}, release
+			},
+		},
+		{
+			name: "Refresh",
+			build: func(t *testing.T) (*funcTokens, func()) {
+				blocked, release := blockedSource(t, "late-token")
+
+				var asked atomic.Int32
+
+				return &funcTokens{
+					token: func(context.Context) (string, error) { return "real-token", nil },
+					refresh: func(ctx context.Context) (string, error) {
+						if asked.Add(1) == 1 {
+							return blocked(ctx)
+						}
+
+						return "new-token", nil
+					},
+				}, release
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tokens, release := test.build(t)
+
+			// The tenant accepts the late token, so that a call that used it would show.
+			e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer real-token" {
+					w.WriteHeader(http.StatusUnauthorized)
+
+					return
+				}
+
+				okJSON(w, r)
+			}, func(c *Config) { c.Tokens = tokens })
+			e.proxy.timeout = 100 * time.Millisecond
+			e.client.Timeout = 10 * time.Second
+
+			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+			require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+
+			// The source answers now, after the proxy gave up.
+			release()
+
+			// A later call gets through with a token from a live call to the source.
+			resp, _ = e.do(http.MethodGet, "/api/v2/clients", nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+			for _, seen := range e.upstream.requests() {
+				assert.NotContains(t, seen.header.Get("Authorization"), "late-token", "the late token was not used")
+			}
+		})
+	}
+}
+
 func TestProxy_RejectsARefreshThatReturnsATokenWithAnError(t *testing.T) {
 	tokens := &funcTokens{
 		token:   func(context.Context) (string, error) { return "real-token", nil },
