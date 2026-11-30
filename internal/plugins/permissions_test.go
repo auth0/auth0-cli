@@ -365,6 +365,17 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		assert.NotEqual(t, plain(false), plain(true))
 	})
 
+	t.Run("is stable when exit codes are added, changed or removed", func(t *testing.T) {
+		withCodes := func(codes any) string {
+			return parseMutated(t, setCommand(codes, "exitCodes")).PermissionsHash()
+		}
+		withoutCodes := parseMutated(t, removeCommand("exitCodes")).PermissionsHash()
+
+		assert.Equal(t, goldenPermissionsHash, withCodes([]any{exitCodeOf(1, "Findings at or above the threshold"), exitCodeOf(3, "A source was denied with --strict")}))
+		assert.Equal(t, withoutCodes, withCodes([]any{exitCodeOf(7, "Something else")}))
+		assert.Equal(t, withoutCodes, goldenPermissionsHash)
+	})
+
 	t.Run("is stable when only the plugin version changes", func(t *testing.T) {
 		manifest := parseMutated(t, combine(setValue("9.9.9", "version"), setValue([]any{commandA(), commandB()}, "commands")))
 

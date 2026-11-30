@@ -209,6 +209,7 @@ type Command struct {
 	Name        string       `json:"name"`
 	Description string       `json:"description"`
 	Flags       []Flag       `json:"flags,omitempty"`
+	ExitCodes   []ExitCode   `json:"exitCodes,omitempty"`
 	Interactive bool         `json:"interactive"`
 	Timeout     string       `json:"timeout,omitempty"`
 	Output      *Output      `json:"output,omitempty"`
@@ -235,6 +236,16 @@ type Flag struct {
 	Default     string   `json:"default,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
 	Required    bool     `json:"required,omitempty"`
+}
+
+// ExitCode documents one exit code of a plugin command.
+//
+// Exit codes are documentation only. The CLI shows them in plugin info, help
+// and the agent schema. They do not decide whether the exit code of the plugin
+// is passed on to the caller, and they are not part of the consent hash.
+type ExitCode struct {
+	Code    int    `json:"code"`
+	Meaning string `json:"meaning"`
 }
 
 // Output declares the output modes a plugin command supports.
@@ -366,6 +377,12 @@ func (m *Manifest) semanticErrors() []string {
 			if err != nil || timeout <= 0 {
 				found.addf("%s.timeout: %q must be a Go duration greater than zero, for example \"30s\" or \"10m\"", commandPath, command.Timeout)
 			}
+		}
+
+		exitCodes := make(map[string]string, len(command.ExitCodes))
+
+		for j, exitCode := range command.ExitCodes {
+			found.checkUnique(exitCodes, strconv.Itoa(exitCode.Code), itemPath(commandPath, "exitCodes", j), "code", "exit code")
 		}
 
 		flagNames := make(map[string]string, len(command.Flags))
