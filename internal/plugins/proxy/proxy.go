@@ -70,7 +70,10 @@ var droppedResponseHeaders = []string{
 }
 
 // TokenSource supplies the access token of the session that the proxy calls the
-// Management API with.
+// Management API with. Both methods MUST return promptly when ctx is done. The
+// proxy stops waiting for a call after the upstream timeout even if the method
+// does not return, and then discards what the method returns late. It does not
+// call Refresh again while an earlier call has not returned.
 type TokenSource interface {
 	// Token returns the current access token.
 	Token(ctx context.Context) (string, error)
@@ -140,10 +143,16 @@ type Proxy struct {
 
 	denials denialLog
 
-	// The refresh mutex makes the calls that failed with the same token share one
-	// refresh. It also guards the count of refreshes.
+	// The refresh mutex guards the count of refreshes and the refresh in flight.
+	// It is never held while waiting for the token source.
 	refreshMu sync.Mutex
 	refreshes int
+
+	// The refresh in flight is the one call to Refresh that has not returned, or
+	// nil. The proxy keeps at most one, so that a source that hangs is not asked
+	// again while it is still working on the last call, which could use up a
+	// refresh token that rotates.
+	inflight *refreshCall
 
 	// The stop function ends the watch on the context of Start.
 	stop      func() bool
@@ -550,41 +559,117 @@ func (p *Proxy) call(ctx context.Context, request outgoing) (upstreamResponse, *
 	return response, rej
 }
 
+// refreshCall is one call to the Refresh method of the token source.
+type refreshCall struct {
+	// The done channel is closed when the call returned. The token and the error
+	// are only read after that.
+	done  chan struct{}
+	token string
+	err   error
+}
+
 // refresh gets a new token after failed was rejected. Calls that were rejected
-// with the same token queue up here, and only the first one asks the source:
-// the others find the token already replaced. The source is asked at most
-// maxRefreshes times in a run, so that a tenant that keeps answering 401 cannot
-// make the proxy hammer it.
+// with the same token share one call to the source: the first one starts it and
+// the others wait for the same answer, or find the token already replaced. The
+// source is asked at most maxRefreshes times in a run, so that a tenant that
+// keeps answering 401 cannot make the proxy hammer it. Every call stops waiting
+// after the upstream timeout.
 func (p *Proxy) refresh(ctx context.Context, failed string) (string, error) {
+	call, current, err := p.startRefresh(ctx, failed)
+	if call == nil {
+		return current, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	select {
+	case <-call.done:
+		return call.token, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// startRefresh returns the refresh in flight, and starts one when there is none
+// and the token still is the one that failed. It returns no call, and the token
+// or the error to use, when there is nothing to wait for. The call to the source
+// runs on its own goroutine with a context of its own, so that the call that
+// started it giving up does not cancel it for the others. What it returns after
+// every caller gave up is dropped, and then a new refresh may start.
+func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, string, error) {
 	p.refreshMu.Lock()
 	defer p.refreshMu.Unlock()
 
 	current, err := p.token(ctx, p.tokens.Token)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 
 	if current != failed {
-		return current, nil
+		return nil, current, nil
+	}
+
+	if p.inflight != nil {
+		return p.inflight, "", nil
 	}
 
 	if p.refreshes >= maxRefreshes {
-		return "", errRefreshLimit
+		return nil, "", errRefreshLimit
 	}
 
 	p.refreshes++
 
-	return p.token(ctx, p.tokens.Refresh)
+	call := &refreshCall{done: make(chan struct{})}
+	p.inflight = call
+
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+
+	go func() {
+		defer cancel()
+
+		token, err := p.tokens.Refresh(refreshCtx)
+
+		p.refreshMu.Lock()
+		defer p.refreshMu.Unlock()
+
+		call.token, call.err = token, err
+		p.inflight = nil
+
+		close(call.done)
+	}()
+
+	return call, "", nil
 }
 
 // token asks the token source with get, giving it the upstream timeout. A source
 // that hangs would otherwise leave every other call waiting for the refresh
-// mutex, each holding a slot.
+// mutex, each holding a slot. So the call to the source runs on its own
+// goroutine, and token stops waiting when ctx ends, even if the source ignores
+// it. What an abandoned call returns late goes into the buffered channel, where
+// nothing reads it, so it is never used and the goroutine ends.
 func (p *Proxy) token(ctx context.Context, get func(context.Context) (string, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	return get(ctx)
+	type answer struct {
+		token string
+		err   error
+	}
+
+	answered := make(chan answer, 1)
+
+	go func() {
+		token, err := get(ctx)
+		answered <- answer{token: token, err: err}
+	}()
+
+	select {
+	case a := <-answered:
+		return a.token, a.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // send makes one request to the tenant and reads the whole response. It does not
