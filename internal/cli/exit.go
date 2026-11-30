@@ -111,8 +111,8 @@ func (e validationError) ErrorDetails() json.RawMessage { return e.details }
 // code, ran out of time, was interrupted, or could not be started. It classifies
 // as "plugin" in the JSON error envelope and carries which plugin it was and the
 // exit code of the plugin in the envelope's "details", so a script can tell the
-// failure of a plugin from a failure of the CLI. The process itself exits with the
-// generic code, see exitCodeForError.
+// failure of a plugin from a failure of the CLI. A plugin that exited by itself
+// ends the process with its own exit code, see exitCodeForError.
 type pluginError struct {
 	err      error
 	reason   string
@@ -292,12 +292,45 @@ func isNetworkError(err error) bool {
 // scripts that treat any non-zero exit as failure; the granular failure class is
 // still available to agents via the JSON error envelope (see buildErrorEnvelope).
 // Interruption (Ctrl-C) exits 130 and is handled separately in the signal path.
+//
+// The one exception is a plugin that exited with a non-zero code by itself (reason
+// "plugin_exit"): the process exits with that code, see pluginExitCode. A plugin
+// that timed out, was interrupted or could not be started is a failure of the CLI
+// and keeps the generic code.
 func exitCodeForError(err error) int {
 	if err == nil {
 		return exitOK
 	}
 
+	if code, ok := pluginExitCode(err); ok {
+		return code
+	}
+
 	return exitGeneric
+}
+
+// pluginExitCode returns the process exit code for an error that wraps the
+// non-zero exit of a plugin, and false for any other error. The code of the plugin
+// is passed on unchanged when it is in 1..255, which includes 128 plus the signal
+// number that the runner reports for a plugin that a signal ended. A code outside
+// that range (above 255, or negative as Windows can report it) would be cut to its
+// low byte by the operating system and could become 0, so it is mapped into 1..255
+// with ((code-1) mod 255)+1, and a failure never turns into success. A code that
+// the runner could not tell (0 or -1) exits with the generic code.
+func pluginExitCode(err error) (int, bool) {
+	var failed pluginError
+	if !errors.As(err, &failed) || failed.reason != "plugin_exit" {
+		return 0, false
+	}
+
+	switch code := failed.exitCode; {
+	case code >= 1 && code <= 255:
+		return code, true
+	case code == 0 || code == -1:
+		return exitGeneric, true
+	default:
+		return ((code-1)%255+255)%255 + 1, true
+	}
 }
 
 // errorDetailer lets an error contribute structured details (e.g. field-level
