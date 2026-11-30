@@ -29,6 +29,19 @@
           "name": "validators",
           "type": "string",
           "description": "Validators to run"
+        },
+        {
+          "name": "format",
+          "type": "string",
+          "description": "Report format",
+          "default": "table",
+          "enum": ["table", "markdown", "sarif"]
+        },
+        {
+          "name": "report-name",
+          "type": "string",
+          "description": "Name of the saved report",
+          "required": true
         }
       ],
       "interactive": false,
