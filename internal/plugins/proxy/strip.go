@@ -17,10 +17,30 @@ const maxJSONDepth = 10000
 // maxJSONDepth.
 var errTooDeep = fmt.Errorf("not valid JSON: nested more than %d levels deep", maxJSONDepth)
 
+// pathStep is one step of the path from the root of a body to a member: the
+// name of a member, or any item of an array.
+type pathStep struct {
+	// The name is the name of the member, as it is in the body. It is empty for
+	// an item.
+	name string
+
+	// An item is an item of an array, whatever its position.
+	item bool
+}
+
+// secretMatcher reports whether the member at a path is one that responses must
+// not carry. The last step of the path is the member, which is always a name. It
+// must not keep the path, which stripSecrets reuses.
+type secretMatcher func(path []pathStep) bool
+
 // jsonFrame is an object or an array that stripSecrets is inside of.
 type jsonFrame struct {
 	// An object frame is an object, not an array.
 	object bool
+
+	// The step is how the value that the frame is currently in is reached from
+	// the frame: the key of an object frame, or an item for an array frame.
+	step pathStep
 
 	// An object frame that expects a key is waiting for its next key.
 	expectKey bool
@@ -30,16 +50,16 @@ type jsonFrame struct {
 }
 
 // stripSecrets returns body, which must be one JSON value, without the object
-// members whose name is a secret field. The name is compared without regard to
-// case, at any depth, and the member is removed with its value, not set to null.
-// Numbers are written exactly as they were read.
+// members that isSecret matches by their path from the root of the body. The
+// member is removed with its value, not set to null. Numbers are written exactly
+// as they were read.
 //
 // It reads and writes tokens and keeps the objects it is inside of on a stack of
 // its own, so a deeply nested body from a remote server cannot overflow the call
 // stack, and it gives up on a body nested more than maxJSONDepth levels deep. It
 // returns an error for anything that is not exactly one valid JSON value, because
 // a body that cannot be read cannot be checked.
-func stripSecrets(body []byte, isSecret func(name string) bool) ([]byte, error) {
+func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 
@@ -47,6 +67,11 @@ func stripSecrets(body []byte, isSecret func(name string) bool) ([]byte, error) 
 		out    bytes.Buffer
 		frames []jsonFrame
 		done   bool
+
+		// The path holds the steps that lead to the innermost frame, which are
+		// the steps of the frames around it. The key being checked is added to it
+		// for the call to isSecret.
+		path []pathStep
 	)
 
 	// The output is never much longer than the body, so one allocation is enough.
@@ -83,6 +108,7 @@ func stripSecrets(body []byte, isSecret func(name string) bool) ([]byte, error) 
 			if token == '}' || token == ']' {
 				out.WriteByte(byte(token))
 				frames = frames[:len(frames)-1]
+				path = path[:max(len(frames)-1, 0)]
 				closed()
 			} else {
 				if len(frames) >= maxJSONDepth {
@@ -91,14 +117,24 @@ func stripSecrets(body []byte, isSecret func(name string) bool) ([]byte, error) 
 
 				begin()
 				out.WriteByte(byte(token))
-				frames = append(frames, jsonFrame{object: token == '{', expectKey: token == '{'})
+
+				if n := len(frames); n > 0 {
+					path = append(path[:n-1], frames[n-1].step)
+				}
+
+				frames = append(frames, jsonFrame{
+					object:    token == '{',
+					expectKey: token == '{',
+					step:      pathStep{item: token == '['},
+				})
 			}
 		case string:
 			if n := len(frames); n > 0 && frames[n-1].object && frames[n-1].expectKey {
 				frame := &frames[n-1]
 
 				// The frame keeps waiting for a key while the secret is skipped.
-				if isSecret(token) {
+				path = append(path[:len(frames)-1], pathStep{name: token})
+				if isSecret(path) {
 					if err := skipValue(decoder, len(frames)); err != nil {
 						return nil, err
 					}
@@ -107,6 +143,7 @@ func stripSecrets(body []byte, isSecret func(name string) bool) ([]byte, error) 
 				}
 
 				frame.expectKey = false
+				frame.step = pathStep{name: token}
 
 				if frame.items > 0 {
 					out.WriteByte(',')

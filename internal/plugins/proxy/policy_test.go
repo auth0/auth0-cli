@@ -44,12 +44,44 @@ func testPolicy(t *testing.T) *Policy {
 	return policy
 }
 
-// indexWith returns an index with the given rules and secret field names.
+// indexWith returns an index with the given rules and the secret field names
+// that are removed at any depth.
 func indexWith(rules []registry.ScopeRule, names ...string) *registry.Index {
+	return indexWithFields(rules, registry.SecretFields{FormatVersion: 2, Anywhere: names})
+}
+
+// indexWithFields returns an index with the given rules and secret fields.
+func indexWithFields(rules []registry.ScopeRule, fields registry.SecretFields) *registry.Index {
 	return &registry.Index{
 		ScopeTable:   registry.ScopeTable{FormatVersion: 1, Rules: rules},
-		SecretFields: registry.SecretFields{FormatVersion: 1, Names: names},
+		SecretFields: fields,
 	}
+}
+
+// policyFor returns the policy of an index that removes the given fields.
+func policyFor(t *testing.T, fields registry.SecretFields) *Policy {
+	t.Helper()
+
+	policy, err := NewPolicy(indexWithFields([]registry.ScopeRule{{Method: "GET", Path: "/api/v2/clients", AnyOf: []string{"read:clients"}}}, fields))
+	require.NoError(t, err)
+
+	return policy
+}
+
+// memberPath returns the path of a member from its steps, where [*] stands for
+// any item of an array.
+func memberPath(steps ...string) []pathStep {
+	path := make([]pathStep, 0, len(steps))
+
+	for _, step := range steps {
+		if step == "[*]" {
+			path = append(path, pathStep{item: true})
+		} else {
+			path = append(path, pathStep{name: step})
+		}
+	}
+
+	return path
 }
 
 func TestNewPolicy(t *testing.T) {
@@ -66,10 +98,12 @@ func TestNewPolicy(t *testing.T) {
 		{name: "a scope table without rules", index: indexWith(nil, "client_secret"), wantErr: ErrNoScopeTable},
 		{name: "a scope table of an unknown format", index: &registry.Index{
 			ScopeTable:   registry.ScopeTable{FormatVersion: 2, Rules: oneRule},
-			SecretFields: registry.SecretFields{FormatVersion: 1, Names: []string{"client_secret"}},
+			SecretFields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}},
 		}, wantErr: ErrNoScopeTable},
+		{name: "secret fields with only paths", index: indexWithFields(oneRule, registry.SecretFields{FormatVersion: 2, Paths: []string{"$.a"}})},
+		{name: "secret fields without a format version", index: indexWithFields(oneRule, registry.SecretFields{Anywhere: []string{"client_secret"}}), wantErr: ErrNoSecretFields},
 		{name: "no secret fields", index: &registry.Index{ScopeTable: registry.ScopeTable{FormatVersion: 1, Rules: oneRule}}, wantErr: ErrNoSecretFields},
-		{name: "secret fields without names", index: indexWith(oneRule), wantErr: ErrNoSecretFields},
+		{name: "secret fields without any field", index: indexWith(oneRule), wantErr: ErrNoSecretFields},
 	}
 
 	for _, test := range tests {
@@ -90,29 +124,56 @@ func TestNewPolicy(t *testing.T) {
 }
 
 func TestNewPolicy_RejectsWhatTheValidatorsReject(t *testing.T) {
+	good := []registry.ScopeRule{{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}}}
+	secret := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}}
+
 	tests := []struct {
-		name  string
-		rules []registry.ScopeRule
-		names []string
-		want  string
+		name   string
+		rules  []registry.ScopeRule
+		fields registry.SecretFields
+		want   string
 	}{
 		{
-			name:  "a rule outside the Management API",
-			rules: []registry.ScopeRule{{Method: "GET", Path: "/oauth/token", AnyOf: []string{"read:a"}}},
-			names: []string{"client_secret"},
-			want:  "scopeTable.rules[0]",
+			name:   "a rule outside the Management API",
+			rules:  []registry.ScopeRule{{Method: "GET", Path: "/oauth/token", AnyOf: []string{"read:a"}}},
+			fields: secret,
+			want:   "scopeTable.rules[0]",
 		},
 		{
-			name:  "a secret field name with a dot",
-			rules: []registry.ScopeRule{{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}}},
-			names: []string{"options.client_secret"},
-			want:  "secretFields.names[0]:",
+			name:   "a secret field name with a dot",
+			rules:  good,
+			fields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"options.client_secret"}},
+			want:   "secretFields.anywhere[0]:",
+		},
+		{
+			name:   "an ambiguous name that is removed at any depth",
+			rules:  good,
+			fields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"Password"}},
+			want:   "secretFields.anywhere[0]:",
+		},
+		{
+			name:   "a path that does not end in a member",
+			rules:  good,
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$[*]"}},
+			want:   "secretFields.paths[0]:",
+		},
+		{
+			name:   "the first version of the secret fields",
+			rules:  good,
+			fields: registry.SecretFields{FormatVersion: 1, Anywhere: []string{"client_secret"}},
+			want:   "secretFields.formatVersion:",
+		},
+		{
+			name:   "an unknown version of the secret fields",
+			rules:  good,
+			fields: registry.SecretFields{FormatVersion: 3, Anywhere: []string{"client_secret"}},
+			want:   "secretFields.formatVersion:",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			policy, err := NewPolicy(indexWith(test.rules, test.names...))
+			policy, err := NewPolicy(indexWithFields(test.rules, test.fields))
 
 			assert.Nil(t, policy)
 			require.ErrorIs(t, err, registry.ErrInvalidIndex)
@@ -196,11 +257,41 @@ func TestRule_allowedBy(t *testing.T) {
 func TestPolicy_isSecret(t *testing.T) {
 	policy := testPolicy(t)
 
-	assert.True(t, policy.isSecret("client_secret"))
-	assert.True(t, policy.isSecret("Client_Secret"))
-	assert.True(t, policy.isSecret("SIGNING_KEYS"))
-	assert.False(t, policy.isSecret("client_id"))
-	assert.False(t, policy.isSecret("client_secret_expires_at"))
+	tests := []struct {
+		name string
+		path []string
+		want bool
+	}{
+		{name: "a name that is removed at any depth", path: []string{"client_secret"}, want: true},
+		{name: "a name removed at any depth, in another case", path: []string{"Client_Secret"}, want: true},
+		{name: "a name removed at any depth, in capitals", path: []string{"SIGNING_KEYS"}, want: true},
+		{name: "a name removed at any depth, below objects and arrays", path: []string{"a", "[*]", "b", "client_secret"}, want: true},
+		{name: "another name", path: []string{"client_id"}, want: false},
+		{name: "a longer name", path: []string{"client_secret_expires_at"}, want: false},
+		{name: "a member below an item is not the item", path: []string{"client_secret", "[*]"}, want: false},
+		{name: "no path", path: nil, want: false},
+		{name: "a path", path: []string{"credentials", "password"}, want: true},
+		{name: "a path in another case", path: []string{"CREDENTIALS", "Password"}, want: true},
+		{name: "a path below an item", path: []string{"[*]", "options", "bindPassword"}, want: true},
+		{name: "the name of a path at the root", path: []string{"password"}, want: false},
+		{name: "the name of a path one level too deep", path: []string{"a", "credentials", "password"}, want: false},
+		{name: "the name of a path one level too shallow", path: []string{"credentials"}, want: false},
+		{name: "a path with an array step where the response has an object", path: []string{"[*]", "credentials", "password"}, want: false},
+		{name: "a path with an object step where the response has an array", path: []string{"x", "options", "bindPassword"}, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, policy.isSecret(memberPath(test.path...)))
+		})
+	}
+}
+
+func TestPolicy_isSecretDoesNotConfuseAMemberCalledLikeAnItem(t *testing.T) {
+	policy := policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: []string{"$[*].a"}})
+
+	assert.True(t, policy.isSecret(memberPath("[*]", "a")))
+	assert.False(t, policy.isSecret([]pathStep{{name: "[*]"}, {name: "a"}}), "a member whose name is [*] is not an item")
 }
 
 func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
@@ -220,7 +311,7 @@ func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			// The test is only about names that EqualFold treats as the same.
 			require.True(t, strings.EqualFold(test.key, "client_secret") || strings.EqualFold(test.key, "signing_keys") || strings.EqualFold(test.key, "private_key"))
-			assert.True(t, policy.isSecret(test.key))
+			assert.True(t, policy.isSecret(memberPath(test.key)))
 
 			got, err := stripSecrets([]byte(`{"`+test.key+`":"s","ok":1}`), policy.isSecret)
 			require.NoError(t, err)
@@ -228,5 +319,10 @@ func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
 		})
 	}
 
-	assert.False(t, policy.isSecret("client_\u0131secret"), "a dotless i is not a case variant of anything in the list")
+	assert.False(t, policy.isSecret(memberPath("client_\u0131secret")), "a dotless i is not a case variant of anything in the list")
+
+	t.Run("in a path", func(t *testing.T) {
+		// The long s is a case variant of s.
+		assert.True(t, policy.isSecret(memberPath("option\u017f", "bindPassword")))
+	})
 }

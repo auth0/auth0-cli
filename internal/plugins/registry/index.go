@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -73,12 +75,45 @@ type ScopeRule struct {
 	AnyOf []string `json:"anyOf"`
 }
 
-// SecretFields lists the names of the fields that the plugin proxy removes from
-// every response before the plugin sees it.
+// SecretFields lists the fields that the plugin proxy removes from every
+// response before the plugin sees it. The only format version is
+// SecretFieldsFormatVersion.
 type SecretFields struct {
-	FormatVersion int      `json:"formatVersion"`
-	Names         []string `json:"names"`
+	FormatVersion int `json:"formatVersion"`
+
+	// Anywhere lists names of fields that are removed at any depth, without
+	// regard to case. A name that also means something harmless, such as
+	// password, does not belong here but in Paths.
+	Anywhere []string `json:"anywhere,omitempty"`
+
+	// Paths lists patterns of the members that are removed, without regard to
+	// case. A pattern is relative to the root of the response: $ is the root,
+	// .name is a member and [*] is any item of an array, as in
+	// $[*].options.bindPassword. A pattern matches the whole path of a member and
+	// nothing deeper or shallower.
+	Paths []string `json:"paths,omitempty"`
 }
+
+// SecretFieldsFormatVersion is the format version of the secret fields that this
+// package reads.
+const SecretFieldsFormatVersion = 2
+
+// Limits of the secret fields.
+const (
+	maxSecretNameLength  = 100
+	maxSecretAnywhere    = 200
+	maxSecretPaths       = 500
+	maxSecretPathLength  = 300
+	maxSecretPathSegment = 12
+)
+
+// AnySecretItem is the segment of a secret path that stands for any item of an
+// array.
+const AnySecretItem = "[*]"
+
+// ambiguousSecretNames are names that mean something harmless in too many
+// places to be removed at any depth. They can still be part of a path.
+var ambiguousSecretNames = []string{"password", "token", "key", "secret", "authentication_methods"}
 
 // Plugin is a plugin listed in the index. The versions of a plugin are either
 // listed in the index itself, or in a separate file that Ref points to. Use
@@ -436,10 +471,10 @@ func (t ScopeTable) extraProblems() plugins.ProblemList {
 	return found
 }
 
-// Validate checks the secret fields with the schema of the index and with the
-// checks that the schema cannot express, which are the checks that ParseIndex
-// makes. It returns an error that wraps ErrInvalidIndex and names the JSON path
-// of every problem, as seen from the index.
+// Validate checks the secret fields: the format version, the shape of the names
+// and of the paths, and the bounds. It is the check that ParseIndex makes. It
+// returns an error that wraps ErrInvalidIndex and names the JSON path of every
+// problem, as seen from the index.
 func (f SecretFields) Validate() error {
 	if problems := f.problems(); len(problems) > 0 {
 		return newInvalidError("secretFields", problems)
@@ -448,40 +483,171 @@ func (f SecretFields) Validate() error {
 	return nil
 }
 
-// problems returns the problems found by the schema or, when the schema has
-// none, by the checks that it cannot express.
+// problems returns the problems with the secret fields. The shape and the bounds
+// are checked here and not by the schema, because they decide which responses a
+// plugin gets to see.
 func (f SecretFields) problems() plugins.ProblemList {
-	found, err := schemaProblems("secretFields", func(s schemas) *jsonschema.Schema { return s.secretFields }, f)
-	if err != nil {
-		return plugins.ProblemList{err.Error()}
-	}
+	var found plugins.ProblemList
 
-	if len(found) > 0 {
+	if f.FormatVersion != SecretFieldsFormatVersion {
+		found.Addf("secretFields.formatVersion: unsupported format version %d, only version %d is supported", f.FormatVersion, SecretFieldsFormatVersion)
+
 		return found
 	}
 
-	return f.extraProblems()
+	if len(f.Anywhere) == 0 && len(f.Paths) == 0 {
+		found.Addf("secretFields: lists no field, anywhere or paths must hold at least one entry")
+
+		return found
+	}
+
+	found = append(found, f.anywhereProblems()...)
+	found = append(found, f.pathProblems()...)
+
+	return found
 }
 
-// extraProblems runs the checks on the secret field names that JSON Schema
-// cannot express: names are compared without regard to case, so two names that
-// only differ in case are duplicates.
-func (f SecretFields) extraProblems() plugins.ProblemList {
+// anywhereProblems checks the names that are removed at any depth. Names are
+// compared without regard to case, so two names that only differ in case are
+// duplicates.
+func (f SecretFields) anywhereProblems() plugins.ProblemList {
 	var found plugins.ProblemList
 
-	names := make(map[string]string, len(f.Names))
+	if len(f.Anywhere) > maxSecretAnywhere {
+		found.Addf("secretFields.anywhere: has %d entries, at most %d are allowed", len(f.Anywhere), maxSecretAnywhere)
+	}
 
-	for n, name := range f.Names {
-		namePath := fmt.Sprintf("secretFields.names[%d]", n)
+	for n, name := range f.Anywhere {
+		namePath := fmt.Sprintf("secretFields.anywhere[%d]", n)
 
-		if first, duplicate := names[strings.ToLower(name)]; duplicate {
-			found.Addf("%s: duplicate name %q, already used by %s", namePath, name, first)
+		if problem := secretNameProblem(name); problem != "" {
+			found.Addf("%s: %s", namePath, problem)
+
+			continue
 		}
 
-		names[strings.ToLower(name)] = namePath
+		if slices.ContainsFunc(ambiguousSecretNames, func(ambiguous string) bool { return strings.EqualFold(ambiguous, name) }) {
+			found.Addf("%s: name %q is too ambiguous to be removed at any depth, list the paths that hold it in secretFields.paths", namePath, name)
+		}
+
+		for m, earlier := range f.Anywhere[:n] {
+			if strings.EqualFold(earlier, name) {
+				found.Addf("%s: duplicate name %q, already used by secretFields.anywhere[%d]", namePath, name, m)
+
+				break
+			}
+		}
 	}
 
 	return found
+}
+
+// pathProblems checks the patterns of the members that are removed.
+func (f SecretFields) pathProblems() plugins.ProblemList {
+	var found plugins.ProblemList
+
+	if len(f.Paths) > maxSecretPaths {
+		found.Addf("secretFields.paths: has %d entries, at most %d are allowed", len(f.Paths), maxSecretPaths)
+	}
+
+	for n, pattern := range f.Paths {
+		patternPath := fmt.Sprintf("secretFields.paths[%d]", n)
+
+		if _, err := ParseSecretPath(pattern); err != nil {
+			found.Addf("%s: %v", patternPath, err)
+
+			continue
+		}
+
+		for m, earlier := range f.Paths[:n] {
+			if strings.EqualFold(earlier, pattern) {
+				found.Addf("%s: duplicate path %q, already used by secretFields.paths[%d]", patternPath, pattern, m)
+
+				break
+			}
+		}
+	}
+
+	return found
+}
+
+// secretNameProblem returns what is wrong with a member name in secret fields,
+// or the empty string when it is fine. A name never holds what the syntax of a
+// path uses, so it cannot be mistaken for more than one member.
+func secretNameProblem(name string) string {
+	switch {
+	case name == "":
+		return "name must not be empty"
+	case utf8.RuneCountInString(name) > maxSecretNameLength:
+		return fmt.Sprintf("name is longer than %d characters", maxSecretNameLength)
+	case !utf8.ValidString(name):
+		return "name is not valid UTF-8"
+	}
+
+	for _, r := range name {
+		if strings.ContainsRune(".[]$", r) || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Sprintf("name %q must not hold %q, a space or a control character", name, ".[]$")
+		}
+	}
+
+	return ""
+}
+
+// ParseSecretPath parses a pattern of secretFields.paths into its segments, in
+// the order of the path from the root of the response. A segment is the name of
+// a member, as written, or AnySecretItem for any item of an array. A name never
+// equals AnySecretItem, because a name cannot hold brackets. The pattern is $
+// followed by one or more segments, each a dot and a name or [*], and it must end
+// in a name, because a pattern points at a member.
+func ParseSecretPath(pattern string) ([]string, error) {
+	if len(pattern) > maxSecretPathLength {
+		return nil, fmt.Errorf("path is longer than %d characters", maxSecretPathLength)
+	}
+
+	rest, ok := strings.CutPrefix(pattern, "$")
+	if !ok {
+		return nil, fmt.Errorf("path %q must start with $", pattern)
+	}
+
+	var segments []string
+
+	for rest != "" {
+		if after, isItem := strings.CutPrefix(rest, AnySecretItem); isItem {
+			segments = append(segments, AnySecretItem)
+			rest = after
+
+			continue
+		}
+
+		after, isMember := strings.CutPrefix(rest, ".")
+		if !isMember {
+			return nil, fmt.Errorf("path %q has an unexpected character at %q, a segment is .name or [*]", pattern, rest[:1])
+		}
+
+		// The name ends where the next segment starts.
+		end := strings.IndexAny(after, ".[")
+		if end < 0 {
+			end = len(after)
+		}
+
+		if problem := secretNameProblem(after[:end]); problem != "" {
+			return nil, fmt.Errorf("path %q has a bad segment: %s", pattern, problem)
+		}
+
+		segments = append(segments, after[:end])
+		rest = after[end:]
+	}
+
+	switch {
+	case len(segments) == 0:
+		return nil, fmt.Errorf("path %q has no segment, it must end in a member name", pattern)
+	case len(segments) > maxSecretPathSegment:
+		return nil, fmt.Errorf("path %q has %d segments, at most %d are allowed", pattern, len(segments), maxSecretPathSegment)
+	case segments[len(segments)-1] == AnySecretItem:
+		return nil, fmt.Errorf("path %q ends in [*], it must end in a member name", pattern)
+	}
+
+	return segments, nil
 }
 
 // checkVersions runs the checks that JSON Schema cannot express on the version

@@ -455,7 +455,7 @@ func TestParseIndex_Format(t *testing.T) {
 		table := registry.ScopeTable{FormatVersion: 1, Rules: []registry.ScopeRule{
 			{Method: "GET", Path: "/api/v2/clients/{id}", AnyOf: []string{"read:clients", "read:client_keys"}},
 		}}
-		fields := registry.SecretFields{FormatVersion: 1, Names: []string{"client_secret"}}
+		fields := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$[*].options.bindPassword"}}
 
 		index, err := registry.ParseIndex(testBuilder().SetScopeTable(table).SetSecretFields(fields).Build())
 
@@ -473,15 +473,12 @@ func TestParseIndex_Format(t *testing.T) {
 	})
 }
 
-func TestParseIndex_ScopeTableAndSecretFields(t *testing.T) {
+func TestParseIndex_ScopeTable(t *testing.T) {
 	rule := func(method, path string, anyOf ...any) map[string]any {
 		return map[string]any{"method": method, "path": path, "anyOf": anyOf}
 	}
 	table := func(rules ...any) map[string]any {
 		return map[string]any{"formatVersion": 1, "rules": append([]any{}, rules...)}
-	}
-	fields := func(names ...any) map[string]any {
-		return map[string]any{"formatVersion": 1, "names": names}
 	}
 	segments := func(n int) string { return "/api/v2" + strings.Repeat("/a", n) }
 	generate := func(n int, item func(i string) any) []any {
@@ -493,7 +490,6 @@ func TestParseIndex_ScopeTableAndSecretFields(t *testing.T) {
 		return list
 	}
 	scopes := func(n int) []any { return generate(n, func(i string) any { return "read:s" + i }) }
-	names := func(n int) []any { return generate(n, func(i string) any { return "n" + i }) }
 	many := func(n int) []any {
 		return generate(n, func(i string) any { return rule("GET", "/api/v2/r"+i, "read:clients") })
 	}
@@ -512,8 +508,6 @@ func TestParseIndex_ScopeTableAndSecretFields(t *testing.T) {
 		{name: "8 alternatives", mutate: setValue(table(rule("GET", "/api/v2/a", scopes(8)...)), "scopeTable")},
 		{name: "5000 rules", mutate: setValue(table(many(5000)...), "scopeTable")},
 		{name: "a table without rules", mutate: setValue(table(), "scopeTable")},
-		{name: "a name of 64 characters", mutate: setValue(fields(strings.Repeat("a", 64)), "secretFields")},
-		{name: "500 names", mutate: setValue(fields(names(500)...), "secretFields")},
 	}
 
 	for _, test := range valid {
@@ -563,17 +557,6 @@ func TestParseIndex_ScopeTableAndSecretFields(t *testing.T) {
 			mutate:   setValue(table(rule("GET", "/api/v2/a/{id}", "read:a"), rule("GET", "/api/v2/a/{client_id}", "read:b")), "scopeTable"),
 			wantErrs: []string{"scopeTable.rules[1]: duplicate rule"},
 		},
-		{name: "secret fields without names", mutate: setValue(map[string]any{"formatVersion": 1}, "secretFields"), wantErrs: []string{"secretFields.names: required field is missing"}},
-		{name: "an empty list of names", mutate: setValue(fields(), "secretFields"), wantErrs: []string{"secretFields.names:"}},
-		{name: "a newer secret fields format", mutate: setValue(map[string]any{"formatVersion": 2, "names": []any{"a"}}, "secretFields"), wantErrs: []string{"secretFields.formatVersion:"}},
-		{name: "an unknown field in the secret fields", mutate: setValue(map[string]any{"formatVersion": 1, "names": []any{"a"}, "extra": 1}, "secretFields"), wantErrs: []string{"secretFields.extra: unknown field"}},
-		{name: "a name of 65 characters", mutate: setValue(fields(strings.Repeat("a", 65)), "secretFields"), wantErrs: []string{"secretFields.names[0]:"}},
-		{name: "an empty name", mutate: setValue(fields(""), "secretFields"), wantErrs: []string{"secretFields.names[0]:"}},
-		{name: "a name with a dot, which no single key can match", mutate: setValue(fields("options.client_secret"), "secretFields"), wantErrs: []string{"secretFields.names[0]:"}},
-		{name: "a name with a space", mutate: setValue(fields("client secret"), "secretFields"), wantErrs: []string{"secretFields.names[0]:"}},
-		{name: "501 names", mutate: setValue(fields(names(501)...), "secretFields"), wantErrs: []string{"secretFields.names:"}},
-		{name: "names that only differ in case", mutate: setValue(fields("client_secret", "Client_Secret"), "secretFields"), wantErrs: []string{`secretFields.names[1]: duplicate name "Client_Secret", already used by secretFields.names[0]`}},
-		{name: "names that only differ in case, the capitalized one first", mutate: setValue(fields("Client_Secret", "client_secret"), "secretFields"), wantErrs: []string{`secretFields.names[1]: duplicate name "client_secret", already used by secretFields.names[0]`}},
 		{name: "a null scope table", mutate: setValue(nil, "scopeTable"), wantErrs: []string{"scopeTable:"}},
 	}
 
@@ -594,7 +577,7 @@ func TestValidate_ScopeTableAndSecretFields(t *testing.T) {
 	}
 
 	assert.NoError(t, table(good).Validate())
-	assert.NoError(t, registry.SecretFields{FormatVersion: 1, Names: []string{"client_secret", "private_key"}}.Validate())
+	assert.NoError(t, registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret", "private_key"}}.Validate())
 
 	tests := []struct {
 		name     string
@@ -606,14 +589,157 @@ func TestValidate_ScopeTableAndSecretFields(t *testing.T) {
 		{name: "the same rule twice", err: table(good, good).Validate(), wantPart: "scopeTable.rules[1]: duplicate rule"},
 		{name: "a dot dot segment", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a/../b", AnyOf: []string{"read:a"}}).Validate(), wantPart: "scopeTable.rules[0].path: segment 2 must not be"},
 		{name: "a table of another format", err: registry.ScopeTable{FormatVersion: 2, Rules: []registry.ScopeRule{good}}.Validate(), wantPart: "scopeTable.formatVersion:"},
-		{name: "a name with a dot", err: registry.SecretFields{FormatVersion: 1, Names: []string{"a.b"}}.Validate(), wantPart: "secretFields.names[0]:"},
-		{name: "names that differ in case", err: registry.SecretFields{FormatVersion: 1, Names: []string{"a", "A"}}.Validate(), wantPart: "secretFields.names[1]: duplicate name"},
+		{name: "a name with a dot", err: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"a.b"}}.Validate(), wantPart: "secretFields.anywhere[0]:"},
+		{name: "names that differ in case", err: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"a", "A"}}.Validate(), wantPart: "secretFields.anywhere[1]: duplicate name"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			require.ErrorIs(t, test.err, registry.ErrInvalidIndex)
 			assert.Contains(t, test.err.Error(), test.wantPart)
+		})
+	}
+}
+
+func TestSecretFields_Validate(t *testing.T) {
+	fields := func(anywhere []string, paths ...string) registry.SecretFields {
+		return registry.SecretFields{FormatVersion: 2, Anywhere: anywhere, Paths: paths}
+	}
+	generate := func(n int, prefix string) []string {
+		list := make([]string, 0, n)
+		for i := range n {
+			list = append(list, prefix+strconv.Itoa(i))
+		}
+
+		return list
+	}
+	chain := func(segments int) string { return "$" + strings.Repeat(".a", segments-1) + ".b" }
+
+	valid := []struct {
+		name   string
+		fields registry.SecretFields
+	}{
+		{name: "names that are removed at any depth", fields: fields([]string{"client_secret", "signing_keys", "encryption_key", "private_key", "access_token", "refresh_token"})},
+		{name: "only paths", fields: fields(nil, "$[*].options.bindPassword")},
+		{name: "paths and names", fields: fields([]string{"client_secret"}, "$.options.bindPassword", "$.credentials.password", "$[*].options.bindPassword")},
+		{name: "an ambiguous name inside a path", fields: fields(nil, "$[*].options.bindPassword", "$.password", "$.a.token", "$.key", "$.authentication_methods.secret")},
+		{name: "a name that only contains an ambiguous name", fields: fields([]string{"password_hash", "secret_key", "tokens"})},
+		{name: "a name of 100 characters", fields: fields([]string{strings.Repeat("a", 100)})},
+		{name: "200 names", fields: fields(generate(200, "n"))},
+		{name: "500 paths", fields: fields(nil, generate(500, "$.p")...)},
+		{name: "12 segments", fields: fields(nil, chain(12))},
+		{name: "items in the middle of a path", fields: fields(nil, "$[*][*].a[*].b")},
+		{name: "a path of 300 characters", fields: fields(nil, "$"+strings.Repeat("."+strings.Repeat("a", 26), 11)+".a")},
+		{name: "a star, which is a name like any other and not a wildcard", fields: fields(nil, "$.*.b")},
+		{name: "a name with a dash and a digit", fields: fields([]string{"x-api-key-2"}, "$.x-api-key-2")},
+	}
+
+	for _, test := range valid {
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			assert.NoError(t, test.fields.Validate())
+		})
+	}
+
+	tests := []struct {
+		name     string
+		fields   registry.SecretFields
+		wantErrs []string
+	}{
+		{name: "the first format version", fields: registry.SecretFields{FormatVersion: 1, Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 1, only version 2 is supported"}},
+		{name: "a newer format version", fields: registry.SecretFields{FormatVersion: 3, Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 3, only version 2 is supported"}},
+		{name: "no format version", fields: registry.SecretFields{Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 0"}},
+		{name: "neither names nor paths", fields: fields(nil), wantErrs: []string{"secretFields: lists no field"}},
+		{name: "empty lists", fields: fields([]string{}, []string{}...), wantErrs: []string{"secretFields: lists no field"}},
+		{name: "an empty name", fields: fields([]string{""}), wantErrs: []string{"secretFields.anywhere[0]: name must not be empty"}},
+		{name: "a name of 101 characters", fields: fields([]string{strings.Repeat("a", 101)}), wantErrs: []string{"secretFields.anywhere[0]: name is longer than 100 characters"}},
+		{name: "a name with a dot", fields: fields([]string{"options.client_secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with an opening bracket", fields: fields([]string{"a[0"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a closing bracket", fields: fields([]string{"a]"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a dollar", fields: fields([]string{"$a"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a space", fields: fields([]string{"client secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a tab", fields: fields([]string{"client\tsecret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a control character", fields: fields([]string{"client\x00secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name that is not UTF-8", fields: fields([]string{"client\xffsecret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "ambiguous password", fields: fields([]string{"password"}), wantErrs: []string{`secretFields.anywhere[0]: name "password" is too ambiguous`}},
+		{name: "ambiguous token", fields: fields([]string{"token"}), wantErrs: []string{`secretFields.anywhere[0]: name "token" is too ambiguous`}},
+		{name: "ambiguous key", fields: fields([]string{"key"}), wantErrs: []string{`secretFields.anywhere[0]: name "key" is too ambiguous`}},
+		{name: "ambiguous secret", fields: fields([]string{"secret"}), wantErrs: []string{`secretFields.anywhere[0]: name "secret" is too ambiguous`}},
+		{name: "ambiguous authentication_methods", fields: fields([]string{"authentication_methods"}), wantErrs: []string{`secretFields.anywhere[0]: name "authentication_methods" is too ambiguous`}},
+		{name: "an ambiguous name in capitals", fields: fields([]string{"PASSWORD"}), wantErrs: []string{`secretFields.anywhere[0]: name "PASSWORD" is too ambiguous`}},
+		{name: "an ambiguous name that only equals one when case is folded", fields: fields([]string{"pas\u017fword"}), wantErrs: []string{"secretFields.anywhere[0]: name \"pas\u017fword\" is too ambiguous"}},
+		{name: "an ambiguous name after a good one", fields: fields([]string{"client_secret", "Token"}), wantErrs: []string{"secretFields.anywhere[1]:"}},
+		{name: "201 names", fields: fields(generate(201, "n")), wantErrs: []string{"secretFields.anywhere: has 201 entries, at most 200 are allowed"}},
+		{name: "names that only differ in case", fields: fields([]string{"client_secret", "Client_Secret"}), wantErrs: []string{`secretFields.anywhere[1]: duplicate name "Client_Secret", already used by secretFields.anywhere[0]`}},
+		{name: "names that only differ in case, the capitalized one first", fields: fields([]string{"Client_Secret", "client_secret"}), wantErrs: []string{`secretFields.anywhere[1]: duplicate name "client_secret", already used by secretFields.anywhere[0]`}},
+		{name: "the same name twice", fields: fields([]string{"a", "b", "a"}), wantErrs: []string{"secretFields.anywhere[2]: duplicate name"}},
+		{name: "a path without the root", fields: fields(nil, "options.bindPassword"), wantErrs: []string{`secretFields.paths[0]: path "options.bindPassword" must start with $`}},
+		{name: "an empty path", fields: fields(nil, ""), wantErrs: []string{`secretFields.paths[0]: path "" must start with $`}},
+		{name: "the root alone", fields: fields(nil, "$"), wantErrs: []string{`secretFields.paths[0]: path "$" has no segment`}},
+		{name: "a path that ends in an item", fields: fields(nil, "$.a[*]"), wantErrs: []string{`secretFields.paths[0]: path "$.a[*]" ends in [*]`}},
+		{name: "the root and an item", fields: fields(nil, "$[*]"), wantErrs: []string{`secretFields.paths[0]: path "$[*]" ends in [*]`}},
+		{name: "a path with an empty name", fields: fields(nil, "$.a..b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path that ends in a dot", fields: fields(nil, "$.a."), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a name and no dot", fields: fields(nil, "$a"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a bracket and no item", fields: fields(nil, "$.a[]"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with an index", fields: fields(nil, "$.a[0].b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a quoted name", fields: fields(nil, "$['a'].b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a recursive descent", fields: fields(nil, "$..b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a second root", fields: fields(nil, "$.a.$.b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a space", fields: fields(nil, "$.a b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a control character", fields: fields(nil, "$.a\nb"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a name of 101 characters", fields: fields(nil, "$."+strings.Repeat("a", 101)), wantErrs: []string{"secretFields.paths[0]: path"}},
+		{name: "13 segments", fields: fields(nil, chain(13)), wantErrs: []string{"secretFields.paths[0]: path"}},
+		{name: "a path of 301 characters", fields: fields(nil, "$"+strings.Repeat("."+strings.Repeat("a", 26), 11)+".aa"), wantErrs: []string{"secretFields.paths[0]: path is longer than 300 characters"}},
+		{name: "501 paths", fields: fields(nil, generate(501, "$.p")...), wantErrs: []string{"secretFields.paths: has 501 entries, at most 500 are allowed"}},
+		{name: "the same path twice", fields: fields(nil, "$.a.b", "$.c", "$.a.b"), wantErrs: []string{`secretFields.paths[2]: duplicate path "$.a.b", already used by secretFields.paths[0]`}},
+		{name: "paths that only differ in case", fields: fields(nil, "$.a.b", "$.A.B"), wantErrs: []string{"secretFields.paths[1]: duplicate path"}},
+		{
+			name:   "every problem is listed",
+			fields: fields([]string{"password", "ok"}, "$", "$.a[*]"),
+			wantErrs: []string{
+				"secretFields.anywhere[0]:", "secretFields.paths[0]:", "secretFields.paths[1]:",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			err := test.fields.Validate()
+
+			requireInvalid(t, err, test.wantErrs...)
+		})
+	}
+}
+
+func TestParseSecretPath(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		want    []string
+	}{
+		{name: "a member of the root", pattern: "$.a", want: []string{"a"}},
+		{name: "a nested member", pattern: "$.options.bindPassword", want: []string{"options", "bindPassword"}},
+		{name: "an array of the root", pattern: "$[*].options.bindPassword", want: []string{"[*]", "options", "bindPassword"}},
+		{name: "arrays of arrays", pattern: "$[*][*].a", want: []string{"[*]", "[*]", "a"}},
+		{name: "an array inside", pattern: "$.a[*].b", want: []string{"a", "[*]", "b"}},
+		{name: "a name as written", pattern: "$.Bind_Password-2", want: []string{"Bind_Password-2"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(test.pattern)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+
+	for _, pattern := range []string{"", "$", "a", "$[*]", "$.a[*]", "$.", "$..a", "$.a[0]", "$.a b"} {
+		t.Run("rejects "+pattern, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(pattern)
+
+			require.Error(t, err)
+			assert.Nil(t, got)
 		})
 	}
 }

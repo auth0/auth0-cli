@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ type rule struct {
 	anyOf    []string
 }
 
-// Policy holds the scope rules and the secret field names of a registry index,
+// Policy holds the scope rules and the secret fields of a registry index,
 // compiled for the proxy. It never changes after NewPolicy returns it, so it can
 // be shared.
 type Policy struct {
@@ -40,13 +41,20 @@ type Policy struct {
 	// specific one.
 	rules []rule
 
-	// The secrets are the folded names of the fields removed from responses.
-	secrets map[string]struct{}
+	// The anywhere set holds the folded names of the fields removed at any depth.
+	anywhere map[string]struct{}
+
+	// The secret paths are the members removed at one place.
+	secretPaths []secretPath
 }
+
+// secretPath is a pattern of a member that responses must not carry, as steps
+// from the root of the response. The names are compared without regard to case.
+type secretPath []pathStep
 
 // NewPolicy compiles the scope table and the secret fields of an index. It
 // returns ErrNoScopeTable when the index has no rule and ErrNoSecretFields when
-// it lists no name, so that a registry that does not publish them cannot make the
+// it lists no field, so that a registry that does not publish them cannot make the
 // proxy forward calls without limits or without removing secrets. It checks both
 // with the validators of the registry package, because the index may not have
 // come from ParseIndex.
@@ -55,7 +63,7 @@ func NewPolicy(index *registry.Index) (*Policy, error) {
 		return nil, ErrNoScopeTable
 	}
 
-	if index.SecretFields.FormatVersion != 1 || len(index.SecretFields.Names) == 0 {
+	if index.SecretFields.FormatVersion == 0 || len(index.SecretFields.Anywhere)+len(index.SecretFields.Paths) == 0 {
 		return nil, ErrNoSecretFields
 	}
 
@@ -68,8 +76,8 @@ func NewPolicy(index *registry.Index) (*Policy, error) {
 	}
 
 	policy := &Policy{
-		rules:   make([]rule, 0, len(index.ScopeTable.Rules)),
-		secrets: make(map[string]struct{}, len(index.SecretFields.Names)),
+		rules:    make([]rule, 0, len(index.ScopeTable.Rules)),
+		anywhere: make(map[string]struct{}, len(index.SecretFields.Anywhere)),
 	}
 
 	for _, source := range index.ScopeTable.Rules {
@@ -78,8 +86,17 @@ func NewPolicy(index *registry.Index) (*Policy, error) {
 
 	slices.SortStableFunc(policy.rules, compareRules)
 
-	for _, name := range index.SecretFields.Names {
-		policy.secrets[foldName(name)] = struct{}{}
+	for _, name := range index.SecretFields.Anywhere {
+		policy.anywhere[foldName(name)] = struct{}{}
+	}
+
+	for _, pattern := range index.SecretFields.Paths {
+		compiled, err := compileSecretPath(pattern)
+		if err != nil {
+			return nil, err
+		}
+
+		policy.secretPaths = append(policy.secretPaths, compiled)
 	}
 
 	return policy, nil
@@ -184,11 +201,55 @@ func (r *rule) allowedBy(declared map[string]struct{}) bool {
 	})
 }
 
-// isSecret reports whether a field name is one that responses must not carry.
-func (p *Policy) isSecret(name string) bool {
-	_, ok := p.secrets[foldName(name)]
+// compileSecretPath compiles a pattern that the registry package validated.
+func compileSecretPath(pattern string) (secretPath, error) {
+	segments, err := registry.ParseSecretPath(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("%w: secretFields.paths: %w", registry.ErrInvalidIndex, err)
+	}
 
-	return ok
+	compiled := make(secretPath, 0, len(segments))
+
+	for _, segment := range segments {
+		if segment == registry.AnySecretItem {
+			compiled = append(compiled, pathStep{item: true})
+		} else {
+			compiled = append(compiled, pathStep{name: segment})
+		}
+	}
+
+	return compiled, nil
+}
+
+// matches reports whether the path leads to the member that the pattern points
+// at: every step has to match, and there can be no more and no fewer steps.
+func (s secretPath) matches(path []pathStep) bool {
+	if len(s) != len(path) {
+		return false
+	}
+
+	for n, step := range s {
+		if step.item != path[n].item || (!step.item && !strings.EqualFold(step.name, path[n].name)) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isSecret reports whether the member at the path is one that responses must not
+// carry. The last step of the path is the member. It is one of the fields that
+// are removed at any depth, or it is at one of the paths.
+func (p *Policy) isSecret(path []pathStep) bool {
+	if len(path) == 0 || path[len(path)-1].item {
+		return false
+	}
+
+	if _, ok := p.anywhere[foldName(path[len(path)-1].name)]; ok {
+		return true
+	}
+
+	return slices.ContainsFunc(p.secretPaths, func(s secretPath) bool { return s.matches(path) })
 }
 
 // foldName returns the name with every letter replaced by the smallest letter
@@ -212,7 +273,7 @@ func (p *Policy) usable() error {
 	switch {
 	case p == nil || len(p.rules) == 0:
 		return ErrNoScopeTable
-	case len(p.secrets) == 0:
+	case len(p.anywhere)+len(p.secretPaths) == 0:
 		return ErrNoSecretFields
 	}
 

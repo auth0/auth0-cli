@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/auth0/auth0-cli/internal/plugins/registry"
 )
 
 func TestStripSecrets(t *testing.T) {
@@ -42,6 +44,146 @@ func TestStripSecrets(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			got, err := stripSecrets([]byte(test.body), policy.isSecret)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, string(got))
+		})
+	}
+}
+
+func TestStripSecrets_ByPath(t *testing.T) {
+	const incident = `{"options":{"authentication_methods":{"password":{"enabled":true}},"bindPassword":"x"},"client_secret":"y"}`
+
+	object := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$.options.bindPassword"}}
+	array := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$[*].options.bindPassword"}}
+
+	tests := []struct {
+		name   string
+		fields registry.SecretFields
+		body   string
+		want   string
+	}{
+		{
+			name:   "the member called password under authentication_methods stays",
+			fields: object,
+			body:   incident,
+			want:   `{"options":{"authentication_methods":{"password":{"enabled":true}}}}`,
+		},
+		{
+			name:   "the same in every item of an array",
+			fields: array,
+			body:   "[" + incident + "," + incident + "]",
+			want:   `[{"options":{"authentication_methods":{"password":{"enabled":true}}}},{"options":{"authentication_methods":{"password":{"enabled":true}}}}]`,
+		},
+		{
+			name:   "a path that ends in password leaves the password of authentication_methods",
+			fields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$.credentials.password"}},
+			body:   `{"options":{"authentication_methods":{"password":{"enabled":true}}},"credentials":{"password":"p","user":"u"},"password":true}`,
+			want:   `{"options":{"authentication_methods":{"password":{"enabled":true}}},"credentials":{"user":"u"},"password":true}`,
+		},
+		{
+			name:   "a path does not match the same name one level deeper",
+			fields: object,
+			body:   `{"x":{"options":{"bindPassword":"a"}},"options":{"y":{"bindPassword":"b"}}}`,
+			want:   `{"x":{"options":{"bindPassword":"a"}},"options":{"y":{"bindPassword":"b"}}}`,
+		},
+		{
+			name:   "a path does not match the same name one level up",
+			fields: object,
+			body:   `{"bindPassword":"a","options":{"bindPassword":"b"}}`,
+			want:   `{"bindPassword":"a","options":{}}`,
+		},
+		{
+			name:   "a path with no item does not match inside an array",
+			fields: object,
+			body:   `[{"options":{"bindPassword":"a"}}]`,
+			want:   `[{"options":{"bindPassword":"a"}}]`,
+		},
+		{
+			name:   "a path with an item does not match an object",
+			fields: array,
+			body:   `{"options":{"bindPassword":"a"}}`,
+			want:   `{"options":{"bindPassword":"a"}}`,
+		},
+		{
+			name:   "an item matches an array and not an object with the same shape",
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$.list[*].token"}},
+			body:   `{"list":[{"token":"a"},{"id":1,"token":"b"}],"other":{"x":{"token":"c"}}}`,
+			want:   `{"list":[{},{"id":1}],"other":{"x":{"token":"c"}}}`,
+		},
+		{
+			name:   "an item in an array of arrays",
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$[*][*].token"}},
+			body:   `[[{"token":"a","id":1}],[{"token":"b"},{"id":2}],{"token":"c"}]`,
+			want:   `[[{"id":1}],[{},{"id":2}],{"token":"c"}]`,
+		},
+		{
+			name:   "an item that is not at the level of the path",
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$[*][*].token"}},
+			body:   `[{"token":"a"},[[{"token":"b"}]]]`,
+			want:   `[{"token":"a"},[[{"token":"b"}]]]`,
+		},
+		{
+			name:   "arrays inside a path",
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$.a[*].b[*].c"}},
+			body:   `{"a":[{"b":[{"c":1,"d":2},{"c":3}]},{"b":[]}],"b":[{"c":4}]}`,
+			want:   `{"a":[{"b":[{"d":2},{}]},{"b":[]}],"b":[{"c":4}]}`,
+		},
+		{
+			name:   "the path is right after a skipped member and a closed array",
+			fields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$.a.b.c"}},
+			body:   `{"a":{"x":[[{"client_secret":[1,{"k":[]}]}],{"c":1}],"b":{"c":2,"d":3}},"c":4}`,
+			want:   `{"a":{"x":[[{}],{"c":1}],"b":{"d":3}},"c":4}`,
+		},
+		{
+			name:   "a removed member is removed with its whole value",
+			fields: object,
+			body:   `{"options":{"bindPassword":{"a":[1,{"b":2}]},"keep":true}}`,
+			want:   `{"options":{"keep":true}}`,
+		},
+		{
+			name:   "case is ignored in a path",
+			fields: registry.SecretFields{FormatVersion: 2, Paths: []string{"$.Options[*].BindPassword"}},
+			body:   `{"OPTIONS":[{"bindpassword":"a","BINDPASSWORD":"b","ok":1}]}`,
+			want:   `{"OPTIONS":[{"ok":1}]}`,
+		},
+		{
+			name:   "case is ignored in a name that is removed at any depth",
+			fields: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"Client_Secret"}},
+			body:   `{"a":[{"CLIENT_SECRET":1,"b":{"client_secret":2}}]}`,
+			want:   `{"a":[{"b":{}}]}`,
+		},
+		{
+			name:   "a name written with an escape in a path",
+			fields: object,
+			body:   `{"options":{"bind\u0050assword":"a","ok":1}}`,
+			want:   `{"options":{"ok":1}}`,
+		},
+		{
+			name:   "a member called like an item is not an item",
+			fields: array,
+			body:   `{"[*]":{"options":{"bindPassword":"a"}}}`,
+			want:   `{"[*]":{"options":{"bindPassword":"a"}}}`,
+		},
+		{
+			name:   "the same path twice",
+			fields: object,
+			body:   `{"options":{"bindPassword":"a","x":1,"bindPassword":"b"}}`,
+			want:   `{"options":{"x":1}}`,
+		},
+		{
+			name:   "a string with the name of a path is not a member",
+			fields: object,
+			body:   `"bindPassword"`,
+			want:   `"bindPassword"`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			policy := policyFor(t, test.fields)
+
 			got, err := stripSecrets([]byte(test.body), policy.isSecret)
 
 			require.NoError(t, err)
