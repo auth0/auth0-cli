@@ -897,6 +897,24 @@ func TestProxy_ResponseHandling(t *testing.T) {
 			wantBody:   `{"client_id":"a","jwt_configuration":{"secret_encoded":true},"app":{"options":{"scope":"openid"}}}`,
 		},
 		{
+			name: "only the members at a secret path are removed",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"options":{"authentication_methods":{"password":{"enabled":true}},"bindPassword":"x"},"credentials":{"password":"p","user":"u"},"password":true,"nested":{"credentials":{"password":"q"}},"client_secret":"y"}`)
+			},
+			wantStatus: 200,
+			wantBody:   `{"options":{"authentication_methods":{"password":{"enabled":true}}},"credentials":{"user":"u"},"password":true,"nested":{"credentials":{"password":"q"}}}`,
+		},
+		{
+			name: "only the members at a secret path are removed from every item of an array",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `[{"name":"a","options":{"authentication_methods":{"password":{"enabled":true}},"bindPassword":"x"}},{"name":"b","options":{"bindPassword":"y","bindUrl":"ldap://h"}}]`)
+			},
+			wantStatus: 200,
+			wantBody:   `[{"name":"a","options":{"authentication_methods":{"password":{"enabled":true}}}},{"name":"b","options":{"bindUrl":"ldap://h"}}]`,
+		},
+		{
 			name: "a content type that ends in +json",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/problem+json")

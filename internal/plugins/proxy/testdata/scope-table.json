@@ -18,7 +18,8 @@
     ]
   },
   "secretFields": {
-    "formatVersion": 1,
-    "names": ["client_secret", "signing_keys", "encryption_key", "private_key"]
+    "formatVersion": 2,
+    "anywhere": ["client_secret", "signing_keys", "encryption_key", "private_key"],
+    "paths": ["$.options.bindPassword", "$[*].options.bindPassword", "$.credentials.password"]
   }
 }
