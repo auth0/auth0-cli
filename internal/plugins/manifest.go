@@ -198,8 +198,15 @@ type Owner struct {
 // Engines holds version constraints on the environment a plugin runs in.
 //
 // Auth0CLI is one or more space separated comparators that must all match, for
-// example ">=1.39.0 <2.0.0". The grammar is checked here but evaluating the
-// constraint is left to the code that installs plugins.
+// example ">=1.39.0 <2.0.0". Each comparator is an operator (>=, <=, >, < or =)
+// followed by MAJOR.MINOR.PATCH and an optional semver prerelease. Build
+// metadata is not allowed.
+//
+// A comparator without a prerelease, such as ">=1.41.0", compares only
+// MAJOR.MINOR.PATCH, so a beta build of 1.41.0 satisfies it. A comparator with
+// a prerelease, such as ">=1.41.0-beta.3", compares the full version including
+// the prerelease. The grammar is checked here but evaluating the constraint is
+// left to the code that installs plugins.
 type Engines struct {
 	Auth0CLI string `json:"auth0-cli"`
 }

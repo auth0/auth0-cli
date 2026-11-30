@@ -57,9 +57,9 @@
       "required": ["auth0-cli"],
       "properties": {
         "auth0-cli": {
-          "description": "Version constraint on the Auth0 CLI that can run the plugin. One or more space separated comparators that must all match, such as >=1.39.0 <2.0.0. Each comparator is one of >=, <=, >, < or = followed by MAJOR.MINOR.PATCH.",
+          "description": "Version constraint on the Auth0 CLI that can run the plugin. One or more space separated comparators that must all match, such as >=1.39.0 <2.0.0. Each comparator is one of >=, <=, >, < or = followed by MAJOR.MINOR.PATCH and an optional prerelease such as -beta.3. A comparator without a prerelease, such as >=1.41.0, compares only MAJOR.MINOR.PATCH, so a beta build of 1.41.0 satisfies it. A comparator with a prerelease, such as >=1.41.0-beta.3, compares the full version including the prerelease. Build metadata is not allowed.",
           "type": "string",
-          "pattern": "^(>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)( (>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))*$"
+          "pattern": "^(>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?( (>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?)*$"
         }
       }
     },
