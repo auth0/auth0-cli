@@ -16,7 +16,7 @@ import (
 // goldenPermissionsHash pins the hash of testdata/valid-manifest.json. If this
 // changes, every consent that users have already granted is invalidated, so
 // only update it on purpose.
-const goldenPermissionsHash = "sha256:4051f9072e71ee6925a0e05870c9345bb1f8534b216f86a3969b8750a6350b07"
+const goldenPermissionsHash = "sha256:83f7cd9b2605f2d621d25a743f50df5343ff81efc7b9a786f290dfe14cb5c34c"
 
 // encodeWithoutHTMLEscaping encodes value the way encoding/json does when HTML
 // escaping is turned off, without the trailing newline.
@@ -30,6 +30,17 @@ func encodeWithoutHTMLEscaping(t *testing.T, value any) []byte {
 	require.NoError(t, encoder.Encode(value))
 
 	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
+}
+
+// scopeEntry returns a scope as it appears in a manifest, with a reason that
+// depends on the name.
+func scopeEntry(name string) map[string]any {
+	return map[string]any{"name": name, "reason": "Needed for " + name}
+}
+
+// scopeOf returns the ScopePermission that scopeEntry describes.
+func scopeOf(name string) ScopePermission {
+	return ScopePermission{Name: name, Reason: "Needed for " + name}
 }
 
 func TestManifest_Permissions(t *testing.T) {
@@ -52,7 +63,7 @@ func TestManifest_Permissions(t *testing.T) {
 				"name":        "one",
 				"description": "One",
 				"permissions": map[string]any{
-					"scopes": []any{"read:users", "read:clients"},
+					"scopes": []any{scopeEntry("read:users"), scopeEntry("read:clients")},
 					"hosts": []any{
 						map[string]any{"host": "b.example.com", "reason": "B"},
 						map[string]any{"host": "a.example.com", "reason": "Z"},
@@ -68,7 +79,7 @@ func TestManifest_Permissions(t *testing.T) {
 				"name":        "two",
 				"description": "Two",
 				"permissions": map[string]any{
-					"scopes": []any{"read:clients", "create:clients"},
+					"scopes": []any{scopeEntry("read:clients"), scopeEntry("create:clients")},
 					"hosts": []any{
 						map[string]any{"host": "a.example.com", "reason": "A"},
 						map[string]any{"host": "b.example.com", "reason": "B"},
@@ -80,7 +91,7 @@ func TestManifest_Permissions(t *testing.T) {
 		}, "commands"))
 
 		want := Permissions{
-			Scopes: []string{"create:clients", "read:clients", "read:users"},
+			Scopes: []ScopePermission{scopeOf("create:clients"), scopeOf("read:clients"), scopeOf("read:users")},
 			Hosts: []HostPermission{
 				{Host: "a.example.com", Reason: "A"},
 				{Host: "a.example.com", Reason: "Z"},
@@ -99,6 +110,29 @@ func TestManifest_Permissions(t *testing.T) {
 
 		assert.Equal(t, want, manifest.Permissions())
 	})
+
+	t.Run("keeps one entry per reason and optional value when commands declare the same scope name", func(t *testing.T) {
+		command := func(name string, scopes ...any) map[string]any {
+			return map[string]any{"name": name, "description": name, "permissions": map[string]any{"scopes": scopes}}
+		}
+
+		manifest := parseMutated(t, setValue([]any{
+			command("one",
+				map[string]any{"name": "read:clients", "reason": "Reads callbacks", "optional": true},
+				map[string]any{"name": "read:hooks", "reason": "Checks Hooks"},
+			),
+			command("two", map[string]any{"name": "read:clients", "reason": "Reads callbacks"}),
+			command("three", map[string]any{"name": "read:clients", "reason": "Reads grant types"}),
+			command("four", map[string]any{"name": "read:clients", "reason": "Reads callbacks", "optional": true}),
+		}, "commands"))
+
+		assert.Equal(t, []ScopePermission{
+			{Name: "read:clients", Reason: "Reads callbacks"},
+			{Name: "read:clients", Reason: "Reads callbacks", Optional: true},
+			{Name: "read:clients", Reason: "Reads grant types"},
+			{Name: "read:hooks", Reason: "Checks Hooks"},
+		}, manifest.Permissions().Scopes)
+	})
 }
 
 func TestManifest_PermissionsHash(t *testing.T) {
@@ -109,7 +143,7 @@ func TestManifest_PermissionsHash(t *testing.T) {
 			"name":        "alpha",
 			"description": "Alpha",
 			"permissions": map[string]any{
-				"scopes": []any{"read:clients", "read:users"},
+				"scopes": []any{scopeEntry("read:clients"), scopeEntry("read:users")},
 				"hosts": []any{
 					map[string]any{"host": "a.example.com", "reason": "A"},
 					map[string]any{"host": "b.example.com", "reason": "B"},
@@ -123,7 +157,7 @@ func TestManifest_PermissionsHash(t *testing.T) {
 			"name":        "beta",
 			"description": "Beta",
 			"permissions": map[string]any{
-				"scopes": []any{"read:users", "read:connections"},
+				"scopes": []any{scopeEntry("read:users"), scopeEntry("read:connections")},
 				"env":    []any{map[string]any{"name": "HOME_DIR", "reason": "Find config"}},
 			},
 		}
@@ -168,12 +202,12 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		{
 			name: "is stable when scopes and hosts are reordered",
 			variant: func() []map[string]any {
-				first := withPermissions(commandA(), "scopes", []any{"read:users", "read:clients"})
+				first := withPermissions(commandA(), "scopes", []any{scopeEntry("read:users"), scopeEntry("read:clients")})
 				first = withPermissions(first, "hosts", []any{
 					map[string]any{"host": "b.example.com", "reason": "B"},
 					map[string]any{"host": "a.example.com", "reason": "A"},
 				})
-				second := withPermissions(commandB(), "scopes", []any{"read:connections", "read:users"})
+				second := withPermissions(commandB(), "scopes", []any{scopeEntry("read:connections"), scopeEntry("read:users")})
 
 				return []map[string]any{second, first}
 			},
@@ -182,7 +216,7 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		{
 			name: "is stable when the same scope is requested by several commands",
 			variant: func() []map[string]any {
-				second := withPermissions(commandB(), "scopes", []any{"read:users", "read:connections", "read:clients"})
+				second := withPermissions(commandB(), "scopes", []any{scopeEntry("read:users"), scopeEntry("read:connections"), scopeEntry("read:clients")})
 
 				return []map[string]any{commandA(), second}
 			},
@@ -191,10 +225,44 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		{
 			name: "changes when a scope is added",
 			variant: func() []map[string]any {
-				second := withPermissions(commandB(), "scopes", []any{"read:users", "read:connections", "delete:users"})
+				second := withPermissions(commandB(), "scopes", []any{scopeEntry("read:users"), scopeEntry("read:connections"), scopeEntry("delete:users")})
 
 				return []map[string]any{commandA(), second}
 			},
+		},
+		{
+			name: "changes when only a scope reason changes",
+			variant: func() []map[string]any {
+				first := withPermissions(commandA(), "scopes", []any{
+					map[string]any{"name": "read:clients", "reason": "A new reason"},
+					scopeEntry("read:users"),
+				})
+
+				return []map[string]any{first, commandB()}
+			},
+		},
+		{
+			name: "changes when a scope becomes optional",
+			variant: func() []map[string]any {
+				first := withPermissions(commandA(), "scopes", []any{
+					map[string]any{"name": "read:clients", "reason": "Needed for read:clients", "optional": true},
+					scopeEntry("read:users"),
+				})
+
+				return []map[string]any{first, commandB()}
+			},
+		},
+		{
+			name: "is stable when optional is written as false",
+			variant: func() []map[string]any {
+				first := withPermissions(commandA(), "scopes", []any{
+					map[string]any{"name": "read:clients", "reason": "Needed for read:clients", "optional": false},
+					scopeEntry("read:users"),
+				})
+
+				return []map[string]any{first, commandB()}
+			},
+			wantSame: true,
 		},
 		{
 			name: "changes when only a host reason changes",
@@ -330,10 +398,13 @@ func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
 			{
 				Name: "alpha",
 				Permissions: &Permissions{
-					Scopes: []string{"read:clients"},
-					Hosts:  []HostPermission{{Host: "example.com", Reason: trickyStrings[4]}},
-					Files:  []FilePermission{{Path: trickyStrings[10], Access: FileAccessWrite, Reason: trickyStrings[11]}},
-					Env:    []EnvPermission{{Name: "HOME", Reason: trickyStrings[6]}},
+					Scopes: []ScopePermission{
+						{Name: "read:clients", Reason: trickyStrings[2], Optional: true},
+						{Name: "read:users", Reason: trickyStrings[9]},
+					},
+					Hosts: []HostPermission{{Host: "example.com", Reason: trickyStrings[4]}},
+					Files: []FilePermission{{Path: trickyStrings[10], Access: FileAccessWrite, Reason: trickyStrings[11]}},
+					Env:   []EnvPermission{{Name: "HOME", Reason: trickyStrings[6]}},
 				},
 			},
 		},
@@ -344,15 +415,28 @@ func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
 		Interactive bool   `json:"interactive"`
 	}
 
+	// Unlike ScopePermission, the reference writes optional even when it is false.
+	type consentScope struct {
+		Name     string `json:"name"`
+		Reason   string `json:"reason"`
+		Optional bool   `json:"optional"`
+	}
+
 	union := manifest.Permissions()
+
+	scopes := make([]consentScope, 0, len(union.Scopes))
+	for _, scope := range union.Scopes {
+		scopes = append(scopes, consentScope(scope))
+	}
+
 	reference := struct {
-		Scopes   []string             `json:"scopes"`
+		Scopes   []consentScope       `json:"scopes"`
 		Hosts    []HostPermission     `json:"hosts"`
 		Files    []FilePermission     `json:"files"`
 		Env      []EnvPermission      `json:"env"`
 		Commands []interactiveCommand `json:"commands"`
 	}{
-		Scopes:   union.Scopes,
+		Scopes:   scopes,
 		Hosts:    union.Hosts,
 		Files:    union.Files,
 		Env:      union.Env,

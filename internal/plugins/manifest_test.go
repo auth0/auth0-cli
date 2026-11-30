@@ -4,12 +4,33 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// manifestTextFields lists every free text field of a manifest, with the path of
+// the field in the valid example manifest, the start of the error that names it
+// and the longest value it accepts.
+var manifestTextFields = []struct {
+	name string
+	path []any
+	want string
+	max  int
+}{
+	{name: "a plugin description", path: []any{"description"}, want: "description:", max: 120},
+	{name: "an owner team", path: []any{"owner", "team"}, want: "owner.team:", max: 100},
+	{name: "a command description", path: []any{"commands", 0, "description"}, want: "commands[0].description:", max: 200},
+	{name: "a flag description", path: []any{"commands", 0, "flags", 0, "description"}, want: "commands[0].flags[0].description:", max: 200},
+	{name: "a scope reason", path: []any{"commands", 0, "permissions", "scopes", 0, "reason"}, want: "commands[0].permissions.scopes[0].reason:", max: 200},
+	{name: "a host reason", path: []any{"commands", 0, "permissions", "hosts", 0, "reason"}, want: "commands[0].permissions.hosts[0].reason:", max: 200},
+	{name: "a file reason", path: []any{"commands", 0, "permissions", "files", 0, "reason"}, want: "commands[0].permissions.files[0].reason:", max: 200},
+	{name: "a file path", path: []any{"commands", 0, "permissions", "files", 0, "path"}, want: "commands[0].permissions.files[0].path:", max: 1024},
+	{name: "an env reason", path: []any{"commands", 0, "permissions", "env", 0, "reason"}, want: "commands[0].permissions.env[0].reason:", max: 200},
+}
 
 // manifestCase mutates the valid example manifest and lists the substrings
 // that the resulting error must contain. An empty list means no error.
@@ -253,7 +274,12 @@ func TestParseManifest_Valid(t *testing.T) {
 		assert.Equal(t, []Flag{{Name: "validators", Type: FlagTypeString, Description: "Validators to run"}}, command.Flags)
 		assert.Equal(t, &Output{JSON: true, AgentMode: true}, command.Output)
 		require.NotNil(t, command.Permissions)
-		assert.Equal(t, []string{"read:tenant_settings", "read:clients", "read:connections"}, command.Permissions.Scopes)
+		assert.Equal(t, []ScopePermission{
+			{Name: "read:tenant_settings", Reason: "Reads tenant settings to check security defaults."},
+			{Name: "read:clients", Reason: "Reads application settings to check callbacks and grant types."},
+			{Name: "read:connections", Reason: "Reads connection settings to check password policy and MFA."},
+			{Name: "read:hooks", Reason: "Checks for enabled Hooks.", Optional: true},
+		}, command.Permissions.Scopes)
 		assert.Equal(t, FileAccessWrite, command.Permissions.Files[0].Access)
 	})
 
@@ -262,6 +288,12 @@ func TestParseManifest_Valid(t *testing.T) {
 	}
 
 	tests := []manifestCase{
+		{name: "counts characters, not bytes, in a scope reason", mutate: setValue(strings.Repeat("é", 200), manifestTextFields[4].path...)},
+		{name: "accepts a scope reason that has the words used if available without parentheses", mutate: setValue("The data is used if available", manifestTextFields[4].path...)},
+		{name: "accepts a scope reason with a parenthesis that is not the optional mark", mutate: setValue("Reads clients (used if possible) and (available if used)", manifestTextFields[4].path...)},
+		{name: "accepts a host reason that contains the optional mark", mutate: setValue("Call the API (used if available)", manifestTextFields[5].path...)},
+		{name: "accepts a file reason that contains the optional mark", mutate: setValue("Save the report (used if available)", manifestTextFields[6].path...)},
+		{name: "accepts an env reason that contains the optional mark", mutate: setValue("Find the config (used if available)", manifestTextFields[8].path...)},
 		{name: "accepts a prerelease and build metadata version", mutate: setValue("1.0.0-rc.1+build.5", "version")},
 		{name: "accepts a manifest without engines", mutate: removeValue("engines")},
 		{name: "accepts a homepage", mutate: setValue("https://auth0.com/docs/checkmate?ref=cli#top", "homepage")},
@@ -273,6 +305,23 @@ func TestParseManifest_Valid(t *testing.T) {
 		{name: "accepts a compound timeout", mutate: setCommand("1h30m", "timeout")},
 		{name: "accepts the csv output mode", mutate: setCommand(map[string]any{"csv": true}, "output")},
 		{name: "accepts empty permissions", mutate: setCommand(map[string]any{}, "permissions")},
+		{
+			name: "accepts the same scope name on two different commands",
+			mutate: setValue([]any{
+				map[string]any{
+					"name": "one", "description": "One",
+					"permissions": map[string]any{"scopes": []any{map[string]any{"name": "read:clients", "reason": "First reason"}}},
+				},
+				map[string]any{
+					"name": "two", "description": "Two",
+					"permissions": map[string]any{"scopes": []any{map[string]any{"name": "read:clients", "reason": "Second reason", "optional": true}}},
+				},
+			}, "commands"),
+		},
+		{
+			name:   "accepts a scope with optional set to false",
+			mutate: setCommand([]any{map[string]any{"name": "read:clients", "reason": "Reads clients", "optional": false}}, "permissions", "scopes"),
+		},
 		{
 			name: "accepts every flag type",
 			mutate: setCommand([]any{
@@ -302,6 +351,13 @@ func TestParseManifest_Valid(t *testing.T) {
 		},
 	}
 
+	for _, field := range manifestTextFields {
+		tests = append(tests, manifestCase{
+			name:   "accepts " + field.name + " of exactly " + strconv.Itoa(field.max) + " characters",
+			mutate: setValue(strings.Repeat("a", field.max), field.path...),
+		})
+	}
+
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := ParseManifest(mutateManifest(t, test.mutate))
@@ -315,6 +371,7 @@ func TestParseManifest_Invalid(t *testing.T) {
 	host := func(key string) []any { return []any{"commands", 0, "permissions", "hosts", 0, key} }
 	file := func(key string) []any { return []any{"commands", 0, "permissions", "files", 0, key} }
 	env := func(key string) []any { return []any{"commands", 0, "permissions", "env", 0, key} }
+	scope := func(key string) []any { return []any{"commands", 0, "permissions", "scopes", 0, key} }
 	engines := func(constraint string) func(manifest map[string]any) {
 		return setValue(map[string]any{"auth0-cli": constraint}, "engines")
 	}
@@ -466,19 +523,72 @@ func TestParseManifest_Invalid(t *testing.T) {
 			wantErrs: []string{"commands[0].permissions.network: unknown field"},
 		},
 		{
-			name:     "rejects a scope without a colon",
-			mutate:   setCommand([]any{"read:clients", "clients"}, "permissions", "scopes"),
-			wantErrs: []string{"commands[0].permissions.scopes[1]:"},
-		},
-		{
-			name:     "rejects a scope with uppercase letters",
-			mutate:   setCommand([]any{"Read:clients"}, "permissions", "scopes"),
+			name:     "rejects a scope that is a plain string",
+			mutate:   setCommand([]any{"read:clients"}, "permissions", "scopes"),
 			wantErrs: []string{"commands[0].permissions.scopes[0]:"},
 		},
 		{
-			name:     "rejects duplicate scopes",
-			mutate:   setCommand([]any{"read:clients", "read:clients"}, "permissions", "scopes"),
-			wantErrs: []string{"commands[0].permissions.scopes:"},
+			name:     "rejects a scope name without a colon",
+			mutate:   setValue("clients", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope name with uppercase letters",
+			mutate:   setValue("Read:clients", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope without a name",
+			mutate:   removeValue(scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name: required field is missing"},
+		},
+		{
+			name:     "rejects a scope without a reason",
+			mutate:   removeValue(scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason: required field is missing"},
+		},
+		{
+			name:     "rejects a scope reason that is the optional mark",
+			mutate:   setValue("(used if available)", scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
+		{
+			name:     "rejects a scope reason that is the optional mark in capitals with extra spaces",
+			mutate:   setValue("(USED  if available )", scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
+		{
+			name:     "rejects a scope reason with the optional mark in the middle",
+			mutate:   setValue("x (used if available) y", scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
+		{
+			name:     "rejects a scope reason with the optional mark and spaces inside the parentheses",
+			mutate:   setValue("Reads clients ( Used If Available )", scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
+		{
+			name:     "rejects a scope reason with the optional mark and a no-break space",
+			mutate:   setValue("Reads clients (used\u00a0if available)", scope("reason")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
+		{
+			name:     "rejects a scope with an optional value that is not a boolean",
+			mutate:   setValue("yes", scope("optional")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].optional:"},
+		},
+		{
+			name:     "rejects an unknown scope field",
+			mutate:   setValue(true, scope("required")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].required: unknown field"},
+		},
+		{
+			name: "rejects the same scope name twice in one command",
+			mutate: setCommand([]any{
+				map[string]any{"name": "read:clients", "reason": "First reason"},
+				map[string]any{"name": "read:clients", "reason": "Second reason", "optional": true},
+			}, "permissions", "scopes"),
+			wantErrs: []string{`commands[0].permissions.scopes[1].name: duplicate scope name "read:clients", already used by commands[0].permissions.scopes[0]`},
 		},
 		{
 			name: "rejects a host with an empty reason",
@@ -553,33 +663,40 @@ func TestParseManifest_Invalid(t *testing.T) {
 		})
 	}
 
-	textFields := []struct {
-		name string
-		path []any
-		want string
-	}{
-		{name: "a host reason", path: host("reason"), want: "commands[0].permissions.hosts[0].reason:"},
-		{name: "a file reason", path: file("reason"), want: "commands[0].permissions.files[0].reason:"},
-		{name: "a file path", path: file("path"), want: "commands[0].permissions.files[0].path:"},
-		{name: "an env reason", path: env("reason"), want: "commands[0].permissions.env[0].reason:"},
-	}
 	unsafeCharacters := []struct{ name, value string }{
-		{name: "a tab", value: "a\tb"},
-		{name: "a newline", value: "a\nb"},
-		{name: "a carriage return", value: "a\rb"},
-		{name: "a null character", value: "a\x00b"},
-		{name: "a delete character", value: "a\u007fb"},
-		{name: "a line separator", value: "a\u2028b"},
-		{name: "a paragraph separator", value: "a\u2029b"},
+		{name: "a tab", value: "\t"},
+		{name: "a newline", value: "\n"},
+		{name: "a carriage return", value: "\r"},
+		{name: "a null character", value: "\x00"},
+		{name: "a delete character", value: "\u007f"},
+		{name: "a next line character", value: "\u0085"},
+		{name: "a line separator", value: "\u2028"},
+		{name: "a paragraph separator", value: "\u2029"},
+		{name: "a bidirectional override", value: "\u202e"},
+		{name: "a zero width space", value: "\u200b"},
+		{name: "a byte order mark", value: "\ufeff"},
 	}
-	for _, field := range textFields {
+	for _, field := range manifestTextFields {
 		for _, character := range unsafeCharacters {
 			tests = append(tests, manifestCase{
 				name:     "rejects " + field.name + " with " + character.name,
-				mutate:   setValue(character.value, field.path...),
+				mutate:   setValue("a"+character.value+"b", field.path...),
 				wantErrs: []string{field.want},
 			})
 		}
+
+		tests = append(tests,
+			manifestCase{
+				name:     "rejects " + field.name + " that is empty",
+				mutate:   setValue("", field.path...),
+				wantErrs: []string{field.want},
+			},
+			manifestCase{
+				name:     "rejects " + field.name + " longer than " + strconv.Itoa(field.max) + " characters",
+				mutate:   setValue(strings.Repeat("a", field.max+1), field.path...),
+				wantErrs: []string{field.want},
+			},
+		)
 	}
 
 	for _, test := range tests {

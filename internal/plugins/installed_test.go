@@ -69,6 +69,48 @@ func TestParseInstalledManifest_AcceptsMissingPermissionLists(t *testing.T) {
 	}
 }
 
+func TestParseInstalledManifest_NullListRegression(t *testing.T) {
+	tests := []struct {
+		name         string
+		mutate       func(manifest map[string]any)
+		strictAccept bool
+	}{
+		{name: "hosts, scopes, files and env all omitted", mutate: setCommand(map[string]any{}, "permissions"), strictAccept: true},
+		{name: "permissions omitted entirely", mutate: removeCommand("permissions"), strictAccept: true},
+		{name: "every list set to null", mutate: setCommand(map[string]any{"scopes": nil, "hosts": nil, "files": nil, "env": nil}, "permissions")},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data := mutateManifest(t, test.mutate)
+
+			strict, err := ParseManifest(data)
+			if test.strictAccept {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+
+			installed, err := ParseInstalledManifest(data)
+			require.NoError(t, err)
+
+			if strict != nil {
+				assert.Equal(t, strict.PermissionsHash(), installed.PermissionsHash())
+			}
+
+			got := installed.Permissions()
+			assert.NotNil(t, got.Scopes)
+			assert.NotNil(t, got.Hosts)
+			assert.NotNil(t, got.Files)
+			assert.NotNil(t, got.Env)
+			assert.Empty(t, got.Scopes)
+			assert.Empty(t, got.Hosts)
+			assert.Empty(t, got.Files)
+			assert.Empty(t, got.Env)
+		})
+	}
+}
+
 func TestParseInstalledManifest_StillValidates(t *testing.T) {
 	tests := []manifestCase{
 		{
@@ -78,6 +120,16 @@ func TestParseInstalledManifest_StillValidates(t *testing.T) {
 		},
 		{name: "rejects a field of the wrong type", mutate: setValue(1, "version"), wantErrs: []string{"version:"}},
 		{name: "rejects a missing required field", mutate: removeValue("id"), wantErrs: []string{"id:"}},
+		{
+			name:     "rejects a scope written as a plain string",
+			mutate:   setCommand([]any{"read:clients"}, "permissions", "scopes"),
+			wantErrs: []string{"commands[0].permissions.scopes[0]:"},
+		},
+		{
+			name:     "rejects a scope without a reason",
+			mutate:   removeCommand("permissions", "scopes", 0, "reason"),
+			wantErrs: []string{"commands[0].permissions.scopes[0].reason:"},
+		},
 	}
 
 	for _, test := range tests {
@@ -95,6 +147,11 @@ func TestParseInstalledManifest_FailsClosedOnUnknownPermissions(t *testing.T) {
 			name:     "rejects an unknown field under permissions",
 			mutate:   setCommand([]any{}, "permissions", "network"),
 			wantErrs: []string{"commands[0].permissions.network:"},
+		},
+		{
+			name:     "rejects an unknown key inside a scopes entry",
+			mutate:   setCommand(true, "permissions", "scopes", 0, "required"),
+			wantErrs: []string{"commands[0].permissions.scopes[0].required:"},
 		},
 		{
 			name:     "rejects an unknown key inside a hosts entry",

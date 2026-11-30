@@ -18,9 +18,9 @@ import (
 //   - An apiVersion greater than 1 is rejected with an error saying that the
 //     plugin needs a newer auth0 CLI.
 //   - An unknown field inside any permissions object, including the entries of
-//     the hosts, files and env lists, is rejected with an error that names the
-//     field and says that the plugin needs a newer auth0 CLI. A permission this
-//     CLI does not understand must never be silently ignored.
+//     the scopes, hosts, files and env lists, is rejected with an error that
+//     names the field and says that the plugin needs a newer auth0 CLI. A
+//     permission this CLI does not understand must never be silently ignored.
 //   - Unknown fields anywhere else are ignored. The manifest is decoded without
 //     rejecting unknown fields, encoded again, and the result goes through
 //     ParseManifest, so all of the normal validation still applies to every
@@ -82,7 +82,7 @@ func fillMissingPermissionLists(manifest *Manifest) {
 		}
 
 		if permissions.Scopes == nil {
-			permissions.Scopes = []string{}
+			permissions.Scopes = []ScopePermission{}
 		}
 
 		if permissions.Hosts == nil {
@@ -127,15 +127,17 @@ func unknownKeys(path string, object map[string]any, known map[string]bool) []st
 }
 
 // unknownPermissionFields reports every field this version does not know inside
-// the permissions of any command, including the entries of the hosts, files and
-// env lists. The document is the manifest decoded into generic values. The
-// problems are sorted so that the result does not depend on map order.
+// the permissions of any command, including the entries of the scopes, hosts,
+// files and env lists. The document is the manifest decoded into generic
+// values. The problems are sorted so that the result does not depend on map
+// order.
 func unknownPermissionFields(root map[string]any) []string {
 	permissionFields := jsonFieldNames(reflect.TypeFor[Permissions]())
 	entryFields := map[string]map[string]bool{
-		"hosts": jsonFieldNames(reflect.TypeFor[HostPermission]()),
-		"files": jsonFieldNames(reflect.TypeFor[FilePermission]()),
-		"env":   jsonFieldNames(reflect.TypeFor[EnvPermission]()),
+		"scopes": jsonFieldNames(reflect.TypeFor[ScopePermission]()),
+		"hosts":  jsonFieldNames(reflect.TypeFor[HostPermission]()),
+		"files":  jsonFieldNames(reflect.TypeFor[FilePermission]()),
+		"env":    jsonFieldNames(reflect.TypeFor[EnvPermission]()),
 	}
 
 	var problems []string
