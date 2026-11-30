@@ -103,12 +103,17 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$"
     },
+    "commandName": {
+      "description": "Name of a command, made of 1 to 3 words separated by exactly one space, for example scan or scan secrets. Each word is a lowercase letter followed by lowercase letters, digits or hyphens. The command list is flat, so scan and scan secrets are two separate entries and neither needs the other. The root command, whose name equals the plugin name, is a single word.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*){0,2}$"
+    },
     "command": {
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "description"],
       "properties": {
-        "name": { "$ref": "#/$defs/identifier" },
+        "name": { "$ref": "#/$defs/commandName" },
         "description": {
           "description": "One line summary of the command, up to 200 characters.",
           "$ref": "#/$defs/text",
