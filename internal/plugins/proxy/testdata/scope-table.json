@@ -9,7 +9,7 @@
       { "method": "DELETE", "path": "/api/v2/clients/{id}", "anyOf": ["delete:clients"] },
       { "method": "GET", "path": "/api/v2/actions/actions/{actionId}/versions/{id}", "anyOf": ["read:actions"] },
       { "method": "GET", "path": "/api/v2/connections", "anyOf": ["read:connections"] },
-      { "method": "GET", "path": "/api/v2/connections/{id}", "anyOf": ["read:connections"] },
+      { "method": "GET", "path": "/api/v2/connections/{id}", "anyOf": ["read:connections"], "fieldScopes": ["read:connections_options"] },
       { "method": "GET", "path": "/api/v2/users", "anyOf": ["read:users"] },
       { "method": "GET", "path": "/api/v2/users/{id}", "anyOf": ["read:users"] },
       { "method": "GET", "path": "/api/v2/users/{id}/roles", "anyOf": ["read:roles"] },
