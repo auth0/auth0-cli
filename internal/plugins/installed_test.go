@@ -52,6 +52,35 @@ func TestParseInstalledManifest_Accepts(t *testing.T) {
 	}
 }
 
+func TestParseInstalledManifest_AcceptsNestedCommandNames(t *testing.T) {
+	commands := []any{
+		map[string]any{"name": "scan", "description": "Scan"},
+		map[string]any{"name": "scan secrets", "description": "Scan for secrets", "interactive": true},
+		map[string]any{"name": "scan secrets deep", "description": "Scan deeply"},
+	}
+	data := mutateManifest(t, setValue(commands, "commands"))
+
+	strict, err := ParseManifest(data)
+	require.NoError(t, err)
+
+	installed, err := ParseInstalledManifest(data)
+	require.NoError(t, err)
+
+	require.Len(t, installed.Commands, 3)
+	assert.Equal(t, "scan secrets", installed.Commands[1].Name)
+	assert.Equal(t, "scan secrets deep", installed.Commands[2].Name)
+	assert.Equal(t, strict.PermissionsHash(), installed.PermissionsHash())
+}
+
+func TestParseInstalledManifest_RejectsInvalidCommandNames(t *testing.T) {
+	for _, name := range []string{"scan secrets deep now", "scan  secrets", "Scan"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseInstalledManifest(mutateManifest(t, setCommand(name, "name")))
+			requireValidationError(t, err, "commands[0].name:")
+		})
+	}
+}
+
 func TestParseInstalledManifest_AcceptsFlagMetadata(t *testing.T) {
 	flags := []any{
 		flagOf("string", map[string]any{"name": "format", "default": "table", "enum": []any{"table", "json"}, "choices": "ignored"}),

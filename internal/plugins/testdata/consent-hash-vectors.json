@@ -293,6 +293,50 @@
         }
       ],
       "hash": "sha256:a73f3084b6e94852f61ce4392b92a2a2d6120e569926f97a87a34f19f0b28429"
+    },
+    {
+      "name": "nested command names where scan secrets is not interactive",
+      "commands": [
+        {
+          "name": "scan secrets",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to look for secrets."
+              }
+            ]
+          }
+        },
+        {
+          "name": "scan",
+          "interactive": false
+        }
+      ],
+      "hash": "sha256:fcecc8cdff1ea6143c70f9a2df46e598de3185bcf32f500ce86fba5307aaf44d"
+    },
+    {
+      "name": "nested command names where only interactive of scan secrets differs",
+      "commands": [
+        {
+          "name": "scan secrets",
+          "interactive": true,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to look for secrets."
+              }
+            ]
+          }
+        },
+        {
+          "name": "scan",
+          "interactive": false
+        }
+      ],
+      "hash": "sha256:a5454e582f739a731b3b3e548275ffa35d3102ee416482f0dfe97d7a37fe1efb"
     }
   ]
 }

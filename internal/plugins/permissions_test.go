@@ -350,6 +350,30 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		})
 	}
 
+	t.Run("is stable when commands with nested names are reordered", func(t *testing.T) {
+		named := func(name string, interactive bool) map[string]any {
+			return map[string]any{"name": name, "description": "Command", "interactive": interactive}
+		}
+
+		scan, secrets, deep := named("scan", false), named("scan secrets", true), named("scan secrets deep", false)
+
+		want := hashOf(t, scan, secrets, deep)
+
+		assert.Equal(t, want, hashOf(t, deep, secrets, scan))
+		assert.Equal(t, want, hashOf(t, secrets, deep, scan))
+	})
+
+	t.Run("changes when interactive flips on a nested command", func(t *testing.T) {
+		nested := func(interactive bool) string {
+			return hashOf(t,
+				map[string]any{"name": "scan", "description": "Scan"},
+				map[string]any{"name": "scan secrets", "description": "Secrets", "interactive": interactive},
+			)
+		}
+
+		assert.NotEqual(t, nested(false), nested(true))
+	})
+
 	t.Run("is stable when commands with different interactive values are reordered", func(t *testing.T) {
 		interactive := commandA()
 		interactive["interactive"] = true

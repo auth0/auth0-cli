@@ -174,8 +174,9 @@ var reservedEnvPrefixes = []string{
 //
 // A plugin adds commands to the CLI under its own name. The command whose name
 // equals the plugin name (see RootCommand) is the root command and runs as
-// `auth0 <plugin>`. Every other command is a subcommand and runs as
-// `auth0 <plugin> <name>`.
+// `auth0 <plugin>`. Every other command name is relative to the plugin, so a
+// command named "scan secrets" runs as `auth0 <plugin> scan secrets`. The
+// command list is flat, see Command.
 type Manifest struct {
 	Schema      string     `json:"$schema,omitempty"`
 	ID          string     `json:"id"`
@@ -212,6 +213,15 @@ type Engines struct {
 }
 
 // Command is a single command that a plugin adds to the CLI.
+//
+// Name has 1 to 3 words separated by exactly one space, for example "scan" or
+// "scan secrets", and each word is a lowercase letter followed by lowercase
+// letters, digits or hyphens. The list of commands is flat: every command has
+// its own flags, permissions, timeout, output and interactive value, and full
+// names are unique. A name can be the start of another name, so "scan" and
+// "scan secrets" can both exist, and no entry is needed for a parent that
+// only groups other commands. The name of the root command is a single word,
+// the plugin name.
 type Command struct {
 	Name        string       `json:"name"`
 	Description string       `json:"description"`
@@ -338,8 +348,10 @@ func ParseManifest(data []byte) (*Manifest, error) {
 }
 
 // RootCommand returns the command whose name equals the plugin name, or nil if
-// the manifest has no such command. The root command runs as `auth0 <plugin>`,
-// and every other command is a subcommand that runs as `auth0 <plugin> <name>`.
+// the manifest has no such command. The root command runs as `auth0 <plugin>`
+// and its name is a single word, the plugin name. Every other command name is
+// relative to the plugin and runs as `auth0 <plugin> <name>`, where the name can
+// have up to three words, such as `auth0 <plugin> scan secrets`.
 func (m *Manifest) RootCommand() *Command {
 	name := m.Name()
 

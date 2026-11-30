@@ -313,6 +313,18 @@ func TestParseManifest_Valid(t *testing.T) {
 			name:   "accepts a command with only a name and a description",
 			mutate: setValue([]any{map[string]any{"name": "hello", "description": "Say hello"}}, "commands"),
 		},
+		{name: "accepts a one word command name", mutate: setCommand("scan", "name")},
+		{name: "accepts a two word command name", mutate: setCommand("scan secrets", "name")},
+		{name: "accepts a three word command name", mutate: setCommand("scan secrets deep", "name")},
+		{name: "accepts hyphens and digits inside command name words", mutate: setCommand("a-b c-d", "name")},
+		{name: "accepts a command name with digits after the first letter of each word", mutate: setCommand("scan2 deep3-x", "name")},
+		{
+			name: "accepts a command and a nested command that starts with its name",
+			mutate: setValue([]any{
+				map[string]any{"name": "scan", "description": "Scan"},
+				map[string]any{"name": "scan secrets", "description": "Scan for secrets"},
+			}, "commands"),
+		},
 		{name: "accepts a compound timeout", mutate: setCommand("1h30m", "timeout")},
 		{name: "accepts the csv output mode", mutate: setCommand(map[string]any{"csv": true}, "output")},
 		{name: "accepts empty permissions", mutate: setCommand(map[string]any{}, "permissions")},
@@ -469,6 +481,18 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects an empty commands list", mutate: setValue([]any{}, "commands"), wantErrs: []string{"commands:"}},
 		{name: "rejects a command name with uppercase letters", mutate: setCommand("CheckMate", "name"), wantErrs: []string{"commands[0].name:"}},
 		{name: "rejects a command name that starts with a digit", mutate: setCommand("1check", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with four words", mutate: setCommand("scan secrets deep now", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with a leading space", mutate: setCommand(" scan", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with a trailing space", mutate: setCommand("scan ", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with two spaces between words", mutate: setCommand("scan  secrets", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with a tab between words", mutate: setCommand("scan\tsecrets", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with a newline after the last word", mutate: setCommand("scan\n", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects an uppercase letter in a later command name word", mutate: setCommand("scan Secrets", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a later command name word that starts with a digit", mutate: setCommand("scan 2fa", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a later command name word that starts with a hyphen", mutate: setCommand("scan -secrets", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects an empty command name", mutate: setCommand("", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with an underscore", mutate: setCommand("scan_secrets", "name"), wantErrs: []string{"commands[0].name:"}},
+		{name: "rejects a command name with an underscore in a later word", mutate: setCommand("scan sec_rets", "name"), wantErrs: []string{"commands[0].name:"}},
 		{name: "rejects an empty command description", mutate: setCommand("", "description"), wantErrs: []string{"commands[0].description:"}},
 		{
 			name:     "rejects a missing command description",
@@ -484,6 +508,15 @@ func TestParseManifest_Invalid(t *testing.T) {
 				map[string]any{"name": "audit", "description": "Second"},
 			}, "commands"),
 			wantErrs: []string{`commands[1].name: duplicate command name "audit", already used by commands[0]`},
+		},
+		{
+			name: "rejects two commands with the same multi word name",
+			mutate: setValue([]any{
+				map[string]any{"name": "scan", "description": "Scan"},
+				map[string]any{"name": "scan secrets", "description": "First"},
+				map[string]any{"name": "scan secrets", "description": "Second"},
+			}, "commands"),
+			wantErrs: []string{`commands[2].name: duplicate command name "scan secrets", already used by commands[1]`},
 		},
 
 		// Flags.
@@ -820,6 +853,8 @@ func TestManifest_RootCommand(t *testing.T) {
 		{name: "returns the command named like the plugin", commands: []string{"report", "checkmate"}, wantRoot: "checkmate"},
 		{name: "returns nil when no command is named like the plugin", commands: []string{"report", "run"}},
 		{name: "does not match on the registry part of the id", commands: []string{"auth0"}},
+		{name: "returns the root command when nested commands exist", commands: []string{"checkmate scan", "checkmate", "scan secrets"}, wantRoot: "checkmate"},
+		{name: "does not treat a nested command that starts with the plugin name as the root", commands: []string{"checkmate scan", "scan secrets"}},
 	}
 
 	for _, test := range tests {
