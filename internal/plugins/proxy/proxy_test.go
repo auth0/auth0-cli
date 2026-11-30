@@ -413,6 +413,22 @@ func TestCheckScope(t *testing.T) {
 			wantStatus: 403, wantCode: codeInsufficientScope,
 			wantMessage: `Plugin auth0/checkmate did not declare scope "read:clients" (or: read:client_keys, read:client_credentials, read:client_summary) required for GET /api/v2/clients/abc. Add it to permissions.scopes in plugin.json.`,
 		},
+		{name: "only a field scope on the route that lists it", declared: scopeSet("read:connections_options"), method: "GET", target: "/api/v2/connections/con_123"},
+		{name: "the alternative on the route with a field scope", declared: scopeSet("read:connections"), method: "GET", target: "/api/v2/connections/con_123"},
+		{name: "the alternative on a route without a field scope", declared: scopeSet("read:connections"), method: "GET", target: "/api/v2/connections"},
+		{
+			name: "only a field scope on a route that does not list it", declared: scopeSet("read:connections_options"), method: "GET", target: "/api/v2/connections",
+			wantStatus: 403, wantCode: codeInsufficientScope,
+			wantMessage: `Plugin auth0/checkmate did not declare scope "read:connections" required for GET /api/v2/connections. Add it to permissions.scopes in plugin.json.`,
+		},
+		{name: "only a field scope on a route that is not in the table", declared: scopeSet("read:connections_options"), method: "GET", target: "/api/v2/actions", wantStatus: 403, wantCode: codeNoScopeRule},
+		{name: "only a field scope on another method", declared: scopeSet("read:connections_options"), method: "DELETE", target: "/api/v2/connections/con_123", wantStatus: 403, wantCode: codeNoScopeRule},
+		{name: "only a field scope on a route of another resource", declared: scopeSet("read:connections_options"), method: "GET", target: "/api/v2/users", wantStatus: 403, wantCode: codeInsufficientScope},
+		{
+			name: "nothing declared on the route with a field scope", declared: scopeSet(), method: "GET", target: "/api/v2/connections/con_123",
+			wantStatus: 403, wantCode: codeInsufficientScope,
+			wantMessage: `Plugin auth0/checkmate did not declare scope "read:connections" required for GET /api/v2/connections/con_123. Add it to permissions.scopes in plugin.json.`,
+		},
 		{name: "no scopes at all", declared: scopeSet(), method: "GET", target: "/api/v2/users", wantStatus: 403, wantCode: codeInsufficientScope},
 		{name: "a nil set of scopes", method: "GET", target: "/api/v2/users", wantStatus: 403, wantCode: codeInsufficientScope},
 		{name: "an endpoint that is not in the table", declared: scopeSet("read:users", "read:clients"), method: "GET", target: "/api/v2/actions", wantStatus: 403, wantCode: codeNoScopeRule},
@@ -779,6 +795,12 @@ func TestProxy_EnforcesScopes(t *testing.T) {
 		{name: "a declared scope", scopes: []string{"read:users"}, method: "GET", target: "/api/v2/users", wantStatus: 200},
 		{name: "a read scope does not allow a delete", scopes: []string{"read:clients"}, method: "DELETE", target: "/api/v2/clients/abc", wantStatus: 403, wantCode: "insufficient_scope"},
 		{name: "an endpoint that is not in the table", scopes: []string{"read:users"}, method: "GET", target: "/api/v2/actions", wantStatus: 403, wantCode: "no_scope_rule"},
+		{name: "a field scope on the route that lists it", scopes: []string{"read:connections_options"}, method: "GET", target: "/api/v2/connections/con_123", wantStatus: 200},
+		{name: "the alternative on the route with a field scope", scopes: []string{"read:connections"}, method: "GET", target: "/api/v2/connections/con_123", wantStatus: 200},
+		{name: "the alternative on a route without a field scope", scopes: []string{"read:connections"}, method: "GET", target: "/api/v2/connections", wantStatus: 200},
+		{name: "a field scope on a route that does not list it", scopes: []string{"read:connections_options"}, method: "GET", target: "/api/v2/connections", wantStatus: 403, wantCode: "insufficient_scope"},
+		{name: "a field scope on a route that is not in the table", scopes: []string{"read:connections_options"}, method: "GET", target: "/api/v2/actions", wantStatus: 403, wantCode: "no_scope_rule"},
+		{name: "a field scope does not allow another method", scopes: []string{"read:connections_options"}, method: "DELETE", target: "/api/v2/connections/con_123", wantStatus: 403, wantCode: "no_scope_rule"},
 	}
 
 	for _, test := range tests {

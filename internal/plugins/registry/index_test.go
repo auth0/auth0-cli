@@ -446,6 +446,7 @@ func TestParseIndex_Format(t *testing.T) {
 	t.Run("round trips the scope table and the secret fields", func(t *testing.T) {
 		table := registry.ScopeTable{FormatVersion: 1, Rules: []registry.ScopeRule{
 			{Method: "GET", Path: "/api/v2/clients/{id}", AnyOf: []string{"read:clients", "read:client_keys"}},
+			{Method: "GET", Path: "/api/v2/connections/{id}", AnyOf: []string{"read:connections"}, FieldScopes: []string{"read:connections_options"}},
 		}}
 		fields := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$[*].options.bindPassword"}}
 
@@ -482,6 +483,9 @@ func TestParseIndex_ScopeTable(t *testing.T) {
 		return list
 	}
 	scopes := func(n int) []any { return generate(n, func(i string) any { return "read:s" + i }) }
+	withFields := func(anyOf []any, fieldScopes ...any) map[string]any {
+		return map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": anyOf, "fieldScopes": append([]any{}, fieldScopes...)}
+	}
 	many := func(n int) []any {
 		return generate(n, func(i string) any { return rule("GET", "/api/v2/r"+i, "read:clients") })
 	}
@@ -500,6 +504,18 @@ func TestParseIndex_ScopeTable(t *testing.T) {
 		{name: "8 alternatives", mutate: setValue(table(rule("GET", "/api/v2/a", scopes(8)...)), "scopeTable")},
 		{name: "5000 rules", mutate: setValue(table(many(5000)...), "scopeTable")},
 		{name: "a table without rules", mutate: setValue(table(), "scopeTable")},
+		{name: "a field scope", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options")), "scopeTable")},
+		{name: "two field scopes", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options", "read:a_extra")), "scopeTable")},
+		{name: "an empty list of field scopes", mutate: setValue(table(withFields([]any{"read:a"})), "scopeTable")},
+		{name: "20 field scopes", mutate: setValue(table(withFields([]any{"read:a"}, scopes(20)...)), "scopeTable")},
+		{name: "the same field scope in two rules", mutate: setValue(table(
+			withFields([]any{"read:a"}, "read:x_options"),
+			map[string]any{"method": "GET", "path": "/api/v2/b", "anyOf": []any{"read:b"}, "fieldScopes": []any{"read:x_options"}},
+		), "scopeTable")},
+		{name: "a scope that is a field scope of one rule and an alternative of another", mutate: setValue(table(
+			withFields([]any{"read:a"}, "read:b"),
+			rule("GET", "/api/v2/b", "read:b"),
+		), "scopeTable")},
 	}
 
 	for _, test := range valid {
@@ -539,6 +555,21 @@ func TestParseIndex_ScopeTable(t *testing.T) {
 		{name: "a scope that is not a scope", mutate: setValue(table(rule("GET", "/api/v2/a", "read-clients")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf[0]:"}},
 		{name: "the same alternative twice", mutate: setValue(table(rule("GET", "/api/v2/a", "read:a", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
 		{name: "5001 rules", mutate: setValue(table(many(5001)...), "scopeTable"), wantErrs: []string{"scopeTable.rules:"}},
+		{name: "a field scope that is not a scope", mutate: setValue(table(withFields([]any{"read:a"}, "read-a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "a field scope in capitals", mutate: setValue(table(withFields([]any{"read:a"}, "READ:A")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "a field scope that is not text", mutate: setValue(table(withFields([]any{"read:a"}, 1)), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "21 field scopes", mutate: setValue(table(withFields([]any{"read:a"}, scopes(21)...)), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{name: "the same field scope twice", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options", "read:a_options")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{
+			name:     "a scope in both lists",
+			mutate:   setValue(table(rule("GET", "/api/v2/z", "read:z"), withFields([]any{"read:a", "read:b"}, "read:c", "read:b")), "scopeTable"),
+			wantErrs: []string{`scopeTable.rules[1].fieldScopes[1]: scope "read:b" is also in anyOf`},
+		},
+		{name: "field scopes that are not a list", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "fieldScopes": "read:a_options"}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{name: "field scopes without alternatives", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "fieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "field scopes with an empty list of alternatives", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{}, "fieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "field scopes written in another case", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "fieldscopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldscopes: unknown field"}},
+		{name: "field scopes with a capital", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "FieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].FieldScopes: unknown field"}},
 		{
 			name:     "the same rule twice",
 			mutate:   setValue(table(rule("GET", "/api/v2/a/{id}", "read:a"), rule("GET", "/api/v2/a/{id}", "read:b")), "scopeTable"),
@@ -578,6 +609,10 @@ func TestValidate_ScopeTableAndSecretFields(t *testing.T) {
 	}{
 		{name: "an empty scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{""}}).Validate(), wantPart: "scopeTable.rules[0].anyOf[0]:"},
 		{name: "no scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a"}).Validate(), wantPart: "scopeTable.rules[0].anyOf:"},
+		{name: "an empty field scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{""}}).Validate(), wantPart: "scopeTable.rules[0].fieldScopes[0]:"},
+		{name: "a field scope without alternatives", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", FieldScopes: []string{"read:a_options"}}).Validate(), wantPart: "scopeTable.rules[0].anyOf:"},
+		{name: "a field scope twice", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:b", "read:b"}}).Validate(), wantPart: "scopeTable.rules[0].fieldScopes:"},
+		{name: "a scope in both lists", err: table(good, registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a"}}).Validate(), wantPart: `scopeTable.rules[1].fieldScopes[0]: scope "read:a" is also in anyOf`},
 		{name: "the same rule twice", err: table(good, good).Validate(), wantPart: "scopeTable.rules[1]: duplicate rule"},
 		{name: "a dot dot segment", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a/../b", AnyOf: []string{"read:a"}}).Validate(), wantPart: "scopeTable.rules[0].path: segment 2 must not be"},
 		{name: "a table of another format", err: registry.ScopeTable{FormatVersion: 2, Rules: []registry.ScopeRule{good}}.Validate(), wantPart: "scopeTable.formatVersion:"},
@@ -589,6 +624,48 @@ func TestValidate_ScopeTableAndSecretFields(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			require.ErrorIs(t, test.err, registry.ErrInvalidIndex)
 			assert.Contains(t, test.err.Error(), test.wantPart)
+		})
+	}
+}
+
+func TestScopeTable_FieldScopeNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		rules []registry.ScopeRule
+		want  map[string]struct{}
+	}{
+		{name: "no rules", want: map[string]struct{}{}},
+		{name: "no field scopes", rules: []registry.ScopeRule{{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}}}, want: map[string]struct{}{}},
+		{
+			name: "a field scope",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a_options"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}},
+		},
+		{
+			name: "the same field scope in two rules counts once",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a_options"}},
+				{Method: "GET", Path: "/api/v2/b", AnyOf: []string{"read:b"}, FieldScopes: []string{"read:a_options", "read:b_options"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}, "read:b_options": {}},
+		},
+		{
+			name: "a scope that is an alternative of another rule is not only a field scope",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:b", "read:a_options"}},
+				{Method: "GET", Path: "/api/v2/b", AnyOf: []string{"read:b"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			table := registry.ScopeTable{FormatVersion: 1, Rules: test.rules}
+
+			assert.Equal(t, test.want, table.FieldScopeNames())
 		})
 	}
 }
