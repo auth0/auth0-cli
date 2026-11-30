@@ -1799,3 +1799,148 @@ func TestProxy_ADeniedCallIsAScopeProblemAndAnAnswerOfAuth0IsNot(t *testing.T) {
 	assert.Equal(t, `Plugin auth0/checkmate: 1 API call was denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json. 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403 hooks_not_allowed, "no").`,
 		e.proxy.Summary())
 }
+
+func TestProxy_NamesWhatItStripped(t *testing.T) {
+	const body = `{"client_id":"a","client_secret":"s","app":{"signing_keys":[{"k":1}],"options":{"client_secret":"x"}},"items":[{"client_secret":"y"}]}`
+
+	reply := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+
+	t.Run("the names, sorted and without duplicates", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, reply(body))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Equal(t, `{"client_id":"a","app":{"options":{}},"items":[{}]}`, string(content))
+		assert.Equal(t, []string{"client_secret,signing_keys"}, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("the names as they are written in the body", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, reply(`{"Client_Secret":"s","SIGNING_KEYS":[]}`))
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, "Client_Secret,SIGNING_KEYS", resp.Header.Get("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("not set when nothing was removed", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, reply(`{"client_id":"a"}`))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, `{"client_id":"a"}`, string(content))
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("not set when there is no body", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 204, resp.StatusCode)
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("not set on an error of Auth0 that has nothing to remove", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"statusCode":404,"message":"not found"}`)
+		})
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 404, resp.StatusCode)
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("not set on a body that cannot be checked", func(t *testing.T) {
+		for name, handler := range map[string]http.HandlerFunc{
+			"not JSON": func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = io.WriteString(w, `<html>client_secret=abc</html>`)
+			},
+			"invalid JSON": func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"client_secret":"s"`)
+			},
+			"an unknown encoding": func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "br")
+				_, _ = io.WriteString(w, `{"client_secret":"s"}`)
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := startProxy(t, []string{"read:clients"}, handler)
+
+				resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+				assert.Equal(t, 502, resp.StatusCode)
+				assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+			})
+		}
+	})
+
+	t.Run("not set on a call the proxy denies", func(t *testing.T) {
+		e := startProxy(t, nil, reply(body))
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 403, resp.StatusCode)
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+		assert.Empty(t, e.upstream.requests())
+	})
+}
+
+func TestProxy_NeverSendsTheStrippedHeaderUpstream(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, okJSON)
+
+	resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil,
+		"X-Auth0-CLI-Stripped", "client_secret",
+		"x-auth0-cli-stripped", "signing_keys",
+		"Accept", "application/json")
+
+	assert.Equal(t, 200, resp.StatusCode)
+
+	seen := e.upstream.requests()
+	require.Len(t, seen, 1)
+	assert.Empty(t, seen[0].header.Values("X-Auth0-CLI-Stripped"))
+	assert.Equal(t, "application/json", seen[0].header.Get("Accept"), "the headers that are forwarded still are")
+
+	// The proxy removed nothing from the answer, so it says nothing about it.
+	assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+}
+
+func TestProxy_ResponseCannotForgeTheStrippedHeader(t *testing.T) {
+	forge := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Auth0-CLI-Stripped", "forged,names")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+
+	t.Run("nothing was removed", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, forge(`{"client_id":"a"}`))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, `{"client_id":"a"}`, string(content))
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("something was removed", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, forge(`{"client_secret":"s"}`))
+
+		resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, []string{"client_secret"}, resp.Header.Values("X-Auth0-CLI-Stripped"), "only what the proxy removed")
+	})
+}

@@ -313,7 +313,7 @@ func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
 			require.True(t, strings.EqualFold(test.key, "client_secret") || strings.EqualFold(test.key, "signing_keys") || strings.EqualFold(test.key, "private_key"))
 			assert.True(t, policy.isSecret(memberPath(test.key)))
 
-			got, err := stripSecrets([]byte(`{"`+test.key+`":"s","ok":1}`), policy.isSecret)
+			got, _, err := stripSecrets([]byte(`{"`+test.key+`":"s","ok":1}`), policy.isSecret)
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"ok":1}`, string(got))
 		})
