@@ -96,14 +96,16 @@
   },
   "$defs": {
     "httpsURL": {
+      "description": "HTTPS URL of up to 2048 characters that is written in printable ASCII only, so it cannot carry control characters, bidirectional controls, zero width characters or other hidden text. The host needs at least one character other than /, ? and #. A host with non-ASCII letters must be written in punycode.",
       "type": "string",
-      "pattern": "^https://[^\\s/?#]+([/?#]\\S*)?$"
+      "maxLength": 2048,
+      "pattern": "^https://[\\x21\\x22\\x24-\\x2e\\x30-\\x3e\\x40-\\x7e]+([/?#][\\x21-\\x7e]*)?$"
     },
     "text": {
-      "description": "Non-empty free text that the CLI shows to the user and that can feed the consent hash. It cannot contain control characters (Unicode category Cc, which includes tab, newline and U+0085), format characters (Cf, which includes bidirectional controls, zero width characters and U+FEFF) or the line and paragraph separators U+2028 and U+2029 (Zl and Zp). These are the characters the CLI replaces before printing text from a plugin, so they are rejected when the plugin is published, and every JSON encoder writes the text the same way.",
+      "description": "Free text that the CLI shows to the user and that can feed the consent hash. It needs at least one character that is not a space separator (Unicode category Z), so text made only of spaces, no-break spaces or other separators is rejected. It cannot contain control characters (Unicode category Cc, which includes tab, newline and U+0085), format characters (Cf, which includes bidirectional controls, zero width characters and U+FEFF) or the line and paragraph separators U+2028 and U+2029 (Zl and Zp). These are the characters the CLI replaces before printing text from a plugin, so they are rejected when the plugin is published, and every JSON encoder writes the text the same way.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$"
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[^\\p{Cc}\\p{Cf}\\p{Z}][^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*$"
     },
     "pluginID": {
       "description": "Plugin identifier in the form registry/name.",

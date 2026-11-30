@@ -101,7 +101,7 @@ func TestIndexSchema(t *testing.T) {
 		require.NoError(t, json.Unmarshal(registry.IndexSchema(), &index))
 		require.NoError(t, json.Unmarshal(plugins.ManifestSchema(), &manifest))
 
-		for _, name := range []string{"text", "commandName"} {
+		for _, name := range []string{"text", "commandName", "httpsURL"} {
 			path := []any{"$defs", name}
 			assert.Equal(t, follow(manifest, path), follow(index, path), name)
 		}
