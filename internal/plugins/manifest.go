@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -242,8 +243,12 @@ type Command struct {
 // rejecting a value that is not allowed.
 //
 // Default is the text form of the default value, so a bool is "true" or
-// "false" and a number is written as a number. Enum lists the values the flag
-// allows. For a stringArray flag it applies to each element. Required marks a
+// "false" and a number is written in decimal form, such as "10", "-3", "0.5" or
+// "1e3", without a plus sign, leading zeros, another base or digit separators.
+// Enum lists the values the
+// flag allows, and two int or float values that are the same number, such as
+// "1" and "1.0", count as a duplicate. For a stringArray flag it applies to
+// each element. Required marks a
 // flag the user must pass.
 type Flag struct {
 	Name        string   `json:"name"`
@@ -450,6 +455,16 @@ func (m *Manifest) semanticErrors() []string {
 	return found
 }
 
+// decimalIntPattern and decimalFloatPattern are the number forms that a flag
+// default or enum value can use. They are the forms that every language parses
+// the same way, so they leave out a leading plus sign, leading zeros, hex,
+// digit separators, a bare decimal point and the words Inf and NaN, which Go
+// accepts but other implementations do not.
+var (
+	decimalIntPattern   = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+	decimalFloatPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+)
+
 // flagValueProblem returns what is wrong with value as a value of a flag of the
 // given type, or an empty string when it is fine. Strings and string arrays
 // accept any text, which the schema has already limited.
@@ -460,18 +475,66 @@ func flagValueProblem(flagType FlagType, value string) string {
 			return `is not a valid bool, use "true" or "false"`
 		}
 	case FlagTypeInt:
-		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
-			return `is not a valid int, use a whole number that fits in 64 bits such as "10"`
+		if _, ok := parseFlagInt(value); !ok {
+			return `is not a valid int, use a decimal whole number that fits in 64 bits such as "10"`
 		}
 	case FlagTypeFloat:
-		number, err := strconv.ParseFloat(value, 64)
-		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
-			return `is not a valid float, use a finite number such as "0.5"`
+		if _, ok := parseFlagFloat(value); !ok {
+			return `is not a valid float, use a finite decimal number such as "0.5" or "1e3"`
 		}
 	case FlagTypeString, FlagTypeStringArray:
 	}
 
 	return ""
+}
+
+// parseFlagInt parses value as an int flag value, which is a decimal whole
+// number without a plus sign or leading zeros that fits in 64 bits.
+func parseFlagInt(value string) (int64, bool) {
+	if !decimalIntPattern.MatchString(value) {
+		return 0, false
+	}
+
+	number, err := strconv.ParseInt(value, 10, 64)
+
+	return number, err == nil
+}
+
+// parseFlagFloat parses value as a float flag value, which is a finite decimal
+// number in the plain or exponent form.
+func parseFlagFloat(value string) (float64, bool) {
+	if !decimalFloatPattern.MatchString(value) {
+		return 0, false
+	}
+
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+
+	return number, true
+}
+
+// flagValueKey returns a text that is the same for every way of writing the
+// same number as an int or float flag value, such as "1", "1.0" and "1e0" for a
+// float. It returns false when value is not a valid number of that type.
+func flagValueKey(flagType FlagType, value string) (string, bool) {
+	switch flagType {
+	case FlagTypeInt:
+		number, ok := parseFlagInt(value)
+
+		return strconv.FormatInt(number, 10), ok
+	case FlagTypeFloat:
+		number, ok := parseFlagFloat(value)
+		if number == 0 {
+			number = 0
+		}
+
+		return strconv.FormatFloat(number, 'g', -1, 64), ok
+	case FlagTypeString, FlagTypeBool, FlagTypeStringArray:
+	}
+
+	return "", false
 }
 
 // checkFlagMetadata adds a problem for every default, enum or required value of
@@ -507,10 +570,27 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 		return
 	}
 
+	// Text enum values are unique as text, which the schema checks. Numbers can
+	// be written in more than one way, so they are compared by value here.
+	firstWithValue := make(map[string]int, len(flag.Enum))
+
 	for i, value := range flag.Enum {
 		if problem := flagValueProblem(flag.Type, value); problem != "" {
 			p.addf("%s.enum[%d]: %q %s", path, i, value, problem)
+			continue
 		}
+
+		key, numeric := flagValueKey(flag.Type, value)
+		if !numeric {
+			continue
+		}
+
+		if first, duplicate := firstWithValue[key]; duplicate {
+			p.addf("%s.enum[%d]: duplicate enum value %q, it is the same number as %q in %s.enum[%d]", path, i, value, flag.Enum[first], path, first)
+			continue
+		}
+
+		firstWithValue[key] = i
 	}
 
 	if flag.Default != "" && len(flag.Enum) > 0 && !slices.Contains(flag.Enum, flag.Default) {

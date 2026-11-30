@@ -109,6 +109,44 @@ func TestParseInstalledManifest_AcceptsFlagMetadata(t *testing.T) {
 	})
 }
 
+func TestParseInstalledManifest_AppliesFlagNumberRules(t *testing.T) {
+	tests := []struct {
+		name     string
+		flag     map[string]any
+		wantErrs []string
+	}{
+		{name: "rejects an int default with a plus sign", flag: flagOf("int", map[string]any{"default": "+5", "choices": "ignored"}), wantErrs: []string{"commands[0].flags[0].default:", "is not a valid int"}},
+		{name: "rejects an int default with a leading zero", flag: flagOf("int", map[string]any{"default": "01"}), wantErrs: []string{"commands[0].flags[0].default:", "is not a valid int"}},
+		{name: "rejects a float default as a hex float", flag: flagOf("float", map[string]any{"default": "0x1p-2"}), wantErrs: []string{"commands[0].flags[0].default:", "is not a valid float"}},
+		{name: "rejects a float enum value without a leading digit", flag: flagOf("float", map[string]any{"enum": []any{".5"}}), wantErrs: []string{"commands[0].flags[0].enum[0]:", "is not a valid float"}},
+		{
+			name:     "rejects a float enum that holds 1 and 1.0",
+			flag:     flagOf("float", map[string]any{"enum": []any{"1", "1.0"}}),
+			wantErrs: []string{"commands[0].flags[0].enum[1]:", "duplicate enum value", `same number as "1"`},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manifest, err := ParseInstalledManifest(mutateManifest(t, setCommand([]any{test.flag}, "flags")))
+			assert.Nil(t, manifest)
+			requireValidationError(t, err, test.wantErrs...)
+		})
+	}
+
+	t.Run("accepts the decimal forms", func(t *testing.T) {
+		flags := []any{
+			flagOf("int", map[string]any{"name": "limit", "default": "-3"}),
+			flagOf("float", map[string]any{"name": "ratio", "default": "1E-3", "enum": []any{"1E-3", "0.5", "1e3"}}),
+		}
+
+		manifest, err := ParseInstalledManifest(mutateManifest(t, setCommand(flags, "flags")))
+		require.NoError(t, err)
+		assert.Equal(t, "-3", manifest.Commands[0].Flags[0].Default)
+		assert.Equal(t, "1E-3", manifest.Commands[0].Flags[1].Default)
+	})
+}
+
 func TestParseInstalledManifest_AcceptsExitCodes(t *testing.T) {
 	data := mutateManifest(t, setCommand([]any{exitCodeOf(1, "Failed"), exitCodeOf(3, "Denied")}, "exitCodes"))
 
