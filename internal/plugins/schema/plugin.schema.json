@@ -158,6 +158,22 @@
           "description": "One line summary of the flag, up to 200 characters.",
           "$ref": "#/$defs/text",
           "maxLength": 200
+        },
+        "default": {
+          "description": "Default value of the flag, written as text. The CLI shows it and does not apply it. A bool is true or false, and an int or float is a number. A required flag and a stringArray flag cannot have one.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
+        },
+        "enum": {
+          "description": "Values the flag allows, written as text. The CLI shows them and does not enforce them. For a stringArray flag each element must be one of them. A bool flag cannot have an enum.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/text", "maxLength": 200 }
+        },
+        "required": {
+          "description": "True when the user must pass the flag. The CLI shows it and does not enforce it. A bool flag cannot be required.",
+          "type": "boolean"
         }
       }
     },

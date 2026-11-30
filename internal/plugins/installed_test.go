@@ -32,7 +32,7 @@ func TestParseInstalledManifest_Accepts(t *testing.T) {
 		{name: "an unknown engines field", mutate: setValue(">=20.0.0", "engines", "node")},
 		{name: "an unknown command field", mutate: setCommand(true, "hidden")},
 		{name: "an unknown output field", mutate: setCommand(true, "output", "xml")},
-		{name: "an unknown flag field", mutate: setCommand("all", "flags", 0, "default")},
+		{name: "an unknown flag field", mutate: setCommand("all", "flags", 0, "choices")},
 	}
 
 	for _, test := range tests {
@@ -50,6 +50,34 @@ func TestParseInstalledManifest_Accepts(t *testing.T) {
 			assert.Equal(t, strict, installed)
 		})
 	}
+}
+
+func TestParseInstalledManifest_AcceptsFlagMetadata(t *testing.T) {
+	flags := []any{
+		flagOf("string", map[string]any{"name": "format", "default": "table", "enum": []any{"table", "json"}, "choices": "ignored"}),
+		flagOf("int", map[string]any{"name": "limit", "required": true}),
+	}
+	data := mutateManifest(t, setCommand(flags, "flags"))
+
+	strict, err := ParseManifest(data)
+	requireValidationError(t, err, "commands[0].flags[0].choices: unknown field")
+	assert.Nil(t, strict)
+
+	installed, err := ParseInstalledManifest(data)
+	require.NoError(t, err)
+
+	assert.Equal(t, []Flag{
+		{Name: "format", Type: FlagTypeString, Description: "A flag", Default: "table", Enum: []string{"table", "json"}},
+		{Name: "limit", Type: FlagTypeInt, Description: "A flag", Required: true},
+	}, installed.Commands[0].Flags)
+
+	t.Run("still applies the flag rules", func(t *testing.T) {
+		bad := mutateManifest(t, setCommand([]any{flagOf("int", map[string]any{"default": "abc", "choices": "ignored"})}, "flags"))
+
+		manifest, err := ParseInstalledManifest(bad)
+		assert.Nil(t, manifest)
+		requireValidationError(t, err, "commands[0].flags[0].default:", "is not a valid int")
+	})
 }
 
 func TestParseInstalledManifest_AcceptsMissingPermissionLists(t *testing.T) {

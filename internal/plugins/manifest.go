@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -214,11 +216,25 @@ type Command struct {
 }
 
 // Flag describes a flag that a plugin command accepts.
+//
+// Default, Enum and Required are metadata. The CLI shows them in help, shell
+// completion and the agent schema, and `plugin dev validate` checks them, but
+// the CLI does not enforce them: the plugin receives the flags exactly as the
+// user typed them and is responsible for applying its own default and for
+// rejecting a value that is not allowed.
+//
+// Default is the text form of the default value, so a bool is "true" or
+// "false" and a number is written as a number. Enum lists the values the flag
+// allows. For a stringArray flag it applies to each element. Required marks a
+// flag the user must pass.
 type Flag struct {
 	Name        string   `json:"name"`
 	Shorthand   string   `json:"shorthand,omitempty"`
 	Type        FlagType `json:"type"`
 	Description string   `json:"description"`
+	Default     string   `json:"default,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Required    bool     `json:"required,omitempty"`
 }
 
 // Output declares the output modes a plugin command supports.
@@ -268,7 +284,8 @@ func decodeDocument(data []byte) (any, error) {
 //
 // Validation runs in three steps: a JSON syntax check, validation against
 // ManifestSchema, and the checks that JSON Schema cannot express (positive
-// timeouts, unique names, and names reserved by the CLI). Problems are returned
+// timeouts, unique names, names reserved by the CLI, and flag defaults and
+// allowed values that fit the flag type). Problems are returned
 // as a *ValidationError that lists all of the problems found in the schema step
 // and, when the schema step passes, all of the Go-only problems.
 func ParseManifest(data []byte) (*Manifest, error) {
@@ -361,6 +378,7 @@ func (m *Manifest) semanticErrors() []string {
 				found.addf("%s.name: flag %q collides with a flag owned by the CLI", flagPath, flag.Name)
 			}
 			found.checkUnique(flagNames, flag.Name, flagPath, "name", "flag name")
+			found.checkFlagMetadata(flagPath, flag)
 
 			if flag.Shorthand == "" {
 				continue
@@ -394,4 +412,72 @@ func (m *Manifest) semanticErrors() []string {
 	}
 
 	return found
+}
+
+// flagValueProblem returns what is wrong with value as a value of a flag of the
+// given type, or an empty string when it is fine. Strings and string arrays
+// accept any text, which the schema has already limited.
+func flagValueProblem(flagType FlagType, value string) string {
+	switch flagType {
+	case FlagTypeBool:
+		if value != "true" && value != "false" {
+			return `is not a valid bool, use "true" or "false"`
+		}
+	case FlagTypeInt:
+		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+			return `is not a valid int, use a whole number that fits in 64 bits such as "10"`
+		}
+	case FlagTypeFloat:
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+			return `is not a valid float, use a finite number such as "0.5"`
+		}
+	case FlagTypeString, FlagTypeStringArray:
+	}
+
+	return ""
+}
+
+// checkFlagMetadata adds a problem for every default, enum or required value of
+// the flag at path that does not fit the flag type or contradicts another one.
+func (p *problemList) checkFlagMetadata(path string, flag Flag) {
+	if flag.Required && flag.Default != "" {
+		p.addf("%s.default: flag %q is required, so it cannot also have a default, remove the default or set required to false", path, flag.Name)
+	}
+
+	switch flag.Type {
+	case FlagTypeBool:
+		if flag.Required {
+			p.addf("%s.required: a bool flag cannot be required, remove required or use another flag type", path)
+		}
+
+		if len(flag.Enum) > 0 {
+			p.addf("%s.enum: a bool flag cannot have an enum, remove the enum or use another flag type", path)
+		}
+	case FlagTypeStringArray:
+		if flag.Default != "" {
+			p.addf("%s.default: a stringArray flag cannot have a default, remove the default", path)
+		}
+	case FlagTypeString, FlagTypeInt, FlagTypeFloat:
+	}
+
+	if flag.Default != "" && flag.Type != FlagTypeStringArray {
+		if problem := flagValueProblem(flag.Type, flag.Default); problem != "" {
+			p.addf("%s.default: %q %s", path, flag.Default, problem)
+		}
+	}
+
+	if flag.Type == FlagTypeBool {
+		return
+	}
+
+	for i, value := range flag.Enum {
+		if problem := flagValueProblem(flag.Type, value); problem != "" {
+			p.addf("%s.enum[%d]: %q %s", path, i, value, problem)
+		}
+	}
+
+	if flag.Default != "" && len(flag.Enum) > 0 && !slices.Contains(flag.Enum, flag.Default) {
+		p.addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
+	}
 }

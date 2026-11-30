@@ -3,6 +3,7 @@ package plugins
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ var manifestTextFields = []struct {
 	{name: "a file reason", path: []any{"commands", 0, "permissions", "files", 0, "reason"}, want: "commands[0].permissions.files[0].reason:", max: 200},
 	{name: "a file path", path: []any{"commands", 0, "permissions", "files", 0, "path"}, want: "commands[0].permissions.files[0].path:", max: 1024},
 	{name: "an env reason", path: []any{"commands", 0, "permissions", "env", 0, "reason"}, want: "commands[0].permissions.env[0].reason:", max: 200},
+	{name: "a flag default", path: []any{"commands", 0, "flags", 0, "default"}, want: "commands[0].flags[0].default:", max: 200},
 }
 
 // manifestCase mutates the valid example manifest and lists the substrings
@@ -271,7 +273,11 @@ func TestParseManifest_Valid(t *testing.T) {
 		assert.Equal(t, "checkmate", command.Name)
 		assert.Equal(t, "10m", command.Timeout)
 		assert.False(t, command.Interactive)
-		assert.Equal(t, []Flag{{Name: "validators", Type: FlagTypeString, Description: "Validators to run"}}, command.Flags)
+		assert.Equal(t, []Flag{
+			{Name: "validators", Type: FlagTypeString, Description: "Validators to run"},
+			{Name: "format", Type: FlagTypeString, Description: "Report format", Default: "table", Enum: []string{"table", "markdown", "sarif"}},
+			{Name: "report-name", Type: FlagTypeString, Description: "Name of the saved report", Required: true},
+		}, command.Flags)
 		assert.Equal(t, &Output{JSON: true, AgentMode: true}, command.Output)
 		require.NotNil(t, command.Permissions)
 		assert.Equal(t, []ScopePermission{
@@ -466,7 +472,7 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects a flag name with uppercase letters", mutate: setValue("Validators", flag("name")...), wantErrs: []string{"commands[0].flags[0].name:"}},
 		{name: "rejects a flag name with a leading dash", mutate: setValue("--validators", flag("name")...), wantErrs: []string{"commands[0].flags[0].name:"}},
 		{name: "rejects an empty flag description", mutate: setValue("", flag("description")...), wantErrs: []string{"commands[0].flags[0].description:"}},
-		{name: "rejects an unknown flag field", mutate: setValue("all", flag("default")...), wantErrs: []string{"commands[0].flags[0].default: unknown field"}},
+		{name: "rejects an unknown flag field", mutate: setValue("all", flag("choices")...), wantErrs: []string{"commands[0].flags[0].choices: unknown field"}},
 		{
 			name: "rejects two flags with the same name on one command",
 			mutate: setCommand([]any{
@@ -814,4 +820,153 @@ func TestManifest_RootCommand(t *testing.T) {
 			assert.Equal(t, test.wantRoot, root.Name)
 		})
 	}
+}
+
+// flagOf returns a flag of the given type with the extra fields merged in.
+func flagOf(flagType string, extra map[string]any) map[string]any {
+	flag := map[string]any{"name": "mode", "type": flagType, "description": "A flag"}
+	maps.Copy(flag, extra)
+
+	return flag
+}
+
+func TestParseManifest_FlagMetadata_Valid(t *testing.T) {
+	tests := []struct {
+		name string
+		flag map[string]any
+	}{
+		{name: "a string with a default and an enum that contains it", flag: flagOf("string", map[string]any{"default": "b", "enum": []any{"a", "b"}})},
+		{name: "a string with only an enum", flag: flagOf("string", map[string]any{"enum": []any{"a", "b"}})},
+		{name: "a string with only a default", flag: flagOf("string", map[string]any{"default": "anything goes"})},
+		{name: "a required string", flag: flagOf("string", map[string]any{"required": true})},
+		{name: "a required string with an enum", flag: flagOf("string", map[string]any{"required": true, "enum": []any{"a", "b"}})},
+		{name: "required set to false next to a default", flag: flagOf("string", map[string]any{"required": false, "default": "a"})},
+		{name: "a default of exactly 200 characters", flag: flagOf("string", map[string]any{"default": strings.Repeat("a", 200)})},
+		{name: "an enum value of exactly 200 characters", flag: flagOf("string", map[string]any{"enum": []any{strings.Repeat("a", 200)}})},
+		{name: "a bool default of true", flag: flagOf("bool", map[string]any{"default": "true"})},
+		{name: "a bool default of false", flag: flagOf("bool", map[string]any{"default": "false"})},
+		{name: "an int default", flag: flagOf("int", map[string]any{"default": "10"})},
+		{name: "a negative int default", flag: flagOf("int", map[string]any{"default": "-5"})},
+		{name: "the largest int64 default", flag: flagOf("int", map[string]any{"default": "9223372036854775807"})},
+		{name: "an int with an enum that contains the default", flag: flagOf("int", map[string]any{"default": "2", "enum": []any{"1", "2", "3"}})},
+		{name: "a required int", flag: flagOf("int", map[string]any{"required": true})},
+		{name: "a float default", flag: flagOf("float", map[string]any{"default": "0.5"})},
+		{name: "a float default in exponent form", flag: flagOf("float", map[string]any{"default": "1e3"})},
+		{name: "a float with an enum that contains the default", flag: flagOf("float", map[string]any{"default": "0.5", "enum": []any{"0.5", "1.5"}})},
+		{name: "a float enum that holds whole numbers", flag: flagOf("float", map[string]any{"enum": []any{"1", "2"}})},
+		{name: "a stringArray with an enum", flag: flagOf("stringArray", map[string]any{"enum": []any{"a", "b"}})},
+		{name: "a required stringArray", flag: flagOf("stringArray", map[string]any{"required": true})},
+	}
+
+	for _, test := range tests {
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			manifest, err := ParseManifest(mutateManifest(t, setCommand([]any{test.flag}, "flags")))
+			require.NoError(t, err)
+			require.Len(t, manifest.Commands[0].Flags, 1)
+
+			got := manifest.Commands[0].Flags[0]
+			assert.Equal(t, test.flag["default"], valueOrNil(got.Default))
+			assert.Equal(t, test.flag["required"] == true, got.Required)
+		})
+	}
+}
+
+// valueOrNil returns nil for an empty string, so that a missing default in the
+// test data compares equal to an empty Default.
+func valueOrNil(value string) any {
+	if value == "" {
+		return nil
+	}
+
+	return value
+}
+
+func TestParseManifest_FlagMetadata_Invalid(t *testing.T) {
+	const flagPath = "commands[0].flags[0]."
+
+	tests := []struct {
+		name     string
+		flag     map[string]any
+		wantErrs []string
+	}{
+		// Schema rules.
+		{name: "an empty default", flag: flagOf("string", map[string]any{"default": ""}), wantErrs: []string{flagPath + "default:"}},
+		{name: "a default longer than 200 characters", flag: flagOf("string", map[string]any{"default": strings.Repeat("a", 201)}), wantErrs: []string{flagPath + "default:"}},
+		{name: "a default that is not text", flag: flagOf("int", map[string]any{"default": 10}), wantErrs: []string{flagPath + "default:"}},
+		{name: "a default with a control character", flag: flagOf("string", map[string]any{"default": "a\nb"}), wantErrs: []string{flagPath + "default:"}},
+		{name: "an empty enum", flag: flagOf("string", map[string]any{"enum": []any{}}), wantErrs: []string{flagPath + "enum:"}},
+		{name: "an enum that is not a list", flag: flagOf("string", map[string]any{"enum": "a"}), wantErrs: []string{flagPath + "enum:"}},
+		{name: "an enum with duplicate values", flag: flagOf("string", map[string]any{"enum": []any{"a", "b", "a"}}), wantErrs: []string{flagPath + "enum:"}},
+		{name: "an enum with an empty value", flag: flagOf("string", map[string]any{"enum": []any{"a", ""}}), wantErrs: []string{flagPath + "enum[1]:"}},
+		{name: "an enum value longer than 200 characters", flag: flagOf("string", map[string]any{"enum": []any{strings.Repeat("a", 201)}}), wantErrs: []string{flagPath + "enum[0]:"}},
+		{name: "an enum value that is not text", flag: flagOf("int", map[string]any{"enum": []any{1}}), wantErrs: []string{flagPath + "enum[0]:"}},
+		{name: "required that is not a boolean", flag: flagOf("string", map[string]any{"required": "yes"}), wantErrs: []string{flagPath + "required:"}},
+
+		// Bool flags.
+		{name: "a required bool", flag: flagOf("bool", map[string]any{"required": true}), wantErrs: []string{flagPath + "required:", "a bool flag cannot be required"}},
+		{name: "a bool with an enum", flag: flagOf("bool", map[string]any{"enum": []any{"true", "false"}}), wantErrs: []string{flagPath + "enum:", "a bool flag cannot have an enum"}},
+		{name: "a bool default of yes", flag: flagOf("bool", map[string]any{"default": "yes"}), wantErrs: []string{flagPath + "default:", `"yes" is not a valid bool`}},
+		{name: "a bool default of True", flag: flagOf("bool", map[string]any{"default": "True"}), wantErrs: []string{flagPath + "default:", "is not a valid bool"}},
+		{name: "a bool default of 1", flag: flagOf("bool", map[string]any{"default": "1"}), wantErrs: []string{flagPath + "default:", "is not a valid bool"}},
+
+		// Int flags.
+		{name: "an int default that is not a number", flag: flagOf("int", map[string]any{"default": "abc"}), wantErrs: []string{flagPath + "default:", `"abc" is not a valid int`}},
+		{name: "an int default with a fraction", flag: flagOf("int", map[string]any{"default": "1.5"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default with spaces", flag: flagOf("int", map[string]any{"default": " 5"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default that overflows 64 bits", flag: flagOf("int", map[string]any{"default": "9223372036854775808"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int enum value that is not a number", flag: flagOf("int", map[string]any{"enum": []any{"1", "x"}}), wantErrs: []string{flagPath + "enum[1]:", `"x" is not a valid int`}},
+
+		// Float flags.
+		{name: "a float default that is not a number", flag: flagOf("float", map[string]any{"default": "abc"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default of NaN", flag: flagOf("float", map[string]any{"default": "NaN"}), wantErrs: []string{flagPath + "default:", `"NaN" is not a valid float`}},
+		{name: "a float default of nan", flag: flagOf("float", map[string]any{"default": "nan"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default of inf", flag: flagOf("float", map[string]any{"default": "inf"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default of -Inf", flag: flagOf("float", map[string]any{"default": "-Inf"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default of Infinity", flag: flagOf("float", map[string]any{"default": "+Infinity"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default that overflows", flag: flagOf("float", map[string]any{"default": "1e999"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float enum value of NaN", flag: flagOf("float", map[string]any{"enum": []any{"0.5", "NaN"}}), wantErrs: []string{flagPath + "enum[1]:", "is not a valid float"}},
+
+		// StringArray flags.
+		{name: "a stringArray default", flag: flagOf("stringArray", map[string]any{"default": "a"}), wantErrs: []string{flagPath + "default:", "a stringArray flag cannot have a default"}},
+
+		// Required and enum rules.
+		{name: "a required flag with a default", flag: flagOf("string", map[string]any{"required": true, "default": "a"}), wantErrs: []string{flagPath + "default:", "is required, so it cannot also have a default"}},
+		{name: "a string default that is not in the enum", flag: flagOf("string", map[string]any{"default": "c", "enum": []any{"a", "b"}}), wantErrs: []string{flagPath + "default:", `"c" is not one of the enum values`}},
+		{name: "a default that differs from the enum value only by case", flag: flagOf("string", map[string]any{"default": "A", "enum": []any{"a"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
+		{name: "an int default that is not in the enum", flag: flagOf("int", map[string]any{"default": "4", "enum": []any{"1", "2"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
+		{name: "an int default written differently from the enum value", flag: flagOf("int", map[string]any{"default": "01", "enum": []any{"1"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			manifest, err := ParseManifest(mutateManifest(t, setCommand([]any{test.flag}, "flags")))
+			assert.Nil(t, manifest)
+			requireValidationError(t, err, test.wantErrs...)
+		})
+	}
+
+	t.Run("reports the path of the flag that is wrong", func(t *testing.T) {
+		flags := []any{
+			flagOf("string", map[string]any{"name": "first", "default": "a"}),
+			flagOf("int", map[string]any{"name": "second", "default": "abc", "enum": []any{"1", "x"}}),
+		}
+
+		_, err := ParseManifest(mutateManifest(t, setCommand(flags, "flags")))
+		requireValidationError(t, err,
+			"commands[0].flags[1].default:",
+			"commands[0].flags[1].enum[1]:",
+			"commands[0].flags[1].default: \"abc\" is not one of the enum values",
+		)
+		assert.NotContains(t, err.Error(), "commands[0].flags[0]")
+	})
+
+	t.Run("reports a problem on every command", func(t *testing.T) {
+		commands := []any{
+			map[string]any{"name": "one", "description": "One", "flags": []any{flagOf("bool", map[string]any{"required": true})}},
+			map[string]any{"name": "two", "description": "Two", "flags": []any{flagOf("int", map[string]any{"default": "x"})}},
+		}
+
+		_, err := ParseManifest(mutateManifest(t, setValue(commands, "commands")))
+		requireValidationError(t, err, "commands[0].flags[0].required:", "commands[1].flags[0].default:")
+	})
 }

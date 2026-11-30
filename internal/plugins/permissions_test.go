@@ -323,6 +323,19 @@ func TestManifest_PermissionsHash(t *testing.T) {
 			},
 			wantSame: true,
 		},
+		{
+			name: "is stable when flags gain a default, an enum or required",
+			variant: func() []map[string]any {
+				first := commandA()
+				first["flags"] = []any{
+					map[string]any{"name": "format", "type": "string", "description": "Format", "default": "table", "enum": []any{"table", "json"}},
+					map[string]any{"name": "limit", "type": "int", "description": "Limit", "required": true},
+				}
+
+				return []map[string]any{first, commandB()}
+			},
+			wantSame: true,
+		},
 	}
 
 	for _, test := range tests {
