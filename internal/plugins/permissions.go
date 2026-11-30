@@ -6,18 +6,30 @@ import (
 	"encoding/hex"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
 const hashPrefix = "sha256:"
 
 // Permissions lists what a plugin command asks the user to allow.
+//
+// In the union returned by Manifest.Permissions, two commands that declare the
+// same scope name with a different reason or optional value keep one entry
+// each. Code that decides which scopes to request treats a name as required
+// when any entry for it is not optional.
 type Permissions struct {
-	Scopes []string         `json:"scopes"`
-	Hosts  []HostPermission `json:"hosts"`
-	Files  []FilePermission `json:"files"`
-	Env    []EnvPermission  `json:"env"`
+	Scopes []ScopePermission `json:"scopes"`
+	Hosts  []HostPermission  `json:"hosts"`
+	Files  []FilePermission  `json:"files"`
+	Env    []EnvPermission   `json:"env"`
+}
+
+// ScopePermission asks for a Management API scope. An optional scope is one
+// that the plugin can work without, so a missing grant is not an error.
+type ScopePermission struct {
+	Name     string `json:"name"`
+	Reason   string `json:"reason"`
+	Optional bool   `json:"optional,omitempty"`
 }
 
 // HostPermission asks to contact a host.
@@ -40,12 +52,13 @@ type EnvPermission struct {
 }
 
 // Permissions returns the normalized union of the permissions requested by all
-// commands. Scopes are sorted and deduplicated, hosts are sorted by host and
-// then reason, files by path, access and reason, and env by name and then
-// reason. Exact duplicates are dropped, and no slice is ever nil.
+// commands. Scopes are sorted by name, then reason, then optional (false before
+// true), hosts by host and then reason, files by path, access and reason, and
+// env by name and then reason. Exact duplicates are dropped, and no slice is
+// ever nil.
 func (m *Manifest) Permissions() Permissions {
 	union := Permissions{
-		Scopes: []string{},
+		Scopes: []ScopePermission{},
 		Hosts:  []HostPermission{},
 		Files:  []FilePermission{},
 		Env:    []EnvPermission{},
@@ -62,7 +75,9 @@ func (m *Manifest) Permissions() Permissions {
 		union.Env = append(union.Env, command.Permissions.Env...)
 	}
 
-	union.Scopes = sortedUnique(union.Scopes, strings.Compare)
+	union.Scopes = sortedUnique(union.Scopes, func(a, b ScopePermission) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Reason, b.Reason), compareBool(a.Optional, b.Optional))
+	})
 	union.Hosts = sortedUnique(union.Hosts, func(a, b HostPermission) int {
 		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Reason, b.Reason))
 	})
@@ -74,6 +89,18 @@ func (m *Manifest) Permissions() Permissions {
 	})
 
 	return union
+}
+
+// compareBool orders false before true.
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case b:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // sortedUnique sorts items with compare and drops adjacent duplicates.
@@ -98,16 +125,18 @@ type consentCommand struct {
 // manifest does not matter. The canonical JSON has no whitespace, no HTML
 // escaping, and this fixed shape:
 //
-//	{"scopes":[...],"hosts":[{"host":..,"reason":..}],
+//	{"scopes":[{"name":..,"reason":..,"optional":..}],
+//	 "hosts":[{"host":..,"reason":..}],
 //	 "files":[{"path":..,"access":..,"reason":..}],
 //	 "env":[{"name":..,"reason":..}],
 //	 "commands":[{"name":..,"interactive":..}]}
 //
-// Reasons are part of the hash on purpose, so a changed reason produces a new
-// hash and asks the user for consent again. The same goes for flipping the
-// interactive value of any command. Everything else, such as descriptions,
-// flags, timeouts, output settings and the plugin version, is not part of the
-// hash.
+// Every scope is written with all three keys in that order, and optional is
+// always written, as true or false. Reasons are part of the hash on purpose, so
+// a changed reason produces a new hash and asks the user for consent again. The
+// same goes for flipping the optional value of a scope and the interactive value
+// of any command. Everything else, such as descriptions, flags, timeouts,
+// output settings and the plugin version, is not part of the hash.
 //
 // The JSON is written by hand rather than by encoding/json. That keeps the hash
 // free of an error path, and keeps it from depending on the encoding rules of
@@ -125,7 +154,16 @@ func (m *Manifest) PermissionsHash() string {
 	})
 
 	document := []byte(`{"scopes":`)
-	document = appendList(document, union.Scopes, appendJSONString)
+	document = appendList(document, union.Scopes, func(dst []byte, scope ScopePermission) []byte {
+		dst = append(dst, `{"name":`...)
+		dst = appendJSONString(dst, scope.Name)
+		dst = append(dst, `,"reason":`...)
+		dst = appendJSONString(dst, scope.Reason)
+		dst = append(dst, `,"optional":`...)
+		dst = strconv.AppendBool(dst, scope.Optional)
+
+		return append(dst, '}')
+	})
 	document = append(document, `,"hosts":`...)
 	document = appendList(document, union.Hosts, func(dst []byte, host HostPermission) []byte {
 		return appendObject(dst, "host", host.Host, "reason", host.Reason)

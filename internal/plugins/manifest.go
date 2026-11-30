@@ -376,6 +376,12 @@ func (m *Manifest) semanticErrors() []string {
 			continue
 		}
 
+		scopeNames := make(map[string]string, len(command.Permissions.Scopes))
+
+		for j, scope := range command.Permissions.Scopes {
+			found.checkUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
+		}
+
 		for j, env := range command.Permissions.Env {
 			reserved := slices.ContainsFunc(reservedEnvPrefixes, func(prefix string) bool {
 				return strings.HasPrefix(env.Name, prefix)

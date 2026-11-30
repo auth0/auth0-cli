@@ -1,5 +1,5 @@
 {
-  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
+  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
   "vectors": [
     {
       "name": "example manifest from valid-manifest.json",
@@ -9,9 +9,23 @@
           "interactive": false,
           "permissions": {
             "scopes": [
-              "read:tenant_settings",
-              "read:clients",
-              "read:connections"
+              {
+                "name": "read:tenant_settings",
+                "reason": "Reads tenant settings to check security defaults."
+              },
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to check callbacks and grant types."
+              },
+              {
+                "name": "read:connections",
+                "reason": "Reads connection settings to check password policy and MFA."
+              },
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": true
+              }
             ],
             "hosts": [
               {
@@ -35,7 +49,7 @@
           }
         }
       ],
-      "hash": "sha256:4051f9072e71ee6925a0e05870c9345bb1f8534b216f86a3969b8750a6350b07"
+      "hash": "sha256:83f7cd9b2605f2d621d25a743f50df5343ff81efc7b9a786f290dfe14cb5c34c"
     },
     {
       "name": "command without permissions",
@@ -48,14 +62,17 @@
       "hash": "sha256:9bc7b698c01b0679b7f3e630a03feb4e6fe19869921900f11eb5f69c4456d6cf"
     },
     {
-      "name": "unicode text in reasons and paths",
+      "name": "unicode text in reasons and paths, and a quote in a scope reason",
       "commands": [
         {
           "name": "audit",
           "interactive": false,
           "permissions": {
             "scopes": [
-              "read:clients"
+              {
+                "name": "read:clients",
+                "reason": "Liest die Anwendungen für die \"Prüfung\" von Rückruf-URLs"
+              }
             ],
             "hosts": [
               {
@@ -79,7 +96,7 @@
           }
         }
       ],
-      "hash": "sha256:65147705407a2d292fc0c928f6983360687a9d175ac60c24f74bd1ebc5c4562e"
+      "hash": "sha256:fbf032a200e7026ba800ea5b885bd050ae402f8f3733638dcf68958ff896fa66"
     },
     {
       "name": "quotes and a backslash in a reason",
@@ -107,7 +124,10 @@
           "interactive": false,
           "permissions": {
             "scopes": [
-              "read:users"
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
             ]
           }
         },
@@ -116,12 +136,15 @@
           "interactive": false,
           "permissions": {
             "scopes": [
-              "read:users"
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
             ]
           }
         }
       ],
-      "hash": "sha256:3f79deb8c7d73da839243fe1161c7ee16451af6fe03b488e8b92c15a803563c3"
+      "hash": "sha256:1921214d4284216208a44435e94cc518108c97699928b4665de5bcd8180e4289"
     },
     {
       "name": "two commands where only interactive differs",
@@ -131,7 +154,10 @@
           "interactive": false,
           "permissions": {
             "scopes": [
-              "read:users"
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
             ]
           }
         },
@@ -140,12 +166,133 @@
           "interactive": true,
           "permissions": {
             "scopes": [
-              "read:users"
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
             ]
           }
         }
       ],
-      "hash": "sha256:0402f9096ff091e79d7975ff8f3e8cb39261e219e6795a2483a688af04f17ec5"
+      "hash": "sha256:6d703cdcf90f6c6ff4e2d721958006b34c0e53e8de7514496c06cabe724336a0"
+    },
+    {
+      "name": "scope with optional set to true",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": true
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:b51434a470718f85953dbeebe866e9fc0b5836f6b09d83714bb92ceffa2a4909"
+    },
+    {
+      "name": "scope with optional set to false",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": false
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:06e037811d58b6aac314cfe0b037acb58de9f53e3a061b0339a2fede0e839421"
+    },
+    {
+      "name": "scope with a changed reason",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks which Hooks are enabled."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:2c31c9ad1ba89228c678f8e27464bda4b0ab0ac780f5725723f9423229750c6c"
+    },
+    {
+      "name": "same scope name with different reasons in two commands",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application callbacks."
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application grant types."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:0a2ba5a1c400617d60e1d5561a190343c68a6cc5506de9e56eb256e1b619650a"
+    },
+    {
+      "name": "same scope name with different optional values in two commands",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings.",
+                "optional": false
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings.",
+                "optional": true
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:a73f3084b6e94852f61ce4392b92a2a2d6120e569926f97a87a34f19f0b28429"
     }
   ]
 }

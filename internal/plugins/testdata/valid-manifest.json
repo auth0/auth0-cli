@@ -39,9 +39,23 @@
       },
       "permissions": {
         "scopes": [
-          "read:tenant_settings",
-          "read:clients",
-          "read:connections"
+          {
+            "name": "read:tenant_settings",
+            "reason": "Reads tenant settings to check security defaults."
+          },
+          {
+            "name": "read:clients",
+            "reason": "Reads application settings to check callbacks and grant types."
+          },
+          {
+            "name": "read:connections",
+            "reason": "Reads connection settings to check password policy and MFA."
+          },
+          {
+            "name": "read:hooks",
+            "reason": "Checks for enabled Hooks.",
+            "optional": true
+          }
         ],
         "hosts": [
           {

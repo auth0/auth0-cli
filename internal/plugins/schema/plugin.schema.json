@@ -28,10 +28,8 @@
     },
     "description": {
       "description": "One line summary of the plugin, up to 120 characters.",
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 120,
-      "pattern": "^[^\\r\\n]+$"
+      "$ref": "#/$defs/text",
+      "maxLength": 120
     },
     "homepage": {
       "description": "HTTPS URL of the plugin home page.",
@@ -43,9 +41,9 @@
       "required": ["team", "bugs"],
       "properties": {
         "team": {
-          "description": "Team that owns the plugin.",
-          "type": "string",
-          "minLength": 1
+          "description": "Team that owns the plugin, up to 100 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 100
         },
         "bugs": {
           "description": "HTTPS URL where users can report problems.",
@@ -96,10 +94,10 @@
       "pattern": "^https://[^\\s/?#]+([/?#]\\S*)?$"
     },
     "text": {
-      "description": "Non-empty free text that feeds the consent hash. It cannot contain control characters (U+0000 to U+001F and U+007F) or the line and paragraph separators U+2028 and U+2029, so that every JSON encoder writes it the same way.",
+      "description": "Non-empty free text that the CLI shows to the user and that can feed the consent hash. It cannot contain control characters (Unicode category Cc, which includes tab, newline and U+0085), format characters (Cf, which includes bidirectional controls, zero width characters and U+FEFF) or the line and paragraph separators U+2028 and U+2029 (Zl and Zp). These are the characters the CLI replaces before printing text from a plugin, so they are rejected when the plugin is published, and every JSON encoder writes the text the same way.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^[^\\x00-\\x1f\\x7f\u2028\u2029]+$"
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$"
     },
     "identifier": {
       "type": "string",
@@ -112,8 +110,9 @@
       "properties": {
         "name": { "$ref": "#/$defs/identifier" },
         "description": {
-          "type": "string",
-          "minLength": 1
+          "description": "One line summary of the command, up to 200 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
         },
         "flags": {
           "type": "array",
@@ -156,8 +155,9 @@
           "enum": ["string", "bool", "int", "float", "stringArray"]
         },
         "description": {
-          "type": "string",
-          "minLength": 1
+          "description": "One line summary of the flag, up to 200 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
         }
       }
     },
@@ -166,12 +166,31 @@
       "additionalProperties": false,
       "properties": {
         "scopes": {
-          "description": "Management API scopes the plugin needs.",
+          "description": "Management API scopes the plugin needs. Each scope name can appear once per command.",
           "type": "array",
-          "uniqueItems": true,
           "items": {
-            "type": "string",
-            "pattern": "^[a-z]+:[a-z0-9_]+$"
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reason"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z]+:[a-z0-9_]+$"
+              },
+              "reason": {
+                "description": "Why the plugin needs the scope, up to 200 characters, so the whole reason fits on the consent screen. It cannot contain the phrase (used if available), in any letter case and with any spaces, because the consent screen appends that phrase to the reason of an optional scope and a reason that contained it could fake the mark.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200,
+                "not": {
+                  "pattern": "(?i)\\([\\s\\p{Z}]*used[\\s\\p{Z}]+if[\\s\\p{Z}]+available[\\s\\p{Z}]*\\)"
+                }
+              },
+              "optional": {
+                "description": "True when the plugin still works, with reduced results, if the scope is not granted.",
+                "type": "boolean",
+                "default": false
+              }
+            }
           }
         },
         "hosts": {
@@ -188,7 +207,7 @@
                 "maxLength": 253,
                 "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*|\\*\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)$"
               },
-              "reason": { "$ref": "#/$defs/text" }
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
             }
           }
         },
@@ -200,12 +219,12 @@
             "additionalProperties": false,
             "required": ["path", "access", "reason"],
             "properties": {
-              "path": { "$ref": "#/$defs/text" },
+              "path": { "$ref": "#/$defs/text", "maxLength": 1024 },
               "access": {
                 "type": "string",
                 "enum": ["read", "write"]
               },
-              "reason": { "$ref": "#/$defs/text" }
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
             }
           }
         },
@@ -221,7 +240,7 @@
                 "type": "string",
                 "pattern": "^[A-Z_][A-Z0-9_]*$"
               },
-              "reason": { "$ref": "#/$defs/text" }
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
             }
           }
         }
