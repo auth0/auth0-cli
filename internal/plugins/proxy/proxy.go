@@ -57,7 +57,8 @@ const (
 
 // requestHeaders are the headers of a request that are forwarded. Every other
 // header is dropped, which removes method override headers, cookies, forwarded
-// addresses, and the Authorization header of the plugin.
+// addresses, the Authorization header of the plugin, and the stripped header,
+// which only goes from the proxy to the plugin.
 var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Auth0-Client"}
 
 // droppedResponseHeaders are the headers of a response that are never passed on.
@@ -481,14 +482,14 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		p.denials.refuse(r.Method, path, response.status, code, message)
 	}
 
-	cleaned, rej := p.inspect(response)
+	cleaned, removed, rej := p.inspect(response)
 	if rej != nil {
 		rej.write(w)
 
 		return
 	}
 
-	writeResponse(w, response, cleaned)
+	writeResponse(w, response, cleaned, removed)
 }
 
 // readRequestBody reads the body of the request, up to the limit.
@@ -634,25 +635,26 @@ func (p *Proxy) send(ctx context.Context, request outgoing, token string) (upstr
 
 // inspect returns the body of the response without its secret fields. A body
 // that is not JSON cannot be checked, so it is not passed on.
-func (p *Proxy) inspect(response upstreamResponse) ([]byte, *rejection) {
+// It also returns the names of the members that were removed.
+func (p *Proxy) inspect(response upstreamResponse) ([]byte, []string, *rejection) {
 	if len(response.body) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if encoding := response.header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse()
 	}
 
 	if !isJSON(response.header.Get("Content-Type")) {
-		return nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse()
 	}
 
-	cleaned, err := stripSecrets(response.body, p.policy.isSecret)
+	cleaned, removed, err := stripSecrets(response.body, p.policy.isSecret)
 	if err != nil {
-		return nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse()
 	}
 
-	return cleaned, nil
+	return cleaned, removed, nil
 }
 
 // unsupportedResponse is what the plugin gets when a response cannot be checked
@@ -670,8 +672,10 @@ func isJSON(contentType string) bool {
 }
 
 // writeResponse answers the plugin with the status and the headers of the
-// response and the cleaned body.
-func writeResponse(w http.ResponseWriter, response upstreamResponse, body []byte) {
+// response and the cleaned body. When members were removed, it names them in the
+// stripped header. A stripped header of the tenant is never passed on, so that a
+// response cannot make the plugin believe what the proxy did not do.
+func writeResponse(w http.ResponseWriter, response upstreamResponse, body []byte, removed []string) {
 	// The headers that the Connection header names are hop by hop too.
 	var named []string
 
@@ -682,9 +686,13 @@ func writeResponse(w http.ResponseWriter, response upstreamResponse, body []byte
 	}
 
 	for name, values := range response.header {
-		if !slices.Contains(droppedResponseHeaders, name) && !slices.Contains(named, name) {
+		if !slices.Contains(droppedResponseHeaders, name) && !slices.Contains(named, name) && !strings.EqualFold(name, strippedHeader) {
 			w.Header()[name] = values
 		}
+	}
+
+	if value := strippedValue(removed); value != "" {
+		w.Header().Set(strippedHeader, value)
 	}
 
 	if response.status != http.StatusNoContent && response.status != http.StatusNotModified {
