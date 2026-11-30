@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // maxJSONDepth is how deeply nested a body can be. It is the limit of
@@ -49,17 +51,32 @@ type jsonFrame struct {
 	items int
 }
 
+// strippedHeader is the header that tells the plugin which members were removed
+// from a response. The proxy sets it on the answer to the plugin, and it never
+// reaches the tenant.
+const strippedHeader = "X-Auth0-CLI-Stripped"
+
+// The limits on the value of the stripped header.
+const (
+	maxStrippedNames   = 20
+	maxStrippedNameLen = 64
+)
+
 // stripSecrets returns body, which must be one JSON value, without the object
 // members that isSecret matches by their path from the root of the body. The
 // member is removed with its value, not set to null. Numbers are written exactly
 // as they were read.
+//
+// It also returns the names of the members it removed, as they are written in
+// the body, without duplicates and in byte order. A name is never a path and
+// never a value.
 //
 // It reads and writes tokens and keeps the objects it is inside of on a stack of
 // its own, so a deeply nested body from a remote server cannot overflow the call
 // stack, and it gives up on a body nested more than maxJSONDepth levels deep. It
 // returns an error for anything that is not exactly one valid JSON value, because
 // a body that cannot be read cannot be checked.
-func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
+func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 
@@ -72,6 +89,9 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 		// the steps of the frames around it. The key being checked is added to it
 		// for the call to isSecret.
 		path []pathStep
+
+		// The removed names are the names of the members that were skipped.
+		removed = map[string]struct{}{}
 	)
 
 	// The output is never much longer than the body, so one allocation is enough.
@@ -100,7 +120,7 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 	for !done {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, fmt.Errorf("not valid JSON: %w", err)
+			return nil, nil, fmt.Errorf("not valid JSON: %w", err)
 		}
 
 		switch token := token.(type) {
@@ -112,7 +132,7 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 				closed()
 			} else {
 				if len(frames) >= maxJSONDepth {
-					return nil, errTooDeep
+					return nil, nil, errTooDeep
 				}
 
 				begin()
@@ -136,8 +156,10 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 				path = append(path[:len(frames)-1], pathStep{name: token})
 				if isSecret(path) {
 					if err := skipValue(decoder, len(frames)); err != nil {
-						return nil, err
+						return nil, nil, err
 					}
+
+					removed[token] = struct{}{}
 
 					continue
 				}
@@ -169,10 +191,60 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, error) {
 	}
 
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("not valid JSON: data after the first value")
+		return nil, nil, errors.New("not valid JSON: data after the first value")
 	}
 
-	return out.Bytes(), nil
+	names := make([]string, 0, len(removed))
+	for name := range removed {
+		names = append(names, name)
+	}
+
+	slices.Sort(names)
+
+	return out.Bytes(), names, nil
+}
+
+// strippedValue returns the value of the stripped header for the names that
+// were removed, or an empty string when none was. The names are made safe for a
+// header value, which can make two of them equal, so it sorts and removes
+// duplicates again, and it lists at most maxStrippedNames of them.
+func strippedValue(names []string) string {
+	safe := make([]string, 0, len(names))
+
+	for _, name := range names {
+		safe = append(safe, headerSafe(name))
+	}
+
+	slices.Sort(safe)
+	safe = slices.Compact(safe)
+
+	if len(safe) > maxStrippedNames {
+		safe = safe[:maxStrippedNames]
+	}
+
+	return strings.Join(safe, ",")
+}
+
+// headerSafe cuts a name to maxStrippedNameLen bytes and replaces every byte
+// that is not a letter, a digit, an underscore, a dot or a hyphen by an
+// underscore. An empty name becomes one underscore, so that the list has no
+// empty entry.
+func headerSafe(name string) string {
+	name = name[:min(len(name), maxStrippedNameLen)]
+	if name == "" {
+		return "_"
+	}
+
+	safe := []byte(name)
+	for i, c := range safe {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '.', c == '-':
+		default:
+			safe[i] = '_'
+		}
+	}
+
+	return string(safe)
 }
 
 // skipValue reads the next value from the decoder and drops it. The value can be

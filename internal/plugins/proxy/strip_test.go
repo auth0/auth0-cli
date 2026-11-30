@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func TestStripSecrets(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, string(got))
@@ -184,7 +185,7 @@ func TestStripSecrets_ByPath(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			policy := policyFor(t, test.fields)
 
-			got, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, string(got))
@@ -213,7 +214,7 @@ func TestStripSecrets_RejectsWhatItCannotRead(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
 
 			require.Error(t, err)
 			assert.Nil(t, got)
@@ -234,15 +235,15 @@ func TestStripSecrets_DoesNotRecurse(t *testing.T) {
 	skipped := func(levels int) string { return `{"client_secret":` + deep(levels-1) + `,"a":1}` }
 
 	t.Run("the deepest body that is allowed", func(t *testing.T) {
-		got, err := stripSecrets([]byte(deep(depth)), policy.isSecret)
+		got, _, err := stripSecrets([]byte(deep(depth)), policy.isSecret)
 		require.NoError(t, err)
 		assert.Equal(t, deep(depth), string(got))
 
-		got, err = stripSecrets([]byte(nested(depth)), policy.isSecret)
+		got, _, err = stripSecrets([]byte(nested(depth)), policy.isSecret)
 		require.NoError(t, err)
 		assert.Equal(t, strings.Repeat(`{"a":`, depth-1)+`{}`+strings.Repeat("}", depth-1), string(got))
 
-		got, err = stripSecrets([]byte(skipped(depth)), policy.isSecret)
+		got, _, err = stripSecrets([]byte(skipped(depth)), policy.isSecret)
 		require.NoError(t, err)
 		assert.Equal(t, `{"a":1}`, string(got))
 	})
@@ -250,11 +251,90 @@ func TestStripSecrets_DoesNotRecurse(t *testing.T) {
 	t.Run("a body that is deeper", func(t *testing.T) {
 		for _, levels := range []int{depth + 1, 100000} {
 			for name, body := range map[string]string{"arrays": deep(levels), "objects": nested(levels), "a skipped secret": skipped(levels)} {
-				got, err := stripSecrets([]byte(body), policy.isSecret)
+				got, _, err := stripSecrets([]byte(body), policy.isSecret)
 
 				require.ErrorIs(t, err, errTooDeep, "%d levels of %s", levels, name)
 				assert.Nil(t, got)
 			}
 		}
 	})
+}
+
+func TestStripSecrets_NamesWhatItRemoved(t *testing.T) {
+	policy := testPolicy(t)
+
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "nothing removed", body: `{"client_id":"a","ok":[1,{"b":2}]}`, want: []string{}},
+		{name: "one name", body: `{"client_secret":"s"}`, want: []string{"client_secret"}},
+		{name: "sorted", body: `{"signing_keys":[],"client_secret":"s","a":1}`, want: []string{"client_secret", "signing_keys"}},
+		{name: "a repeated member counts once", body: `{"client_secret":"a","x":{"client_secret":"b"},"y":[{"client_secret":"c"}]}`, want: []string{"client_secret"}},
+		{name: "nested members are named without their path", body: `{"a":{"b":{"signing_keys":[{"client_secret":"s"}]}},"options":{"client_secret":"s"}}`, want: []string{"client_secret", "signing_keys"}},
+		{name: "the name as it is written in the body", body: `{"Client_Secret":"a","SIGNING_KEYS":1,"client\u005fsecret":"b"}`, want: []string{"Client_Secret", "SIGNING_KEYS", "client_secret"}},
+		{name: "the value is not the name", body: `{"a":"client_secret","client_secret":"s3cr3t"}`, want: []string{"client_secret"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, got, err := stripSecrets([]byte(test.body), policy.isSecret)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+
+	t.Run("no names for a body that cannot be read", func(t *testing.T) {
+		got, names, err := stripSecrets([]byte(`{"client_secret":"s"`), policy.isSecret)
+
+		require.Error(t, err)
+		assert.Nil(t, got)
+		assert.Nil(t, names)
+	})
+}
+
+func TestStrippedValue(t *testing.T) {
+	numbered := func(n int) []string {
+		names := make([]string, 0, n)
+		for i := range n {
+			names = append(names, fmt.Sprintf("field_%02d", i))
+		}
+
+		return names
+	}
+
+	tests := []struct {
+		name  string
+		names []string
+		want  string
+	}{
+		{name: "none", names: nil, want: ""},
+		{name: "one", names: []string{"client_secret"}, want: "client_secret"},
+		{name: "sorted and joined without spaces", names: []string{"signing_keys", "client_secret"}, want: "client_secret,signing_keys"},
+		{name: "byte order, so capitals come first", names: []string{"b", "B", "a"}, want: "B,a,b"},
+		{name: "duplicates", names: []string{"a", "a", "b"}, want: "a,b"},
+		{name: "odd bytes are replaced", names: []string{"a b", "c,d", "e\r\nf", "g:h", "\"i\"", "j.k-l_m"}, want: "_i_,a_b,c_d,e__f,g_h,j.k-l_m"},
+		{name: "a letter that is more than one byte", names: []string{"client_\u017fecret"}, want: "client___ecret"},
+		{name: "names that become equal are listed once", names: []string{"a b", "a_b", "a\tb"}, want: "a_b"},
+		{name: "an empty name", names: []string{"", "a"}, want: "_,a"},
+		{name: "a long name is cut to 64 bytes", names: []string{strings.Repeat("x", 100)}, want: strings.Repeat("x", 64)},
+		{name: "a name of 64 bytes is kept", names: []string{strings.Repeat("y", 64)}, want: strings.Repeat("y", 64)},
+		{name: "names cut to the same text are listed once", names: []string{strings.Repeat("z", 64) + "1", strings.Repeat("z", 64) + "2"}, want: strings.Repeat("z", 64)},
+		{name: "20 names are all listed", names: numbered(20), want: strings.Join(numbered(20), ",")},
+		{name: "more than 20 names are cut to the first 20, with no marker", names: numbered(25), want: strings.Join(numbered(20), ",")},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := strippedValue(test.names)
+
+			assert.Equal(t, test.want, got)
+
+			for _, c := range []byte(got) {
+				assert.True(t, c >= ' ' && c < 0x7f, "byte %q is not printable ASCII", c)
+			}
+		})
+	}
 }
