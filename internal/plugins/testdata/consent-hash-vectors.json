@@ -1,5 +1,5 @@
 {
-  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
+  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. Lists in the union and the commands are sorted by the byte order of the UTF-8 form of the strings (Go string comparison), which is the same as code point order and is not the UTF-16 code unit order that JavaScript uses by default, so an implementation in another language has to sort by UTF-8 bytes. The vector with the same scope name and reasons that end in U+E000 and U+10000 covers this, because the two orders disagree on it. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
   "vectors": [
     {
       "name": "example manifest from valid-manifest.json",
@@ -337,6 +337,36 @@
         }
       ],
       "hash": "sha256:a5454e582f739a731b3b3e548275ffa35d3102ee416482f0dfe97d7a37fe1efb"
+    },
+    {
+      "name": "same scope name with reasons that sort differently in UTF-8 and UTF-16",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads settings marked \ud800\udc00"
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads settings marked \ue000"
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:9f1617cd686d2fac123b8ad85818982addb8c968db642a57d02c3de69efdedb2"
     }
   ]
 }

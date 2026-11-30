@@ -54,8 +54,11 @@ type EnvPermission struct {
 // Permissions returns the normalized union of the permissions requested by all
 // commands. Scopes are sorted by name, then reason, then optional (false before
 // true), hosts by host and then reason, files by path, access and reason, and
-// env by name and then reason. Exact duplicates are dropped, and no slice is
-// ever nil.
+// env by name and then reason. Strings are compared byte by byte in their UTF-8
+// form, which is how Go compares strings. That is not the UTF-16 code unit
+// order that JavaScript uses by default, so another implementation has to sort
+// by UTF-8 bytes, or by code point, which gives the same order. Exact
+// duplicates are dropped, and no slice is ever nil.
 func (m *Manifest) Permissions() Permissions {
 	union := Permissions{
 		Scopes: []ScopePermission{},
@@ -122,8 +125,11 @@ type consentCommand struct {
 // The consent document is the permissions union returned by Permissions,
 // followed by one entry per command holding the command name and its
 // interactive value, sorted by command name so that the command order in the
-// manifest does not matter. The canonical JSON has no whitespace, no HTML
-// escaping, and this fixed shape:
+// manifest does not matter. Every list, and the commands, is sorted by the byte
+// order of the UTF-8 form of the strings (Go string comparison), not by UTF-16
+// code units, so U+E000 sorts before U+10000 here and after it in JavaScript.
+// The canonical JSON has no whitespace, no HTML escaping, and this fixed
+// shape:
 //
 //	{"scopes":[{"name":..,"reason":..,"optional":..}],
 //	 "hosts":[{"host":..,"reason":..}],

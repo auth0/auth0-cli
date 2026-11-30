@@ -13,15 +13,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// manifestTextField describes one free text field of a manifest.
+type manifestTextField struct {
+	name   string
+	path   []any
+	want   string
+	max    int
+	prefix string
+}
+
 // manifestTextFields lists every free text field of a manifest, with the path of
 // the field in the valid example manifest, the start of the error that names it
-// and the longest value it accepts.
-var manifestTextFields = []struct {
-	name string
-	path []any
-	want string
-	max  int
-}{
+// and the longest value it accepts. A field that must hold a URL has the prefix
+// that every value of it starts with, and its longest value counts the prefix.
+var manifestTextFields = []manifestTextField{
 	{name: "a plugin description", path: []any{"description"}, want: "description:", max: 120},
 	{name: "an owner team", path: []any{"owner", "team"}, want: "owner.team:", max: 100},
 	{name: "a command description", path: []any{"commands", 0, "description"}, want: "commands[0].description:", max: 200},
@@ -33,6 +38,15 @@ var manifestTextFields = []struct {
 	{name: "an env reason", path: []any{"commands", 0, "permissions", "env", 0, "reason"}, want: "commands[0].permissions.env[0].reason:", max: 200},
 	{name: "a flag default", path: []any{"commands", 0, "flags", 0, "default"}, want: "commands[0].flags[0].default:", max: 200},
 	{name: "an exit code meaning", path: []any{"commands", 0, "exitCodes", 0, "meaning"}, want: "commands[0].exitCodes[0].meaning:", max: 200},
+	{name: "a schema reference", path: []any{"$schema"}, want: "$schema:", max: 2048},
+	{name: "a homepage", path: []any{"homepage"}, want: "homepage:", max: 2048, prefix: "https://example.com/"},
+	{name: "an owner bugs URL", path: []any{"owner", "bugs"}, want: "owner.bugs:", max: 2048, prefix: "https://example.com/"},
+}
+
+// valueOfLength returns a valid value of the field that has exactly length
+// characters.
+func valueOfLength(field manifestTextField, length int) string {
+	return field.prefix + strings.Repeat("a", length-len(field.prefix))
 }
 
 // manifestCase mutates the valid example manifest and lists the substrings
@@ -384,7 +398,72 @@ func TestParseManifest_Valid(t *testing.T) {
 	for _, field := range manifestTextFields {
 		tests = append(tests, manifestCase{
 			name:   "accepts " + field.name + " of exactly " + strconv.Itoa(field.max) + " characters",
-			mutate: setValue(strings.Repeat("a", field.max), field.path...),
+			mutate: setValue(valueOfLength(field, field.max), field.path...),
+		})
+	}
+
+	// Separators next to real characters are fine, and the length limit counts
+	// characters, not bytes.
+	for _, field := range manifestTextFields {
+		if field.prefix != "" {
+			continue
+		}
+
+		for name, value := range map[string]string{
+			"a space inside text":           "a b",
+			"a space on each side":          " a ",
+			"a no-break space around text":  "\u00a0a\u00a0",
+			"an ideographic space in text":  "a\u3000b",
+			"a single character":            "a",
+			"a single non-ASCII character":  "\u00e9",
+			"a private use character alone": "\ue000",
+		} {
+			tests = append(tests, manifestCase{
+				name:   "accepts " + field.name + " with " + name,
+				mutate: setValue(value, field.path...),
+			})
+		}
+
+		tests = append(tests, manifestCase{
+			name:   "accepts " + field.name + " of " + strconv.Itoa(field.max-1) + " spaces and one more character",
+			mutate: setValue(strings.Repeat(" ", field.max-1)+"a", field.path...),
+		})
+	}
+
+	for name, value := range map[string]string{
+		"a bare host":                "https://example.com",
+		"a host with a port":         "https://example.com:8443",
+		"a path":                     "https://example.com/a/b",
+		"a query":                    "https://example.com?a=b",
+		"a fragment":                 "https://example.com#top",
+		"a path, query and fragment": "https://example.com/a/b?c=d&e=%20f#g",
+		"a punycode host":            "https://xn--bcher-kva.example/",
+		"percent encoded text":       "https://example.com/caf%C3%A9",
+		"userinfo":                   "https://user@example.com/",
+		"an IPv6 host":               "https://[::1]:8443/",
+		"every printable ASCII mark": "https://example.com/!\"$%&'()*+,-./:;<=>@[\\]^_`{|}~",
+	} {
+		for _, field := range manifestTextFields {
+			if field.prefix == "" {
+				continue
+			}
+
+			tests = append(tests, manifestCase{
+				name:   "accepts " + field.name + " with " + name,
+				mutate: setValue(value, field.path...),
+			})
+		}
+	}
+
+	for name, value := range map[string]string{
+		"a relative path": "./plugin.schema.json",
+		"a parent path":   "../schema/plugin.v1.schema.json",
+		"a file name":     "plugin.schema.json",
+		"an http URL":     "http://example.com/plugin.schema.json",
+	} {
+		tests = append(tests, manifestCase{
+			name:   "accepts a schema reference that is " + name,
+			mutate: setValue(value, "$schema"),
 		})
 	}
 
@@ -733,12 +812,13 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "a bidirectional override", value: "\u202e"},
 		{name: "a zero width space", value: "\u200b"},
 		{name: "a byte order mark", value: "\ufeff"},
+		{name: "an escape character", value: "\x1b"},
 	}
 	for _, field := range manifestTextFields {
 		for _, character := range unsafeCharacters {
 			tests = append(tests, manifestCase{
 				name:     "rejects " + field.name + " with " + character.name,
-				mutate:   setValue("a"+character.value+"b", field.path...),
+				mutate:   setValue(field.prefix+"a"+character.value+"b", field.path...),
 				wantErrs: []string{field.want},
 			})
 		}
@@ -751,10 +831,81 @@ func TestParseManifest_Invalid(t *testing.T) {
 			},
 			manifestCase{
 				name:     "rejects " + field.name + " longer than " + strconv.Itoa(field.max) + " characters",
-				mutate:   setValue(strings.Repeat("a", field.max+1), field.path...),
+				mutate:   setValue(valueOfLength(field, field.max+1), field.path...),
 				wantErrs: []string{field.want},
 			},
 		)
+	}
+
+	// Text made of separators only looks empty on a terminal, so it is rejected.
+	// A field that holds a URL fails on its https prefix instead.
+	separators := []struct{ name, value string }{
+		{name: "spaces", value: "   "},
+		{name: "a single space", value: " "},
+		{name: "a no-break space", value: "\u00a0"},
+		{name: "an ideographic space", value: "\u3000"},
+		{name: "an en quad", value: "\u2000"},
+		{name: "an ogham space mark", value: "\u1680"},
+		{name: "a narrow no-break space", value: "\u202f"},
+		{name: "mixed separators", value: " \u00a0\u3000 "},
+	}
+	for _, field := range manifestTextFields {
+		if field.prefix != "" {
+			continue
+		}
+
+		for _, separator := range separators {
+			tests = append(tests, manifestCase{
+				name:     "rejects " + field.name + " made only of " + separator.name,
+				mutate:   setValue(separator.value, field.path...),
+				wantErrs: []string{field.want},
+			})
+		}
+
+		tests = append(tests, manifestCase{
+			name:     "rejects " + field.name + " of " + strconv.Itoa(field.max) + " spaces and one more character",
+			mutate:   setValue(strings.Repeat(" ", field.max)+"a", field.path...),
+			wantErrs: []string{field.want},
+		})
+	}
+
+	// A URL is printable ASCII only, starts with https:// and has a host.
+	unsafeURLs := map[string]string{
+		"an escape sequence":                       "https://example.com/\x1b[31mred",
+		"an escape sequence in the host":           "https://exa\x1b[31mmple.com/",
+		"an OSC 8 hyperlink sequence":              "https://example.com/\x1b]8;;https://evil.example\x07click\x1b]8;;\x07",
+		"a non-ASCII host":                         "https://b\u00fccher.example/",
+		"a non-ASCII host in Cyrillic":             "https://\u0430pple.example/",
+		"a non-ASCII character in the path":        "https://example.com/caf\u00e9",
+		"a bidirectional override":                 "https://example.com/\u202egpj.exe",
+		"a zero width space":                       "https://example.com/a\u200bb",
+		"a byte order mark":                        "https://example.com/a\ufeffb",
+		"a next line character":                    "https://example.com/a\u0085b",
+		"a line separator":                         "https://example.com/a\u2028b",
+		"a space":                                  "https://example.com/a b",
+		"a trailing space":                         "https://example.com/ ",
+		"a tab":                                    "https://example.com/a\tb",
+		"a trailing newline":                       "https://example.com/\n",
+		"a delete character":                       "https://example.com/a\x7fb",
+		"no host":                                  "https://",
+		"a slash where the host should be":         "https:///path",
+		"a question mark where the host should be": "https://?q=1",
+		"a hash where the host should be":          "https://#top",
+		"an uppercase scheme":                      "HTTPS://example.com/",
+		"the http scheme":                          "http://example.com/",
+	}
+	for name, value := range unsafeURLs {
+		for _, field := range manifestTextFields {
+			if field.prefix == "" {
+				continue
+			}
+
+			tests = append(tests, manifestCase{
+				name:     "rejects " + field.name + " with " + name,
+				mutate:   setValue(value, field.path...),
+				wantErrs: []string{field.want},
+			})
+		}
 	}
 
 	for _, test := range tests {
@@ -906,6 +1057,14 @@ func TestParseManifest_FlagMetadata_Valid(t *testing.T) {
 		{name: "a required int", flag: flagOf("int", map[string]any{"required": true})},
 		{name: "a float default", flag: flagOf("float", map[string]any{"default": "0.5"})},
 		{name: "a float default in exponent form", flag: flagOf("float", map[string]any{"default": "1e3"})},
+		{name: "an int default of zero", flag: flagOf("int", map[string]any{"default": "0"})},
+		{name: "a negative int enum value", flag: flagOf("int", map[string]any{"default": "-3", "enum": []any{"-3", "0", "10"}})},
+		{name: "a float default of zero", flag: flagOf("float", map[string]any{"default": "0"})},
+		{name: "a negative float default", flag: flagOf("float", map[string]any{"default": "-0.25"})},
+		{name: "a float default with an uppercase exponent", flag: flagOf("float", map[string]any{"default": "1E-3"})},
+		{name: "a float default with a signed exponent", flag: flagOf("float", map[string]any{"default": "1.5e+3"})},
+		{name: "a float enum of different numbers", flag: flagOf("float", map[string]any{"enum": []any{"1", "1.5", "0.5", "1e3", "-1"}})},
+		{name: "an int enum of different numbers", flag: flagOf("int", map[string]any{"enum": []any{"1", "-1", "10", "0"}})},
 		{name: "a float with an enum that contains the default", flag: flagOf("float", map[string]any{"default": "0.5", "enum": []any{"0.5", "1.5"}})},
 		{name: "a float enum that holds whole numbers", flag: flagOf("float", map[string]any{"enum": []any{"1", "2"}})},
 		{name: "a stringArray with an enum", flag: flagOf("stringArray", map[string]any{"enum": []any{"a", "b"}})},
@@ -989,6 +1148,68 @@ func TestParseManifest_FlagMetadata_Invalid(t *testing.T) {
 		{name: "a default that differs from the enum value only by case", flag: flagOf("string", map[string]any{"default": "A", "enum": []any{"a"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
 		{name: "an int default that is not in the enum", flag: flagOf("int", map[string]any{"default": "4", "enum": []any{"1", "2"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
 		{name: "an int default written differently from the enum value", flag: flagOf("int", map[string]any{"default": "01", "enum": []any{"1"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
+
+		// Forms that Go parses and other languages do not.
+		{name: "an int default with a plus sign", flag: flagOf("int", map[string]any{"default": "+5"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default with a leading zero", flag: flagOf("int", map[string]any{"default": "01"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default of negative zero with a leading zero", flag: flagOf("int", map[string]any{"default": "-00"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default in hex", flag: flagOf("int", map[string]any{"default": "0x10"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default in binary", flag: flagOf("int", map[string]any{"default": "0b101"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default with a digit separator", flag: flagOf("int", map[string]any{"default": "1_000"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default in exponent form", flag: flagOf("int", map[string]any{"default": "1e3"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default that is only a minus sign", flag: flagOf("int", map[string]any{"default": "-"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int default that underflows 64 bits", flag: flagOf("int", map[string]any{"default": "-9223372036854775809"}), wantErrs: []string{flagPath + "default:", "is not a valid int"}},
+		{name: "an int enum value with a plus sign", flag: flagOf("int", map[string]any{"enum": []any{"1", "+2"}}), wantErrs: []string{flagPath + "enum[1]:", "is not a valid int"}},
+		{name: "a float default with a plus sign", flag: flagOf("float", map[string]any{"default": "+5"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default with a leading zero", flag: flagOf("float", map[string]any{"default": "01"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default with a leading zero before the point", flag: flagOf("float", map[string]any{"default": "00.5"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default as a hex float", flag: flagOf("float", map[string]any{"default": "0x1p-2"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default with a digit separator", flag: flagOf("float", map[string]any{"default": "1_000.5"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default without a leading digit", flag: flagOf("float", map[string]any{"default": ".5"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default without digits after the point", flag: flagOf("float", map[string]any{"default": "5."}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default of Inf", flag: flagOf("float", map[string]any{"default": "Inf"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default with an empty exponent", flag: flagOf("float", map[string]any{"default": "1e"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default with a space", flag: flagOf("float", map[string]any{"default": "1.5 "}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float default that is only a minus sign", flag: flagOf("float", map[string]any{"default": "-"}), wantErrs: []string{flagPath + "default:", "is not a valid float"}},
+		{name: "a float enum value with a plus sign", flag: flagOf("float", map[string]any{"enum": []any{"1.5", "+2.5"}}), wantErrs: []string{flagPath + "enum[1]:", "is not a valid float"}},
+		{name: "a float enum value as a hex float", flag: flagOf("float", map[string]any{"enum": []any{"0x1p-2"}}), wantErrs: []string{flagPath + "enum[0]:", "is not a valid float"}},
+
+		// Enum values that are the same number written in different ways.
+		{
+			name:     "a float enum with 1 and 1.0",
+			flag:     flagOf("float", map[string]any{"enum": []any{"1", "1.0"}}),
+			wantErrs: []string{flagPath + "enum[1]:", `duplicate enum value "1.0"`, `same number as "1" in ` + flagPath + "enum[0]"},
+		},
+		{
+			name:     "a float enum with 1e0 and 1",
+			flag:     flagOf("float", map[string]any{"enum": []any{"0.5", "1e0", "1"}}),
+			wantErrs: []string{flagPath + "enum[2]:", `duplicate enum value "1"`, `same number as "1e0" in ` + flagPath + "enum[1]"},
+		},
+		{
+			name:     "a float enum with 0.5 and 5E-1",
+			flag:     flagOf("float", map[string]any{"enum": []any{"0.5", "5E-1"}}),
+			wantErrs: []string{flagPath + "enum[1]:", `same number as "0.5"`},
+		},
+		{
+			name:     "a float enum with zero and negative zero",
+			flag:     flagOf("float", map[string]any{"enum": []any{"0", "-0"}}),
+			wantErrs: []string{flagPath + "enum[1]:", `same number as "0"`},
+		},
+		{
+			name:     "a float enum with 100 and 1e2",
+			flag:     flagOf("float", map[string]any{"enum": []any{"100", "1e2"}}),
+			wantErrs: []string{flagPath + "enum[1]:", `same number as "100"`},
+		},
+		{
+			name:     "an int enum with zero and negative zero",
+			flag:     flagOf("int", map[string]any{"enum": []any{"0", "-0"}}),
+			wantErrs: []string{flagPath + "enum[1]:", `duplicate enum value "-0"`, `same number as "0"`},
+		},
+		{
+			name:     "a float enum that repeats a number twice",
+			flag:     flagOf("float", map[string]any{"enum": []any{"2", "2.0", "2e0"}}),
+			wantErrs: []string{flagPath + "enum[1]:", flagPath + "enum[2]:", `same number as "2" in ` + flagPath + "enum[0]"},
+		},
 	}
 
 	for _, test := range tests {
@@ -1011,6 +1232,17 @@ func TestParseManifest_FlagMetadata_Invalid(t *testing.T) {
 			"commands[0].flags[1].enum[1]:",
 			"commands[0].flags[1].default: \"abc\" is not one of the enum values",
 		)
+		assert.NotContains(t, err.Error(), "commands[0].flags[0]")
+	})
+
+	t.Run("reports the path of the flag that has a duplicate number", func(t *testing.T) {
+		flags := []any{
+			flagOf("float", map[string]any{"name": "first", "enum": []any{"1", "2"}}),
+			flagOf("float", map[string]any{"name": "second", "enum": []any{"0.5", "1", "1.0"}}),
+		}
+
+		_, err := ParseManifest(mutateManifest(t, setCommand(flags, "flags")))
+		requireValidationError(t, err, `commands[0].flags[1].enum[2]: duplicate enum value "1.0", it is the same number as "1" in commands[0].flags[1].enum[1]`)
 		assert.NotContains(t, err.Error(), "commands[0].flags[0]")
 	})
 
