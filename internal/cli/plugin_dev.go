@@ -64,6 +64,7 @@ func pluginDevCmd(cli *cli) *cobra.Command {
 			"A linked plugin runs as `auth0 <name>` from the directory of your build, through the same proxy, permissions and approval as an installed plugin. " +
 			"Only the checks that make no sense for a build that is not published are skipped: the hashes of its files, the lockfile and the revocation list.",
 		Example: `  auth0 plugin dev validate
+  auth0 plugin dev record ./checkmate
   auth0 plugin dev link ./checkmate`,
 		// The commands for authors show in the help only in dev mode.
 		Hidden: !pluginDevMode(),
@@ -73,6 +74,7 @@ func pluginDevCmd(cli *cli) *cobra.Command {
 	cmd.AddCommand(linkPluginCmd(cli))
 	cmd.AddCommand(unlinkPluginCmd(cli))
 	cmd.AddCommand(validatePluginCmd(cli))
+	cmd.AddCommand(recordPluginCmd(cli))
 
 	return cmd
 }
@@ -389,6 +391,60 @@ func validatePluginCmd(cli *cli) *cobra.Command {
 	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
 	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
 	cmd.MarkFlagsMutuallyExclusive("json", "json-compact")
+
+	return cmd
+}
+
+func recordPluginCmd(cli *cli) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "record <dir>",
+		Args:  cobra.ExactArgs(1),
+		Short: "Print the catalog version record of a plugin",
+		Long: "Print the record that the catalog needs for the version of the plugin in a directory, built from its plugin.json: the ID, the version, the engines, the platforms, " +
+			"the permissions, the commands, and the permissions hash. The permissions and the hash are made with the same code that the consent screen and the install use, " +
+			"so the record cannot disagree with the plugin.\n\n" +
+			"The artifacts are not in the record, because they come from the build and the archive. " +
+			"The directory must hold a plugin.json that passes the checks of `auth0 plugin dev validate`, and the command fails with the same error when it does not.\n\n" +
+			"This works offline and writes nothing. The output is always one JSON document, so the command has no `--json` flag.",
+		Example: `  auth0 plugin dev record ./checkmate
+  auth0 plugin dev record ./checkmate > record.json`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requirePluginDevMode(); err != nil {
+				return err
+			}
+
+			manifest, problems, err := checkPluginManifest(cmd.Root(), args[0])
+			if err != nil {
+				return validationError{err: err, reason: "plugin_manifest_invalid"}
+			}
+
+			if len(problems) > 0 {
+				// Nothing goes to stdout, so the problems are told on stderr, and are in
+				// the details of the error for a machine.
+				for _, problem := range problems {
+					cli.renderer.Warnf("%s: %s", plugins.SafeText(problem.Path), plugins.SafeText(problem.Message))
+				}
+
+				return validationError{
+					err:     fmt.Errorf("%s has %s", problemSubject(problems), pluralize(len(problems), "problem", "problems")),
+					reason:  "plugin_manifest_invalid",
+					details: problemDetails(problems),
+				}
+			}
+
+			cli.renderer.PluginRecord(display.PluginRecord{
+				ID:              manifest.ID,
+				Version:         manifest.Version,
+				Engines:         manifest.Engines,
+				Platforms:       manifest.Platforms,
+				PermissionsHash: manifest.PermissionsHash(),
+				Permissions:     manifest.Permissions(),
+				Commands:        manifest.ConsentCommands(),
+			})
+
+			return nil
+		},
+	}
 
 	return cmd
 }

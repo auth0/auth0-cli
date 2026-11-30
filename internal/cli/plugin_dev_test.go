@@ -20,6 +20,7 @@ import (
 	"github.com/auth0/auth0-cli/internal/plugins"
 	"github.com/auth0/auth0-cli/internal/plugins/devlink"
 	"github.com/auth0/auth0-cli/internal/plugins/devpolicy"
+	"github.com/auth0/auth0-cli/internal/plugins/registry"
 )
 
 // stubExecutable is the executable of a build that is linked or checked but never
@@ -190,6 +191,7 @@ func TestPluginDevCmds_NeedDevMode(t *testing.T) {
 				{"plugin", "dev", "link", build.Dir},
 				{"plugin", "dev", "unlink", "checkmate"},
 				{"plugin", "dev", "validate", build.Dir},
+				{"plugin", "dev", "record", build.Dir},
 			}
 
 			for _, args := range commands {
@@ -977,6 +979,215 @@ func TestValidatePluginCmd(t *testing.T) {
 		require.Error(t, e.run("plugin", "dev", "validate", build.Dir, "--json", "--json-compact"))
 		assert.Empty(t, e.stdout.String())
 	})
+}
+
+// recordCommands returns commands whose scopes are declared out of order and
+// more than once across commands, so that the record must normalize them.
+func recordCommands() []plugins.Command {
+	return []plugins.Command{
+		{
+			Name:        pluginTestBin,
+			Description: "Check a tenant",
+			Permissions: fixturePermissions([]string{"read:users", "read:clients", "create:clients"}, "ZED", "ALPHA"),
+		},
+		{
+			Name:        "scan",
+			Description: "Scan the users",
+			Interactive: true,
+			Permissions: fixturePermissions([]string{"read:clients"}),
+		},
+	}
+}
+
+func TestRecordPluginCmd(t *testing.T) {
+	tests := []struct {
+		name        string
+		commands    []plugins.Command
+		engines     *plugins.Engines
+		wantEngines bool
+	}{
+		{name: "the fixture plugin", commands: fixtureCommands()},
+		{name: "a manifest with engines", commands: fixtureCommands(), engines: &plugins.Engines{Auth0CLI: ">=1.39.0 <2.0.0"}, wantEngines: true},
+		{name: "scopes in no order come out sorted", commands: recordCommands()},
+		{name: "scopes in no order with engines", commands: recordCommands(), engines: &plugins.Engines{Auth0CLI: ">=1.39.0"}, wantEngines: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newDevEnv(t)
+			e.cli.plugins = func() (*pluginService, error) { return nil, errors.New("the record must not use the registry") }
+
+			build := writeDevBuild(t, "1.2.3", test.commands, stubExecutable)
+			build.Manifest.Engines = test.engines
+			build.save(t)
+
+			require.NoError(t, e.run("plugin", "dev", "record", build.Dir))
+
+			out := e.stdout.String()
+
+			assert.Empty(t, e.stderr.String(), "the record needs no notice")
+			assert.NoDirExists(t, e.Dir, "nothing is written")
+			assert.NotContains(t, out, "\x1b", "no colors")
+			assert.True(t, strings.HasPrefix(out, "{\n  \"id\": "), "two-space indentation: %s", out)
+			assert.True(t, strings.HasSuffix(out, "}\n"), "one document and a newline: %q", out)
+
+			// The document is the record that the registry holds, and nothing is added.
+			var record registry.VersionRecord
+
+			decoder := json.NewDecoder(strings.NewReader(out))
+			require.NoError(t, decoder.Decode(&record))
+			assert.False(t, decoder.More(), "one document")
+
+			var keys map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(out), &keys))
+
+			want := []string{"id", "version", "platforms", "permissionsHash", "permissions", "commands"}
+			if test.wantEngines {
+				want = []string{"id", "version", "engines", "platforms", "permissionsHash", "permissions", "commands"}
+			}
+
+			assert.ElementsMatch(t, want, slices.Collect(maps.Keys(keys)))
+			assert.NotContains(t, keys, "artifacts")
+
+			last := -1
+			for _, key := range want {
+				at := strings.Index(out, "\n  \""+key+"\":")
+				require.Greater(t, at, last, "the field %s is out of order in %s", key, out)
+				last = at
+			}
+
+			assert.Equal(t, test.engines, record.Engines)
+			assert.Equal(t, build.Manifest.Version, record.Version)
+			assert.Equal(t, build.Manifest.Platforms, record.Platforms)
+			assert.Equal(t, build.Manifest.Permissions(), record.Permissions)
+			assert.Equal(t, build.Manifest.ConsentCommands(), record.Commands)
+			assert.Equal(t, build.Manifest.PermissionsHash(), record.PermissionsHash)
+
+			// The registry checks the hash of a record against its own permissions
+			// and commands, so the record must pass that check as it is.
+			assert.Equal(t, plugins.ConsentHash(record.Permissions, record.Commands), record.PermissionsHash)
+
+			var id string
+			require.NoError(t, json.Unmarshal(keys["id"], &id))
+			assert.Equal(t, build.Manifest.ID, id)
+		})
+	}
+}
+
+func TestRecordPluginCmd_Normalized(t *testing.T) {
+	e := newDevEnv(t)
+	build := writeDevBuild(t, "1.0.0", recordCommands(), stubExecutable)
+
+	require.NoError(t, e.run("plugin", "dev", "record", build.Dir))
+
+	var record registry.VersionRecord
+	require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &record), e.stdout.String())
+
+	scopes := make([]string, 0, len(record.Permissions.Scopes))
+	for _, scope := range record.Permissions.Scopes {
+		scopes = append(scopes, scope.Name)
+	}
+
+	// A scope that two commands declare with the same reason is listed once.
+	assert.Equal(t, []string{"create:clients", "read:clients", "read:users"}, scopes)
+
+	env := make([]string, 0, len(record.Permissions.Env))
+	for _, variable := range record.Permissions.Env {
+		env = append(env, variable.Name)
+	}
+
+	assert.Equal(t, []string{"ALPHA", "ZED"}, env)
+
+	// The commands stay in the order of the manifest.
+	assert.Equal(t, []plugins.ConsentCommand{{Name: pluginTestBin}, {Name: "scan", Interactive: true}}, record.Commands)
+
+	// The hash is that of the normalized permissions: the order of the scopes in
+	// the manifest must not change it.
+	reversed := writeDevBuild(t, "1.0.0", recordCommands(), stubExecutable)
+	slices.Reverse(reversed.Manifest.Commands[0].Permissions.Scopes)
+	reversed.save(t)
+
+	require.NoError(t, e.run("plugin", "dev", "record", reversed.Dir))
+
+	var again registry.VersionRecord
+	require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &again), e.stdout.String())
+
+	assert.Equal(t, record.PermissionsHash, again.PermissionsHash)
+	assert.Equal(t, record.Permissions, again.Permissions)
+}
+
+func TestRecordPluginCmd_Refusals(t *testing.T) {
+	tests := []struct {
+		name  string
+		write func(t *testing.T, build devBuild) string
+	}{
+		{
+			name: "problems in the manifest",
+			write: func(t *testing.T, build devBuild) string {
+				build.writeManifestText(t, `{"id":"Bad","version":"1","apiVersion":1,"description":"d","owner":{"team":"t","bugs":"https://example.com"},"platforms":["linux-x64"],"commands":[{"name":"a","description":"d"}],"extra":true}`)
+				return build.Dir
+			},
+		},
+		{
+			name: "a document that is not JSON",
+			write: func(t *testing.T, build devBuild) string {
+				build.writeManifestText(t, "not json")
+				return build.Dir
+			},
+		},
+		{
+			name: "the name of a core command",
+			write: func(t *testing.T, build devBuild) string {
+				build.Manifest.ID = "auth0/apps"
+				build.save(t)
+				return build.Dir
+			},
+		},
+		{
+			name: "a directory that does not exist",
+			write: func(t *testing.T, build devBuild) string {
+				return filepath.Join(build.Dir, "missing")
+			},
+		},
+		{
+			name: "a directory with no manifest",
+			write: func(t *testing.T, _ devBuild) string {
+				return t.TempDir()
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newDevEnv(t)
+			build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+			path := test.write(t, build)
+
+			validateErr := e.run("plugin", "dev", "validate", path)
+			require.Error(t, validateErr)
+
+			err := e.run("plugin", "dev", "record", path)
+
+			require.Error(t, err)
+			assertValidationError(t, err, "plugin_manifest_invalid")
+			assert.Equal(t, validateErr.Error(), err.Error(), "the same error as dev validate")
+			assert.Empty(t, e.stdout.String(), "no record")
+		})
+	}
+}
+
+func TestRecordPluginCmd_Args(t *testing.T) {
+	e := newDevEnv(t)
+	build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+
+	for _, args := range [][]string{
+		{"plugin", "dev", "record"},
+		{"plugin", "dev", "record", build.Dir, build.Dir},
+		{"plugin", "dev", "record", build.Dir, "--json"},
+	} {
+		require.Error(t, e.run(args...), args)
+		assert.Empty(t, e.stdout.String(), args)
+	}
 }
 
 func TestValidatePluginCmd_DevPolicy(t *testing.T) {

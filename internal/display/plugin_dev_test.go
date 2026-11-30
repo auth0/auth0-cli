@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/auth0/auth0-cli/internal/plugins"
 )
 
 func TestRenderer_PluginValidation(t *testing.T) {
@@ -80,6 +82,58 @@ func TestRenderer_PluginValidation(t *testing.T) {
 		assert.Contains(t, stdout.String(), cleanPluginText)
 		assert.NotContains(t, stdout.String(), "\u202e")
 	})
+}
+
+func TestRenderer_PluginRecord(t *testing.T) {
+	record := PluginRecord{
+		ID:              "auth0/checkmate",
+		Version:         "1.0.0",
+		Platforms:       []plugins.Platform{"linux-x64"},
+		PermissionsHash: "sha256:abc",
+		Permissions: plugins.Permissions{
+			Scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: "List <clients> & more"}},
+			Hosts:  []plugins.HostPermission{},
+			Files:  []plugins.FilePermission{},
+			Env:    []plugins.EnvPermission{},
+		},
+		Commands: []plugins.ConsentCommand{{Name: "checkmate"}},
+	}
+
+	want := `{
+  "id": "auth0/checkmate",
+  "version": "1.0.0",
+  "platforms": [
+    "linux-x64"
+  ],
+  "permissionsHash": "sha256:abc",
+  "permissions": {
+    "scopes": [
+      {
+        "name": "read:clients",
+        "reason": "List <clients> & more"
+      }
+    ],
+    "hosts": [],
+    "files": [],
+    "env": []
+  },
+  "commands": [
+    {
+      "name": "checkmate",
+      "interactive": false
+    }
+  ]
+}
+`
+
+	// The document is the same in every format, with no colors.
+	for _, format := range []OutputFormat{"", OutputFormatJSON, OutputFormatJSONCompact, OutputFormatCSV} {
+		r, stdout, stderr := pluginRenderer(format)
+		r.PluginRecord(record)
+
+		assert.Equal(t, want, stdout.String(), format)
+		assert.Empty(t, stderr.String(), format)
+	}
 }
 
 func TestRenderer_PluginLinked(t *testing.T) {
