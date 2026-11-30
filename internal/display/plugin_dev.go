@@ -1,6 +1,10 @@
 package display
 
 import (
+	"bytes"
+	"encoding/json"
+	"strings"
+
 	"github.com/auth0/auth0-cli/internal/plugins"
 )
 
@@ -32,6 +36,19 @@ type PluginLinkResult struct {
 	Banner           string `json:"banner"`
 	ApprovalRequired bool   `json:"approvalRequired"`
 	ApproveCommand   string `json:"approveCommand,omitempty"`
+}
+
+// PluginRecord is the catalog version record that a plugin directory produces,
+// without the artifacts. The fields are in the order of the registry record, with
+// the ID first. The permissions must be as Manifest.Permissions returns them.
+type PluginRecord struct {
+	ID              string                   `json:"id"`
+	Version         string                   `json:"version"`
+	Engines         *plugins.Engines         `json:"engines,omitempty"`
+	Platforms       []plugins.Platform       `json:"platforms"`
+	PermissionsHash string                   `json:"permissionsHash"`
+	Permissions     plugins.Permissions      `json:"permissions"`
+	Commands        []plugins.ConsentCommand `json:"commands"`
 }
 
 type pluginProblemView struct {
@@ -85,4 +102,22 @@ func (r *Renderer) PluginLinked(result PluginLinkResult) {
 	case OutputFormatJSONCompact:
 		r.JSONCompactResult(result)
 	}
+}
+
+// PluginRecord prints a version record as one JSON document, in every format: the
+// command is made to be piped into a file, so the document has two-space
+// indentation, no colors, no escaping of <, > and &, and always ends with a newline.
+func (r *Renderer) PluginRecord(record PluginRecord) {
+	var out bytes.Buffer
+
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+
+	if err := encoder.Encode(record); err != nil {
+		r.Errorf("couldn't marshal the record as JSON: %v", err)
+		return
+	}
+
+	r.OutputPreformattedJSON(strings.TrimSuffix(out.String(), "\n"))
 }
