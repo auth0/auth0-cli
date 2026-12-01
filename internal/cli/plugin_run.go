@@ -1278,8 +1278,8 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 
 	// SIGHUP, which a terminal sends when it is closed, stops a plugin that runs in
 	// its own process group, as it would not get the signal from the terminal.
-	// A second Ctrl-C does not wait for this: the CLI exits at once, and a plugin
-	// that runs in its own process group can be left running.
+	// A second Ctrl-C does not wait for this: the CLI kills the plugins that are
+	// running with runner.KillAll and exits at once.
 	runCtx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 

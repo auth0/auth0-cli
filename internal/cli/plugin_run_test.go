@@ -14,12 +14,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -89,6 +91,14 @@ func runPluginFixture(args []string) (code int, ok bool) {
 
 		return code, true
 	case "sleep":
+		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
+
+		time.Sleep(time.Minute)
+
+		return 0, true
+	case "sleep-ignore-term":
+		signal.Ignore(syscall.SIGTERM)
+
 		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 		time.Sleep(time.Minute)

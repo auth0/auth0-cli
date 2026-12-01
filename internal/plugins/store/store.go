@@ -21,9 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strings"
 
 	"github.com/auth0/auth0-cli/internal/plugins"
 	"github.com/auth0/auth0-cli/internal/plugins/filelock"
@@ -46,11 +44,6 @@ const (
 	filePerm   os.FileMode = 0o600
 	binaryPerm os.FileMode = 0o755
 )
-
-// idPattern is the form of a plugin ID, registry/name. It is the same pattern
-// as the index and the manifest schemas use, and what makes an ID safe to use
-// as a path.
-var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
 
 // Approvals removes what the user approved for a plugin.
 type Approvals interface {
@@ -166,18 +159,12 @@ var (
 )
 
 // pluginPath returns where the directory of a plugin is, or an error when the
-// ID is not safe to use as a path. Both parts of the ID become directory names,
-// so neither may be a name that Windows reserves, even on a system where that
-// would work: a plugin that installs here can then be installed everywhere.
+// ID is not safe to use as a path. The check refuses the names that Windows
+// reserves, even on a system where they would work, so that a plugin that
+// installs here can be installed everywhere.
 func (s *Store) pluginPath(id string) (string, error) {
-	if !idPattern.MatchString(id) {
-		return "", fmt.Errorf("%q is not a plugin ID in the form registry/name", id)
-	}
-
-	for _, part := range strings.Split(id, "/") {
-		if reason := badFileName(part); reason != "" {
-			return "", fmt.Errorf("%q is not a plugin ID in the form registry/name: %q cannot be a directory name because %s", id, part, reason)
-		}
+	if err := plugins.ValidateID(id); err != nil {
+		return "", err
 	}
 
 	return filepath.Join(s.Dir, storeDirName, filepath.FromSlash(id)), nil
