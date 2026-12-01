@@ -3196,6 +3196,125 @@ func TestCommands_ListsOptionalPluginScopes(t *testing.T) {
 	assert.Equal(t, []string{"read:clients", "read:hooks"}, nodes[0].RequiredScopes)
 }
 
+func TestCommands_ListsPluginExitCodes(t *testing.T) {
+	t.Setenv(agentModeEnvVar, "false")
+
+	commands := fixtureCommands()
+	commands[1].ExitCodes = []plugins.ExitCode{
+		{Code: 3, Meaning: "Findings were reported."},
+		{Code: 1, Meaning: "The scan failed."},
+		{Code: 2, Meaning: "Nothing was found."},
+	}
+
+	r := newRunEnv(t, commands)
+
+	list := func(t *testing.T, args ...string) (string, []commandNode) {
+		t.Helper()
+
+		var nodes []commandNode
+
+		out := captureOutput(t, func() { require.NoError(t, r.exec(append([]string{"commands"}, args...)...)) })
+		require.NoError(t, json.Unmarshal([]byte(out), &nodes), out)
+
+		return out, nodes
+	}
+
+	t.Run("the detail has them sorted by code and cleaned", func(t *testing.T) {
+		out, nodes := list(t, "checkmate", "scan", "--json", "--detailed")
+		require.Len(t, nodes, 1)
+
+		assert.Equal(t, []commandExitCode{
+			{Code: 1, Meaning: "The scan failed."},
+			{Code: 2, Meaning: "Nothing was found."},
+			{Code: 3, Meaning: "Findings were reported."},
+		}, nodes[0].ExitCodes)
+		assert.Contains(t, out, `"exitCodes"`)
+	})
+
+	t.Run("an escape sequence in a meaning is cleaned", func(t *testing.T) {
+		// The schema of the manifest rejects control characters, so this builds the
+		// annotation of a command from a manifest that skipped it.
+		spec := plugins.Command{
+			Name:        "scan",
+			Description: "Scan the users",
+			ExitCodes:   []plugins.ExitCode{{Code: 1, Meaning: "The scan failed \x1b[2J\xe2\x80\xaedone\x07."}},
+		}
+
+		cmd := &cobra.Command{Use: "scan", Annotations: pluginAnnotations("auth0/checkmate", "1.0.0", &spec)}
+
+		node := buildNode(cmd, 1, 1, true)
+		require.Len(t, node.ExitCodes, 1)
+		assert.Equal(t, plugins.SafeText(spec.ExitCodes[0].Meaning), node.ExitCodes[0].Meaning)
+		assert.NotContains(t, node.ExitCodes[0].Meaning, "\x1b")
+		assert.NotContains(t, node.ExitCodes[0].Meaning, "\x07")
+		assert.NotContains(t, node.ExitCodes[0].Meaning, "\xe2\x80\xae")
+	})
+
+	t.Run("the flat list has them too", func(t *testing.T) {
+		_, nodes := list(t, "checkmate", "--flat", "--json", "--detailed")
+
+		var found bool
+
+		for _, node := range nodes {
+			if node.Path == "auth0 checkmate scan" {
+				found = true
+
+				require.Len(t, node.ExitCodes, 3)
+				assert.Equal(t, 1, node.ExitCodes[0].Code)
+				assert.Equal(t, 3, node.ExitCodes[2].Code)
+			}
+		}
+
+		assert.True(t, found)
+	})
+
+	t.Run("without the detail there are none", func(t *testing.T) {
+		out, nodes := list(t, "checkmate", "scan", "--json")
+		require.Len(t, nodes, 1)
+
+		assert.Empty(t, nodes[0].ExitCodes)
+		assert.NotContains(t, out, "exitCodes")
+	})
+
+	t.Run("a command without exit codes has no key", func(t *testing.T) {
+		for _, args := range [][]string{{"checkmate", "report"}, {"checkmate", "--flat"}} {
+			out, nodes := list(t, append(args, "--json", "--detailed")...)
+			require.NotEmpty(t, nodes)
+
+			if args[len(args)-1] == "--flat" {
+				// The flat list has the scan command too, which has the key.
+				for _, node := range nodes {
+					if node.Path != "auth0 checkmate scan" {
+						assert.Empty(t, node.ExitCodes, node.Path)
+					}
+				}
+
+				continue
+			}
+
+			assert.NotContains(t, out, "exitCodes", args)
+		}
+	})
+
+	t.Run("a core command never has the key", func(t *testing.T) {
+		out, _ := list(t, "apps", "--flat", "--json", "--detailed")
+
+		assert.NotContains(t, out, "exitCodes")
+	})
+
+	t.Run("an annotation that cannot be decoded gives none and does not panic", func(t *testing.T) {
+		scan, _, err := r.tree().Find([]string{"checkmate", "scan"})
+		require.NoError(t, err)
+
+		scan.Annotations[pluginInfoAnnotation] = `{"id":"auth0/checkmate","exitCodes":"nope"}`
+
+		var node commandNode
+
+		require.NotPanics(t, func() { node = buildNode(scan, 1, 1, true) })
+		assert.Empty(t, node.ExitCodes)
+	})
+}
+
 func TestPluginRun_DeniedCallsInTheEnvelope(t *testing.T) {
 	t.Setenv(agentModeEnvVar, "false")
 

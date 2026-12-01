@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -422,6 +423,8 @@ func pluginAnnotations(id, version string, spec *plugins.Command) map[string]str
 		if spec.Permissions != nil && len(spec.Permissions.Scopes) > 0 {
 			info.Scopes = scopeNames(spec.Permissions.Scopes)
 		}
+
+		info.ExitCodes = exitCodesOf(spec.ExitCodes)
 	}
 
 	if data, err := json.Marshal(info); err == nil {
@@ -429,6 +432,24 @@ func pluginAnnotations(id, version string, spec *plugins.Command) map[string]str
 	}
 
 	return annotations
+}
+
+// exitCodesOf returns the documented exit codes of a command for the list of
+// commands: the meanings are cleaned the way the other text of the manifest is,
+// and the codes are sorted. It returns nil when the command documents none.
+func exitCodesOf(declared []plugins.ExitCode) []commandExitCode {
+	if len(declared) == 0 {
+		return nil
+	}
+
+	exitCodes := make([]commandExitCode, 0, len(declared))
+	for _, exitCode := range declared {
+		exitCodes = append(exitCodes, commandExitCode{Code: exitCode.Code, Meaning: plugins.SafeText(exitCode.Meaning)})
+	}
+
+	slices.SortStableFunc(exitCodes, func(a, b commandExitCode) int { return cmp.Compare(a.Code, b.Code) })
+
+	return exitCodes
 }
 
 // pluginInfo is what the list of commands says about a command of a plugin, which
@@ -441,6 +462,11 @@ type pluginInfo struct {
 	Scopes      []string       `json:"scopes,omitempty"`
 	Interactive bool           `json:"interactive,omitempty"`
 	Output      *commandOutput `json:"output,omitempty"`
+
+	// ExitCodes are the documented exit codes of the command, cleaned and sorted by
+	// code. An annotation that cannot be decoded gives no information at all, so the
+	// command is listed without exit codes.
+	ExitCodes []commandExitCode `json:"exitCodes,omitempty"`
 }
 
 // pluginInfoOf returns the information about a command of a plugin, and reports
