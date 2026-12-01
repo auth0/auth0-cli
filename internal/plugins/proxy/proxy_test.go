@@ -2389,3 +2389,79 @@ func TestProxy_ResponseCannotForgeTheStrippedHeader(t *testing.T) {
 		assert.Equal(t, []string{"client_secret"}, resp.Header.Values("X-Auth0-CLI-Stripped"), "only what the proxy removed")
 	})
 }
+
+func TestProxy_KeepsWhatTheCommandAsksToKeep(t *testing.T) {
+	reply := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	keep := func(paths ...string) func(*Config) {
+		return func(c *Config) {
+			policy, err := c.Policy.KeepSecrets(paths)
+			require.NoError(t, err)
+
+			c.Policy = policy
+		}
+	}
+
+	t.Run("the plugin sees the kept value and not the removed one", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"},
+			reply(`{"client_id":"a","client_secret":"removed-value","token_encryption":{"encryption_key":"kept-value","type":"tenant"}}`),
+			keep("$.token_encryption.encryption_key"))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, `{"client_id":"a","token_encryption":{"encryption_key":"kept-value","type":"tenant"}}`, string(content))
+		assert.NotContains(t, string(content), "removed-value")
+		assert.Equal(t, []string{"client_secret"}, resp.Header.Values("X-Auth0-CLI-Stripped"), "the header lists only what was removed")
+	})
+
+	t.Run("the same name at another place is still removed and listed", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"},
+			reply(`{"token_encryption":{"encryption_key":"kept-value"},"other":{"encryption_key":"removed-value"}}`),
+			keep("$.token_encryption.encryption_key"))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, `{"token_encryption":{"encryption_key":"kept-value"},"other":{}}`, string(content))
+		assert.Equal(t, []string{"encryption_key"}, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("a policy that keeps nothing removes both", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"},
+			reply(`{"token_encryption":{"encryption_key":"kept-value"},"other":{"encryption_key":"removed-value"}}`))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, `{"token_encryption":{},"other":{}}`, string(content))
+		assert.Equal(t, []string{"encryption_key"}, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("no kept value is in the summary or the denied calls", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"},
+			reply(`{"token_encryption":{"encryption_key":"kept-value"}}`),
+			keep("$.token_encryption.encryption_key"))
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.Contains(t, string(content), "kept-value")
+
+		denied, _ := e.do(http.MethodGet, "/api/v2/users", nil)
+		assert.Equal(t, 403, denied.StatusCode)
+
+		summary := e.proxy.Summary()
+		assert.NotEmpty(t, summary, "the run has a denied call")
+		assert.NotContains(t, summary, "kept-value")
+		assert.NotContains(t, summary, "encryption_key")
+
+		calls := e.proxy.DeniedCalls()
+		require.Len(t, calls, 1)
+		assert.NotContains(t, fmt.Sprintf("%+v", calls), "kept-value")
+		assert.NotContains(t, fmt.Sprintf("%+v", calls), "encryption_key")
+	})
+}

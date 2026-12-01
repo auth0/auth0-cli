@@ -298,6 +298,33 @@ func TestStripSecrets_NamesWhatItRemoved(t *testing.T) {
 	})
 }
 
+func TestStripSecrets_DoesNotNameWhatItKept(t *testing.T) {
+	policy, err := policyFor(t, keptFields).KeepSecrets([]string{"$.token_encryption.encryption_key", "$.options.bindPassword"})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "a kept name is not listed", body: `{"token_encryption":{"encryption_key":"k"}}`, want: []string{}},
+		{name: "a kept path is not listed", body: `{"options":{"bindPassword":"x"}}`, want: []string{}},
+		{name: "the others are still listed", body: `{"client_secret":"s","token_encryption":{"encryption_key":"k"},"options":{"bindPassword":"x"}}`, want: []string{"client_secret"}},
+		{name: "the same name removed at another place is listed", body: `{"token_encryption":{"encryption_key":"k"},"other":{"encryption_key":"q"}}`, want: []string{"encryption_key"}},
+		{name: "what a kept member holds is listed", body: `{"token_encryption":{"encryption_key":{"client_secret":"s"}}}`, want: []string{"client_secret"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, got, err := stripSecrets([]byte(test.body), policy)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			assert.NotContains(t, strippedValue(got), "bindPassword")
+		})
+	}
+}
+
 func TestStrippedValue(t *testing.T) {
 	numbered := func(n int) []string {
 		names := make([]string, 0, n)
@@ -422,24 +449,39 @@ func TestStripSecrets_WorkDoesNotGrowWithTheDepth(t *testing.T) {
 	want := strings.Repeat(`{"a":`, levels) + "{}" + strings.Repeat("}", levels)
 	members := levels + secrets
 
-	policy := stripPatternPolicy(t, patterns-1)
-	require.Len(t, policy.secretPaths, patterns)
+	for _, kept := range []int{0, maxKeptSecrets} {
+		t.Run(fmt.Sprintf("with %d kept paths", kept), func(t *testing.T) {
+			policy := stripPatternPolicy(t, patterns-1)
+			require.Len(t, policy.secretPaths, patterns)
 
-	started := time.Now()
-	got, names, steps, err := stripSecretsCounting([]byte(body), policy)
-	elapsed := time.Since(started)
+			// The kept paths have the shape of the secret paths and never point at
+			// a member of the body, so every member is still removed.
+			var keep []string
+			for n := range kept {
+				keep = append(keep, fmt.Sprintf("$.a..k%d.client_secret", n))
+			}
 
-	require.NoError(t, err)
-	assert.Equal(t, want, string(got))
-	assert.Equal(t, []string{"client_secret"}, names)
+			policy, err := policy.KeepSecrets(keep)
+			require.NoError(t, err)
+			require.Len(t, policy.keptPaths, kept)
 
-	// Every member advances every pattern once at most, whatever its depth.
-	assert.LessOrEqual(t, steps, members*patterns)
-	assert.Positive(t, steps)
+			started := time.Now()
+			got, names, steps, err := stripSecretsCounting([]byte(body), policy)
+			elapsed := time.Since(started)
 
-	// The bound is far above what the work needs, and far below what it takes in
-	// proportion to the depth.
-	assert.Less(t, elapsed, 5*time.Second)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+			assert.Equal(t, []string{"client_secret"}, names)
+
+			// Every member advances every pattern once at most, whatever its depth.
+			assert.LessOrEqual(t, steps, members*(patterns+kept))
+			assert.Positive(t, steps)
+
+			// The bound is far above what the work needs, and far below what it takes
+			// in proportion to the depth.
+			assert.Less(t, elapsed, 5*time.Second)
+		})
+	}
 }
 
 // TestStripSecrets_AgreesWithTheMatchOfAPath checks the stripper, which follows
@@ -451,6 +493,23 @@ func TestStripSecrets_AgreesWithTheMatchOfAPath(t *testing.T) {
 		Anywhere:      []string{"client_secret"},
 		Paths:         []string{"$.a..token2", "$.a[*]..b.c", "$[*].a.b2", "$.a..b..c.d", "$.a.b..c", "$.a..a.b"},
 	})
+
+	t.Run("without kept paths", func(t *testing.T) {
+		agreesWithTheMatchOfAPath(t, policy)
+	})
+
+	t.Run("with kept paths", func(t *testing.T) {
+		kept, err := policy.KeepSecrets([]string{"$.a.client_secret", "$.a..token2", "$[*].a.b2", "$.a[*]..b.c", "$.a.b.c.client_secret", "$.B..client_secret"})
+		require.NoError(t, err)
+
+		agreesWithTheMatchOfAPath(t, kept)
+	})
+}
+
+// agreesWithTheMatchOfAPath checks that stripSecrets removes the members that the
+// policy says are secret, on bodies that are made up.
+func agreesWithTheMatchOfAPath(t *testing.T, policy *Policy) {
+	t.Helper()
 
 	names := []string{"a", "b", "c", "d", "A", "B", "token2", "b2", "client_secret"}
 	random := rand.New(rand.NewPCG(1, 2))

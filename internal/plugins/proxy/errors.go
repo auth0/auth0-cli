@@ -36,6 +36,10 @@ const (
 	// proxy would forward responses without removing secrets, so no plugin runs.
 	ErrNoSecretFields = proxyError("The registry index lists no secret fields, so plugins cannot call the Management API.")
 
+	// ErrInvalidKeptSecret means a secret path that a command asks to keep is not
+	// valid, or the command asks to keep more paths than the manifest allows.
+	ErrInvalidKeptSecret = proxyError("A secret path that the command asks to keep is not valid.")
+
 	// ErrInvalidDomain means the tenant domain is not a bare host name.
 	ErrInvalidDomain = proxyError("The tenant domain must be a host name such as example.us.auth0.com, without a scheme, port or path.")
 )
