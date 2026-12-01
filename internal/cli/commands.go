@@ -151,8 +151,11 @@ func buildCommandTree(cmd *cobra.Command, maxDepth int, detailed bool) []command
 // made technically Runnable by enforceUnknownSubcommand (see root.go) so they can
 // reject unknown subcommands, so Runnable() alone no longer separates leaves from
 // groups; the absence of subcommands does.
+//
+// A command of a plugin that runs and has commands below it counts as well, as
+// the plugin runs it without them.
 func isRunnableLeaf(cmd *cobra.Command) bool {
-	return cmd.Runnable() && !cmd.HasSubCommands()
+	return cmd.Runnable() && (!cmd.HasSubCommands() || cmd.Annotations[pluginRootAnnotation] == "true")
 }
 
 func collectChildren(cmd *cobra.Command, level, maxDepth int, detailed bool) []commandNode {
