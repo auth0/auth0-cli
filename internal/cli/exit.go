@@ -111,8 +111,9 @@ func (e validationError) ErrorDetails() json.RawMessage { return e.details }
 // pluginError is a failure of a plugin run: the plugin exited with a non-zero
 // code, ran out of time, was interrupted, or could not be started. It classifies
 // as "plugin" in the JSON error envelope and carries which plugin it was and the
-// exit code of the plugin in the envelope's "details", so a script can tell the
-// failure of a plugin from a failure of the CLI. A plugin that exited by itself
+// exit code of the process in the envelope's "details" (the plugin's own code when
+// it exited by itself, otherwise the code the CLI exits with), so a script can tell
+// the failure of a plugin from a failure of the CLI. A plugin that exited by itself
 // ends the process with its own exit code, see exitCodeForError.
 type pluginError struct {
 	err      error
@@ -140,12 +141,20 @@ func (e pluginError) ErrorDetails() json.RawMessage {
 		denied = &e.deniedCalls
 	}
 
+	// The exit code of the plugin is its own. For any other failure of a run that
+	// was started it is the code the process exits with, so a script reading the
+	// envelope sees the same code the shell does.
+	code := e.exitCode
+	if e.reason != "plugin_exit" {
+		code = exitCodeForError(e)
+	}
+
 	details, err := json.Marshal(struct {
 		PluginID    string              `json:"pluginId"`
 		Version     string              `json:"version"`
 		ExitCode    int                 `json:"exitCode,omitempty"`
 		DeniedCalls *[]proxy.DeniedCall `json:"deniedCalls,omitempty"`
-	}{e.pluginID, e.version, e.exitCode, denied})
+	}{e.pluginID, e.version, code, denied})
 	if err != nil {
 		return nil
 	}

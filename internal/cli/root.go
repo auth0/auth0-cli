@@ -182,6 +182,8 @@ func Execute() {
 	// for most of the architectures there's no requirements.
 	ansi.InitConsole()
 
+	rootCmd.SetArgs(cli.guardDoubleDash(rootCmd, os.Args[1:]))
+
 	cancelCtx := contextWithCancel()
 	err := classifyRequiredFlagError(rootCmd.ExecuteContext(cancelCtx))
 

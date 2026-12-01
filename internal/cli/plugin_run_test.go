@@ -446,7 +446,7 @@ func (r *runEnv) execContext(ctx context.Context, args ...string) error {
 	enforceUnknownSubcommand(root)
 	root.SetOut(r.stdout)
 	root.SetErr(r.stderr)
-	root.SetArgs(args)
+	root.SetArgs(r.cli.guardDoubleDash(root, args))
 
 	return root.ExecuteContext(ctx)
 }
@@ -1718,7 +1718,7 @@ func TestPluginRun_Results(t *testing.T) {
 			{
 				"a plugin that runs out of time after a denied call",
 				[]string{"checkmate", "scan", "--mode=call-sleep", "--path=/api/v2/clients"},
-				"plugin_timeout", 0,
+				"plugin_timeout", exitGeneric,
 				[]deniedCall{{Kind: "scope", Method: "GET", Path: "/api/v2/clients", Scope: "read:clients", Count: 1}},
 			},
 		}
@@ -1852,7 +1852,8 @@ func TestPluginRun_Results(t *testing.T) {
 		assert.Equal(t, "plugin_timeout", reason)
 		assert.Equal(t, "checkmate 1.0.0 did not finish within 4s and was stopped", err.Error())
 		assert.Less(t, time.Since(started), 30*time.Second)
-		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","deniedCalls":[]}`, string(buildErrorEnvelope(err).Error.Details))
+		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}`, string(buildErrorEnvelope(err).Error.Details))
+		assert.Equal(t, exitGeneric, exitCodeForError(err), "the code in the details is the one the process exits with")
 
 		if runtime.GOOS != "windows" {
 			assert.False(t, processAlive(waitForMarker(t, marker)), "the plugin must be gone")
@@ -2439,7 +2440,7 @@ func TestPluginError(t *testing.T) {
 		}
 	})
 
-	assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0"}`, string(timeout.ErrorDetails()), "no exit code when the plugin did not exit")
+	assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1}`, string(timeout.ErrorDetails()), "the code of the process, as the plugin did not exit")
 	assert.Equal(t, exitGeneric, exitCodeForError(timeout), "a failure of the CLI keeps the generic code")
 }
 

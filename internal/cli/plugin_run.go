@@ -636,6 +636,13 @@ func ownedFlags(root *cobra.Command) []runner.OwnedFlag {
 // them as cobra would have, and then runs the hook of the root, which does not
 // log in for these commands.
 func (p *pluginCommand) preRun(cmd *cobra.Command, args []string) error {
+	// The second double dash that guardDoubleDash added is not the plugin's.
+	if p.cli.doubleDashGuarded {
+		if at := slices.Index(args, "--"); at >= 0 {
+			args = slices.Delete(slices.Clone(args), at, at+1)
+		}
+	}
+
 	scanned, err := runner.Scan(args, ownedFlags(cmd.Root()))
 	if err != nil {
 		return usageError{err: err}
@@ -657,6 +664,44 @@ func (p *pluginCommand) preRun(cmd *cobra.Command, args []string) error {
 	_, p.cli.tenantExplicit = scanned.Values["tenant"]
 
 	return cmd.Root().PersistentPreRunE(cmd, args)
+}
+
+// guardDoubleDash returns the arguments to give to cobra, so that everything after
+// a bare "--" stays what the plugin gets and is never taken as a command. Cobra
+// routes by the words it finds before a "--", but it takes the next argument as the
+// value of a flag it does not know, and in "checkmate --unknownbool -- scan" that
+// argument is the "--", so cobra would go on to route "scan" to the command scan. A
+// second "--" put there is the value of that flag, and the one after it ends the
+// words that name a command. The pre-run hook of the plugin command takes the
+// extra one out again (see doubleDashGuarded). Nothing is changed unless cobra
+// would route to a plugin command that the words before the "--" do not name.
+func (c *cli) guardDoubleDash(rootCmd *cobra.Command, args []string) []string {
+	c.doubleDashGuarded = false
+
+	dash := slices.Index(args, "--")
+	if dash <= 0 {
+		return args
+	}
+
+	full, _, err := rootCmd.Find(args)
+	if err != nil || full.Annotations[pluginCommandAnnotation] != "true" {
+		return args
+	}
+
+	named, _, err := rootCmd.Find(args[:dash])
+	if err != nil || named == full {
+		return args
+	}
+
+	guarded := slices.Insert(slices.Clone(args), dash, "--")
+
+	if routed, _, err := rootCmd.Find(guarded); err != nil || routed != named {
+		return args
+	}
+
+	c.doubleDashGuarded = true
+
+	return guarded
 }
 
 // checkSubcommandOrder refuses a call of a command that runs and has commands
