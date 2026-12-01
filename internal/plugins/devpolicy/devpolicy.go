@@ -62,9 +62,10 @@ type File struct {
 	// scope table of the registry. A call that no rule matches is denied.
 	Rules []registry.ScopeRule `json:"rules"`
 
-	// SecretFields are names of fields to remove from responses, in addition to
-	// DefaultSecretFields.
-	SecretFields []string `json:"secretFields,omitempty"`
+	// SecretFields are the fields to remove from responses, in addition to
+	// DefaultSecretFields. The JSON is a list of names, which apply at any depth,
+	// or an object with the same two lists as the secret fields of the registry.
+	SecretFields SecretFields `json:"secretFields,omitzero"`
 
 	// The path is where the file was read from, for messages.
 	path string
@@ -72,6 +73,84 @@ type File struct {
 	// The SHA-256 of the exact bytes that were read, which the consent hash of a
 	// linked build covers.
 	sum [sha256.Size]byte
+}
+
+// SecretFields are the extra fields that the dev policy removes from responses.
+// They are written in one of two forms. The list form, such as ["api_key"], holds
+// names that are removed at any depth, and it is the form that a dev policy had
+// before paths existed. The object form, such as
+// {"anywhere": ["api_key"], "paths": ["$[*].options.bindPassword"]}, has the two
+// lists of the secret fields of the registry, with the same grammar and the same
+// checks, see registry.SecretFields.
+type SecretFields struct {
+	// Anywhere lists names that are removed at any depth, without regard to case.
+	Anywhere []string
+
+	// Paths lists patterns of the members that are removed, relative to the root
+	// of the response.
+	Paths []string
+
+	// The fields were read as a list of names, so that writing them gives the
+	// same form back.
+	list bool
+}
+
+// IsZero reports whether no field is listed, which is what omitzero asks.
+func (s SecretFields) IsZero() bool {
+	return len(s.Anywhere) == 0 && len(s.Paths) == 0
+}
+
+// secretFieldsObject is the object form of the secret fields.
+type secretFieldsObject struct {
+	Anywhere []string `json:"anywhere,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
+}
+
+// MarshalJSON writes the fields in the form they were read in, and in the object
+// form when they were not read.
+func (s SecretFields) MarshalJSON() ([]byte, error) {
+	if s.list && len(s.Paths) == 0 {
+		return json.Marshal(s.Anywhere)
+	}
+
+	return json.Marshal(secretFieldsObject{Anywhere: s.Anywhere, Paths: s.Paths})
+}
+
+// UnmarshalJSON reads a list of names or an object with anywhere and paths. An
+// object with a field that is not one of those is refused.
+func (s *SecretFields) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+
+	switch {
+	case bytes.Equal(trimmed, []byte("null")):
+		// Like any JSON null, this leaves the value as it is. Load refuses a null
+		// where a value that is not empty was written back.
+		return nil
+	case len(trimmed) > 0 && trimmed[0] == '[':
+		var names []string
+		if err := json.Unmarshal(trimmed, &names); err != nil {
+			return fmt.Errorf("secretFields: %w", err)
+		}
+
+		*s = SecretFields{Anywhere: names, list: true}
+
+		return nil
+	case len(trimmed) > 0 && trimmed[0] == '{':
+		var object secretFieldsObject
+
+		decoder := json.NewDecoder(bytes.NewReader(trimmed))
+		decoder.DisallowUnknownFields()
+
+		if err := decoder.Decode(&object); err != nil {
+			return fmt.Errorf("secretFields: %w", err)
+		}
+
+		*s = SecretFields{Anywhere: object.Anywhere, Paths: object.Paths}
+
+		return nil
+	default:
+		return errors.New("secretFields: it must be a list of names, or an object with anywhere and paths")
+	}
 }
 
 // PathFor returns where the dev policy of the build in the directory is: the
@@ -246,10 +325,10 @@ func isBroad(path string) bool {
 }
 
 // Index returns the registry index that the proxy policy is built from: the rules
-// as the scope table, and DefaultSecretFields followed by the extra names as the
-// secret fields. The index has no plugins and a zero policy, which takes the
+// as the scope table, and as the secret fields DefaultSecretFields followed by the
+// extra names, and the extra paths. The index has no plugins and a zero policy, which takes the
 // defaults of the registry. It fails with an error that wraps ErrInvalid when there
-// is no rule, or when the registry would refuse the scope table or the names.
+// is no rule, or when the registry would refuse the scope table, the names or the paths.
 func (f *File) Index() (*registry.Index, error) {
 	invalid := func(why error) error {
 		if f.path == "" {
@@ -268,7 +347,7 @@ func (f *File) Index() (*registry.Index, error) {
 		return nil, invalid(err)
 	}
 
-	fields := registry.SecretFields{FormatVersion: registry.SecretFieldsFormatVersion, Anywhere: secretNames(f.SecretFields)}
+	fields := registry.SecretFields{FormatVersion: registry.SecretFieldsFormatVersion, Anywhere: secretNames(f.SecretFields.Anywhere), Paths: slices.Clone(f.SecretFields.Paths)}
 	if err := fields.Validate(); err != nil {
 		return nil, invalid(err)
 	}
