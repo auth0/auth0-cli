@@ -60,9 +60,11 @@
       var FIRST_SCREEN = [
         'This plugin asks to use your Auth0 tenant ' + TENANT + ':',
         '',
-        '  Can read     clients, connections, tenant settings',
+        '  Auth0 API    read:clients          Check application settings',
+        '               read:connections      Check connection settings',
+        '               read:tenant_settings  Check tenant settings',
         '  Hosts        api.github.com    Check SDK versions against GitHub advisories',
-        '  Files        $CWD (write)      Save the audit report',
+        '  Files        $CWD (write)    Save the audit report',
         '  Interactive  no',
         '',
         NOTICE,
@@ -436,7 +438,7 @@
               data: [{
                 label: 'Consent screen (example change)', lines: [
                   'auth0/checkmate 1.1.0 asks for different permissions on tenant ' + TENANT,
-                  '  Added        can read logs',
+                  '  Added        scope read:logs    Read recent logs',
                   '  Added        host api.osv.dev    Look up known vulnerabilities',
                   NOTICE,
                   '',
@@ -514,7 +516,7 @@
               data: [{
                 label: 'Consent screen (example change)', lines: [
                   'auth0/checkmate 1.0.0 asks for different permissions on tenant ' + TENANT,
-                  '  Removed      can read logs',
+                  '  Removed      scope read:logs    Read recent logs',
                   '  Removed      host api.osv.dev    Look up known vulnerabilities',
                   note('Without a terminal, or in agent mode, the rollback still installs, no approval is recorded, and running it needs auth0 plugin approve.')]
               }]
@@ -710,7 +712,7 @@
             {
               actors: ['proxy'], from: 'proxy', to: 'proxy',
               title: 'The proxy removes the secret fields',
-              text: 'The secret field names in the signed index are matched without regard to case, at any depth, and the member is removed with its value. The list is data in the signed index, so it can grow without a CLI release.',
+              text: 'The secret field names in the signed index are matched without regard to case, at any depth, and the member is removed with its value. The index can also list paths for members that are secret in one place only. The proxy tells the plugin which names it removed in the X-Auth0-CLI-Stripped header. The list is data in the signed index, so it can grow without a CLI release.',
               data: [{
                 label: 'Redaction', lines: [
                   '{ "client_id": "abc",', '  "name": "Acme Web",', del('  "client_secret": "<secret value>"'), '}',
@@ -751,7 +753,7 @@
             {
               actors: ['cli', 'plugin'], from: 'cli', to: 'plugin', label: 'SIGTERM to the process group', status: 'fail',
               title: 'Timeout reached: ask the whole group to stop',
-              text: 'The CLI asks the plugin and everything it started to stop. Ctrl-C or SIGTERM sent to the CLI is passed on the same way.',
+              text: 'The CLI asks the plugin and everything it started to stop. Ctrl-C or SIGTERM sent to the CLI is passed on the same way. A second Ctrl-C kills the plugin and everything it started, and the CLI exits at once.',
               data: [{ label: 'Signal', lines: ['SIGTERM, to the process group', note('On Windows the request is a Ctrl-Break to the group, on a best effort basis.')] }]
             },
             {
@@ -775,11 +777,11 @@
             {
               actors: ['cli', 'user'], from: 'cli', to: 'user', label: 'error, exit 1', status: 'fail',
               title: 'A structured error with a reason',
-              text: 'The CLI exits 1. The error class is "plugin" and the reason says what happened, so scripts can tell a plugin failure from a CLI failure.',
+              text: 'The CLI exits 1 after a timeout, and 130 after Ctrl-C. The error class is "plugin" and the reason says what happened, so scripts can tell a plugin failure from a CLI failure.',
               data: [
                 { label: 'Human mode (stderr)', lines: ['Checkmate 1.0.0 did not finish within 10m0s and was stopped.'] },
-                { label: 'Agent mode (stderr)', lines: ['{"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 10m0s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0"}}}'] },
-                { label: 'If the plugin exits by itself with code 7', lines: ['{"error":{"code":"plugin","reason":"plugin_exit","message":"checkmate 1.0.0 exited with code 7","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7}}}', note('details.exitCode carries the code of the plugin. The CLI process itself exits 1. Other reasons: plugin_interrupted and plugin_start_failed.')] }
+                { label: 'Agent mode (stderr)', lines: ['{"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 10m0s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}}}'] },
+                { label: 'If the plugin exits by itself with code 7', lines: ['{"error":{"code":"plugin","reason":"plugin_exit","message":"checkmate 1.0.0 exited with code 7","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7,"deniedCalls":[]}}}', note('details.exitCode carries the code of the plugin, and the CLI process exits with the same code, 7 here. Other reasons: plugin_interrupted and plugin_start_failed.')] }
               ]
             }
           ]
@@ -1008,10 +1010,10 @@
             {
               actors: ['plugin', 'cli'], from: 'plugin', to: 'cli', label: 'exit 7', status: 'fail',
               title: 'If the plugin fails, the CLI wraps it in one JSON error',
-              text: 'A plugin that exits non-zero, runs out of time, is interrupted or cannot start becomes one error with class "plugin" and a reason. The CLI exits 1, and `details.exitCode` has the code of the plugin. If the proxy denied calls, their summary is in `details.deniedCalls`.',
+              text: 'A plugin that exits non-zero, runs out of time, is interrupted or cannot start becomes one error with class "plugin" and a reason. When the plugin exited by itself, the CLI exits with the same code, and `details.exitCode` has it. A timeout makes the CLI exit 1, and Ctrl-C makes it exit 130. If the proxy denied or refused calls, they are listed in `details.deniedCalls`.',
               data: [{
                 label: 'stderr', lines: [
-                  '{"error":{"code":"plugin","reason":"plugin_exit","message":"checkmate 1.0.0 exited with code 7","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7}}}']
+                  '{"error":{"code":"plugin","reason":"plugin_exit","message":"checkmate 1.0.0 exited with code 7","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7,"deniedCalls":[]}}}']
               }]
             }
           ]

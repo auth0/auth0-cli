@@ -5,15 +5,15 @@ has_children: true
 nav_order: 8
 ---
 
-Plugins add commands to the Auth0 CLI. You can install a plugin from the Auth0 registry and run it as `auth0 <name>`, or build one and release it through the same registry. The plugin commands are Experimental, so their details can change between releases.
+Plugins add commands to the Auth0 CLI. You can install a plugin from the Auth0 registry and run it as `auth0 <name>`, or build one and release it through the same registry.
 
-Plugins are Experimental, and a few parts of the registry and release path are still being built. The current state is on this page under [Status](#status).
+Plugins are Beta and Experimental. They ship in a beta release of the CLI, and a stable release does not have the plugin commands. Commands, output and file formats can change between releases. A few parts of the registry and release path are still being built. The current state is on this page under [Status](#status).
 
 ## What a plugin is
 
 A plugin is a program that the CLI downloads, checks and starts. The CLI is the only supported way to start it. The CLI checks your approval and gives the plugin a proxy session, so running the plugin binary directly skips those checks and gives it no Auth0 access.
 
-Each plugin has a `plugin.json` manifest. The manifest lists the plugin's commands, and for each command, the scopes of the Auth0 Management API (the API that reads and changes your tenant) that it uses. It also lists the other hosts the plugin contacts, the files it reads or writes, and the environment variables it receives. The CLI shows you this list before you approve the plugin.
+Each plugin has a `plugin.json` manifest. The manifest lists the plugin's commands, and for each command, the scopes of the Auth0 Management API (the API that reads and changes your tenant) that it uses, each with a reason that you read before you approve. A scope can be marked optional when the plugin works without it. The manifest also lists the other hosts the plugin contacts, the files it reads or writes, and the environment variables it receives. The CLI shows you this list before you approve the plugin.
 
 ## Who it is for
 
@@ -42,6 +42,7 @@ Plugins are Experimental, so commands, output and file formats can change betwee
 - [Getting started](getting-started.md): find a plugin, install it, approve it and run it.
 - [Managing plugins](managing.md): list, inspect, pin, update, roll back, approve tenants, uninstall, and find the files on disk.
 - [Building a plugin](building.md): create a project, add commands, link a local build and validate the manifest.
+- [Plugin contract](contract.md): what a plugin author can rely on when the CLI runs a plugin.
 - [Releasing a plugin](releasing.md): set the version, check the release archive, and what the release workflow does.
 - [Architecture](architecture.md): the components, the install and run flows, and the files on disk, with an interactive diagram.
 - [Security and trust model](security.md): how the registry, the hashes, the approvals and the proxy protect you, and what a plugin cannot do.

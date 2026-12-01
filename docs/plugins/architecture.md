@@ -24,8 +24,9 @@ In the diagram below, pick a scenario from the dropdown, then use Next, Previous
 | Store | Downloads archives from allowed hosts, checks their hashes, unpacks them, writes the lockfile, and checks the files before each run. |
 | Approvals | Shows the consent screen, records approvals per tenant, and reads CI pins. |
 | Runner | Builds the plugin environment, removes CLI flags from the arguments, and starts and stops the plugin process. |
-| Loopback proxy | Serves HTTPS on `127.0.0.1`, an address that only this machine can reach, enforces scopes, strips secret fields, and forwards calls with the real token. |
+| Loopback proxy | Serves HTTPS on `127.0.0.1`, an address that only this machine can reach, enforces scopes, removes secret fields by name and by path, tells the plugin which fields it removed, and forwards calls with the real token. |
 | Dev links | Records local builds that an author runs with `auth0 plugin dev link`. |
+| Author commands | The `auth0 plugin dev` group: `create`, `link`, `unlink`, `validate`, `record` and `policy generate`. They work only in dev mode. |
 | Scaffold | Writes the starter projects for `auth0 plugin dev create`. |
 | Analytics | Sends the plugin usage events, unless analytics are turned off. |
 | Plugin | Any language, built by its author. A native executable with a `plugin.json` next to it. It calls the Management API through the proxy. |
@@ -38,7 +39,7 @@ The CLI is the only part that talks to the registry, the release hosts and your 
 1. You run `auth0 plugin install <name>`. Install needs no login. It needs a tenant only to record the approval, and it uses `--tenant` or your default tenant.
 2. The registry client updates the signed metadata from the registry URL, which is the base URL of the metadata directory. It follows any newer roots from the root built into the CLI, checks the signatures and expiry dates of the timestamp, snapshot and targets files, and downloads `index.json`. It then checks the index against the length and hash in the targets file, its own expiry date, and the newest index it accepted before.
 3. The CLI picks the newest version that is not revoked, has an archive for your operating system, CPU and C library, and accepts this CLI version.
-4. The consent screen shows the permissions of that version for your tenant, from the signed index. You can answer no, and nothing is downloaded.
+4. The consent screen shows the permissions of that version for your tenant, from the signed index, and a person at a terminal answers it. You can answer no, and nothing is downloaded. Agent mode, `--no-input` and a session without a terminal never get the prompt.
 5. The store downloads the archive from an allowed host into `tmp/`, stopping if it grows past the size cap. Then it checks the SHA-256 hash against the index.
 6. The store unpacks the archive and compares the manifest inside with the index record. Only then are the files moved into `store/`.
 7. The lockfile is rewritten through a temporary file and a rename. The approval is recorded last, and only after the install succeeded.
@@ -47,7 +48,7 @@ An update follows the same steps. If the permissions hash is the same as the one
 
 ## Run
 
-1. You run `auth0 <plugin> <command>`. The CLI takes out the flags it owns, such as `--tenant`, and passes the rest to the plugin untouched.
+1. You run `auth0 <plugin> <command>`. The CLI takes out the flags it owns, such as `--tenant`, and passes the rest to the plugin untouched. A command of several words, such as `report show`, is typed word by word.
 2. The CLI checks that plugins are not turned off, and that a `--tenant` you passed matches `AUTH0_DOMAIN` when the environment fixes the tenant.
 3. The CLI checks the installed files against the lockfile. This happens before any login.
 4. The CLI reads the index, checks that the version is not revoked, and checks that the command can run the way it was called.
@@ -55,8 +56,10 @@ An update follows the same steps. If the permissions hash is the same as the one
 6. The CLI opens the session for the approved tenant and checks the files a second time.
 7. The CLI starts the loopback proxy with the scopes of this command, and a new certificate and secret for the run.
 8. The CLI starts the plugin with a short environment that holds the proxy address and the secret. The plugin's output goes straight to your terminal.
-9. Each call from the plugin goes to the proxy, which checks the path, the method and the scope, forwards the call with the real token, and removes secret fields from the response.
-10. When the plugin exits, the CLI stops the proxy and prints one line about any calls that were denied. That line is not printed in agent mode. The CLI then exits with the result of the run.
+9. Each call from the plugin goes to the proxy, which checks the path, the method and the scope, forwards the call with the real token, and removes secret fields from the response. When it removed something, it names the removed fields in the `X-Auth0-CLI-Stripped` header of the answer to the plugin. An answer of Auth0 with a 4xx status goes back to the plugin as it is, and the proxy remembers the call for the summary.
+10. When the plugin exits, the CLI stops the proxy and prints one line about any calls that were denied or refused. That line is not printed in agent mode, where the failed run lists them in `details.deniedCalls`. The CLI then exits with the result of the run. When the plugin exited by itself with a non-zero code, that is the exit code of the plugin.
+
+Ctrl-C asks the plugin to stop, and a second Ctrl-C kills the plugin and everything it started and exits at once.
 
 For the rules behind each check, see [Security and trust model](security.md).
 
