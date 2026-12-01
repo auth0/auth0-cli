@@ -3,7 +3,9 @@ package registry_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -706,6 +708,7 @@ func TestSecretFields_Validate(t *testing.T) {
 		{name: "500 paths", fields: fields(nil, generate(500, "$.p")...)},
 		{name: "12 segments", fields: fields(nil, chain(12))},
 		{name: "items in the middle of a path", fields: fields(nil, "$[*][*].a[*].b")},
+		{name: "a descendant step", fields: fields(nil, "$.actions[*]..params.basic.password", "$.actions[*]..params.token", "$.a..client_secret", "$.a..b..c.d")},
 		{name: "a path of 300 characters", fields: fields(nil, "$"+strings.Repeat("."+strings.Repeat("a", 26), 11)+".a")},
 		{name: "a star, which is a name like any other and not a wildcard", fields: fields(nil, "$.*.b")},
 		{name: "a name with a dash and a digit", fields: fields([]string{"x-api-key-2"}, "$.x-api-key-2")},
@@ -754,13 +757,17 @@ func TestSecretFields_Validate(t *testing.T) {
 		{name: "the root alone", fields: fields(nil, "$"), wantErrs: []string{`secretFields.paths[0]: path "$" has no segment`}},
 		{name: "a path that ends in an item", fields: fields(nil, "$.a[*]"), wantErrs: []string{`secretFields.paths[0]: path "$.a[*]" ends in [*]`}},
 		{name: "the root and an item", fields: fields(nil, "$[*]"), wantErrs: []string{`secretFields.paths[0]: path "$[*]" ends in [*]`}},
-		{name: "a path with an empty name", fields: fields(nil, "$.a..b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with an empty name", fields: fields(nil, "$.a.[*]"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path that ends in a dot", fields: fields(nil, "$.a."), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with a name and no dot", fields: fields(nil, "$a"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with a bracket and no item", fields: fields(nil, "$.a[]"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with an index", fields: fields(nil, "$.a[0].b"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with a quoted name", fields: fields(nil, "$['a'].b"), wantErrs: []string{"secretFields.paths[0]:"}},
-		{name: "a path with a recursive descent", fields: fields(nil, "$..b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path that starts with a descendant step", fields: fields(nil, "$..b"), wantErrs: []string{`secretFields.paths[0]: path "$..b" starts with a descendant step, use anywhere for a name at any depth`}},
+		{name: "a descendant step without a name", fields: fields(nil, "$.a.."), wantErrs: []string{"secretFields.paths[0]: path \"$.a..\" has a descendant step that is not followed by a name"}},
+		{name: "a descendant step and an ambiguous name", fields: fields(nil, "$.actions[*]..token"), wantErrs: []string{"secretFields.paths[0]: path \"$.actions[*]..token\" ends in the ambiguous name \"token\" right after a descendant step"}},
+		{name: "three descendant steps", fields: fields(nil, "$.a..b..c..d"), wantErrs: []string{"secretFields.paths[0]: path \"$.a..b..c..d\" has more than 2 descendant steps"}},
+		{name: "descendant paths that only differ in case", fields: fields(nil, "$.a..b", "$.A..B"), wantErrs: []string{"secretFields.paths[1]: duplicate path"}},
 		{name: "a path with a second root", fields: fields(nil, "$.a.$.b"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with a space", fields: fields(nil, "$.a b"), wantErrs: []string{"secretFields.paths[0]:"}},
 		{name: "a path with a control character", fields: fields(nil, "$.a\nb"), wantErrs: []string{"secretFields.paths[0]:"}},
@@ -800,6 +807,16 @@ func TestParseSecretPath(t *testing.T) {
 		{name: "arrays of arrays", pattern: "$[*][*].a", want: []string{"[*]", "[*]", "a"}},
 		{name: "an array inside", pattern: "$.a[*].b", want: []string{"a", "[*]", "b"}},
 		{name: "a name as written", pattern: "$.Bind_Password-2", want: []string{"Bind_Password-2"}},
+		{name: "a descendant step", pattern: "$.a..b", want: []string{"a", "..b"}},
+		{name: "a descendant step after an item", pattern: "$.actions[*]..params.basic.password", want: []string{"actions", "[*]", "..params", "basic", "password"}},
+		{name: "a descendant step with two names", pattern: "$.actions[*]..params.token", want: []string{"actions", "[*]", "..params", "token"}},
+		{name: "a descendant step and a name that is not ambiguous", pattern: "$.a..client_secret", want: []string{"a", "..client_secret"}},
+		{name: "a descendant step and a name that only contains an ambiguous one", pattern: "$.a..secret_key", want: []string{"a", "..secret_key"}},
+		{name: "a descendant step right after an item", pattern: "$[*]..a", want: []string{"[*]", "..a"}},
+		{name: "two descendant steps", pattern: "$.a..b..c.d", want: []string{"a", "..b", "..c", "d"}},
+		{name: "an ambiguous name before the last descendant step", pattern: "$.a..token.b..c", want: []string{"a", "..token", "b", "..c"}},
+		{name: "a descendant step and an item in the tail", pattern: "$.a..b[*].token", want: []string{"a", "..b", "[*]", "token"}},
+		{name: "the last of two descendant steps", pattern: "$.a..b.c..d", want: []string{"a", "..b", "c", "..d"}},
 	}
 
 	for _, test := range tests {
@@ -817,6 +834,204 @@ func TestParseSecretPath(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestParseSecretPath_DescendantSteps(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		wantErr string
+	}{
+		{name: "the start of the path", pattern: "$..password", wantErr: `path "$..password" starts with a descendant step, use anywhere for a name at any depth`},
+		{name: "the start of the path, a name that is not ambiguous", pattern: "$..client_secret", wantErr: "starts with a descendant step, use anywhere for a name at any depth"},
+		{name: "the start of the path, no name", pattern: "$..", wantErr: "starts with a descendant step"},
+		{name: "no name at the end", pattern: "$.a..", wantErr: `path "$.a.." has a descendant step that is not followed by a name, it is ..name`},
+		{name: "an item instead of a name", pattern: "$.a..[*]", wantErr: "not followed by a name"},
+		{name: "an item instead of a name, in the middle", pattern: "$.a..[*].b", wantErr: "not followed by a name"},
+		{name: "a dot instead of a name", pattern: "$.a...b", wantErr: "not followed by a name"},
+		{name: "two descendant steps in a row", pattern: "$.a....b", wantErr: "not followed by a name"},
+		{name: "a descendant name with a space", pattern: "$.a..b c", wantErr: "has a bad segment"},
+		{name: "a descendant name with a bracket", pattern: "$.a..b]c", wantErr: "has a bad segment"},
+		{name: "a descendant name of 101 characters", pattern: "$.a.." + strings.Repeat("b", 101), wantErr: "has a bad segment"},
+		{name: "three descendant steps", pattern: "$.a..b..c..d", wantErr: `path "$.a..b..c..d" has more than 2 descendant steps, at most 2 are allowed`},
+		{name: "three descendant steps, next to each other", pattern: "$.a..b..c..d.e", wantErr: "more than 2 descendant steps"},
+		{name: "an ambiguous name alone, token", pattern: "$.actions[*]..token", wantErr: `path "$.actions[*]..token" ends in the ambiguous name "token" right after a descendant step`},
+		{name: "an ambiguous name alone, password", pattern: "$.a..password", wantErr: "ambiguous name \"password\""},
+		{name: "an ambiguous name alone, key", pattern: "$.a..key", wantErr: "ambiguous name \"key\""},
+		{name: "an ambiguous name alone, secret", pattern: "$.a..secret", wantErr: "ambiguous name \"secret\""},
+		{name: "an ambiguous name alone, authentication_methods", pattern: "$.a..authentication_methods", wantErr: "ambiguous name \"authentication_methods\""},
+		{name: "an ambiguous name alone, in another case", pattern: "$.a..TOKEN", wantErr: "ambiguous name \"TOKEN\""},
+		{name: "an ambiguous name alone, after the last descendant step", pattern: "$.a..b.c..token", wantErr: "right after a descendant step"},
+		{name: "an ambiguous name alone, after an item", pattern: "$[*]..token", wantErr: "right after a descendant step"},
+		{name: "a path that ends in an item", pattern: "$.a..b[*]", wantErr: "ends in [*]"},
+		{name: "13 segments, the descendant step counts as one", pattern: "$.a.a.a.a.a.a.a.a.a.a.a..a.a", wantErr: "13 segments, at most 12"},
+		{name: "a path of 301 characters", pattern: "$.a.." + strings.Repeat("b", 100) + "." + strings.Repeat("c", 100) + "." + strings.Repeat("d", 90) + ".eeeee", wantErr: "longer than 300 characters"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(test.pattern)
+
+			require.Error(t, err)
+			assert.Nil(t, got)
+			assert.Contains(t, err.Error(), test.wantErr)
+		})
+	}
+
+	t.Run("12 segments, the descendant step counts as one", func(t *testing.T) {
+		got, err := registry.ParseSecretPath("$.a.a.a.a.a.a.a.a.a.a..a.a")
+
+		require.NoError(t, err)
+		assert.Len(t, got, 12)
+	})
+}
+
+func TestSecretPathSegments(t *testing.T) {
+	tests := []struct {
+		segment        string
+		wantDescendant bool
+		wantName       string
+	}{
+		{segment: "a", wantName: "a"},
+		{segment: "[*]", wantName: "[*]"},
+		{segment: "..a", wantDescendant: true, wantName: "a"},
+		{segment: "..", wantDescendant: true, wantName: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.segment, func(t *testing.T) {
+			assert.Equal(t, test.wantDescendant, registry.IsDescendantSegment(test.segment))
+
+			name, isDescendant := registry.CutDescendant(test.segment)
+			assert.Equal(t, test.wantDescendant, isDescendant)
+			assert.Equal(t, test.wantName, name)
+		})
+	}
+}
+
+func TestMatchSecretPath(t *testing.T) {
+	const (
+		password = "$.actions[*]..params.basic.password"
+		token    = "$.actions[*]..params.token"
+	)
+
+	// A flow action nested n levels deep, the way the API nests actions in the
+	// branches of another action.
+	flow := func(depth int, tail ...string) []string {
+		path := []string{"actions", "[*]"}
+
+		for n := range depth {
+			branch := "then"
+			if n%2 == 0 {
+				branch = "else"
+			}
+
+			path = append(path, "params", branch, "[*]")
+		}
+
+		return append(path, tail...)
+	}
+
+	type matchCase struct {
+		name    string
+		pattern string
+		path    []string
+		want    bool
+	}
+
+	tests := []matchCase{
+		{name: "a plain path", pattern: "$.a.b", path: []string{"a", "b"}, want: true},
+		{name: "a plain path with an item", pattern: "$[*].options.bindPassword", path: []string{"[*]", "options", "bindPassword"}, want: true},
+		{name: "a plain path, one step too deep", pattern: "$.a.b", path: []string{"a", "b", "c"}, want: false},
+		{name: "a plain path, one step too shallow", pattern: "$.a.b", path: []string{"a"}, want: false},
+		{name: "a plain path, no steps", pattern: "$.a.b", path: nil, want: false},
+		{name: "an item where the path has a member", pattern: "$.a[*].b", path: []string{"a", "x", "b"}, want: false},
+		{name: "a member where the path has an item", pattern: "$.a.b", path: []string{"a", "[*]", "b"}, want: false},
+		{name: "the case of the names", pattern: "$.Actions[*]..PARAMS.basic.PASSWORD", path: []string{"ACTIONS", "[*]", "x", "Params", "BASIC", "password"}, want: true},
+		{name: "a descendant step that is the direct child", pattern: "$.a..b", path: []string{"a", "b"}, want: true},
+		{name: "a descendant step, three steps down", pattern: "$.a..b", path: []string{"a", "x", "y", "b"}, want: true},
+		{name: "a descendant step through arrays", pattern: "$.a..b", path: []string{"a", "[*]", "x", "[*]", "b"}, want: true},
+		{name: "a descendant step without its prefix", pattern: "$.a..b", path: []string{"x", "a", "b"}, want: false},
+		{name: "a descendant step without its member", pattern: "$.a..b", path: []string{"a", "x"}, want: false},
+		{name: "a descendant step, member only", pattern: "$.a..b", path: []string{"b"}, want: false},
+		{name: "a descendant step that is not the last step", pattern: "$.a..b", path: []string{"a", "b", "x"}, want: false},
+		{name: "a descendant step whose name is an item", pattern: "$.a..b", path: []string{"a", "[*]"}, want: false},
+		{name: "a descendant name that repeats", pattern: "$.a..b.c", path: []string{"a", "b", "b", "c"}, want: true},
+		{name: "a descendant name that repeats, and a path that goes on", pattern: "$.a..b.c", path: []string{"a", "b", "c", "c"}, want: false},
+		{name: "a descendant name that repeats around other members", pattern: "$.a..b.c", path: []string{"a", "b", "x", "b", "c"}, want: true},
+		{name: "two descendant steps, next to each other", pattern: "$.a..b..c.d", path: []string{"a", "b", "c", "d"}, want: true},
+		{name: "two descendant steps, around other members", pattern: "$.a..b..c.d", path: []string{"a", "x", "b", "y", "c", "d"}, want: true},
+		{name: "two descendant steps, the first name twice", pattern: "$.a..b..c.d", path: []string{"a", "b", "b", "c", "d"}, want: true},
+		{name: "two descendant steps, in the wrong order", pattern: "$.a..b..c.d", path: []string{"a", "c", "b", "d"}, want: false},
+		{name: "two descendant steps, the first one missing", pattern: "$.a..b..c.d", path: []string{"a", "x", "c", "d"}, want: false},
+		{name: "two descendant steps, a path that goes on", pattern: "$.a..b..c.d", path: []string{"a", "b", "c", "d", "e"}, want: false},
+		{name: "the password of a flow action", pattern: password, path: flow(0, "params", "basic", "password"), want: true},
+		{name: "the token of a flow action", pattern: token, path: flow(0, "params", "token"), want: true},
+		{name: "the password of the actions that options hold", pattern: password, path: []string{"options", "authentication_methods", "password"}, want: false},
+		{name: "the password without the actions", pattern: password, path: []string{"params", "basic", "password"}, want: false},
+		{name: "the actions without an item", pattern: password, path: []string{"actions", "params", "basic", "password"}, want: false},
+		{name: "the actions below an item", pattern: password, path: append([]string{"[*]"}, flow(1, "params", "basic", "password")...), want: false},
+		{name: "a flow action without params", pattern: password, path: flow(0, "basic", "password"), want: false},
+		{name: "a flow action whose basic is not below params", pattern: password, path: flow(2, "basic", "password"), want: false},
+		{name: "a nested flow action, a token beside the basic", pattern: password, path: flow(2, "params", "token"), want: false},
+		{name: "a flow action that goes deeper than the password", pattern: password, path: flow(1, "params", "basic", "password", "x"), want: false},
+		{name: "a token that is not below params", pattern: token, path: flow(1, "token"), want: false},
+	}
+
+	for depth := 1; depth <= 5; depth++ {
+		tests = append(tests,
+			matchCase{name: fmt.Sprintf("the password of a flow action nested %d levels deep", depth), pattern: password, path: flow(depth, "params", "basic", "password"), want: true},
+			matchCase{name: fmt.Sprintf("the token of a flow action nested %d levels deep", depth), pattern: token, path: flow(depth, "params", "token"), want: true},
+		)
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			pattern, err := registry.ParseSecretPath(test.pattern)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, registry.MatchSecretPath(pattern, test.path))
+		})
+	}
+}
+
+func TestMatchSecretPath_LongPaths(t *testing.T) {
+	// A path as deep as the body parser reads, against patterns that could make a
+	// matcher that tries every way of placing the descendant steps explode. A
+	// matcher that backtracks needs time that grows with the power of the number
+	// of descendant steps, this one needs time in proportion to the path, so the
+	// bound is far above what it needs and far below what that would.
+	const steps = 10000
+
+	path := make([]string, steps)
+	for n := range path {
+		path[n] = "a"
+	}
+
+	tests := []struct {
+		name    string
+		pattern string
+		path    []string
+		want    bool
+	}{
+		{name: "two descendant steps that match", pattern: "$.a..a..a.a", path: path, want: true},
+		{name: "two descendant steps that do not match, at the end of the path", pattern: "$.a..a..a.b", path: append(slices.Clone(path), "c"), want: false},
+		{name: "two descendant steps that match the last step only", pattern: "$.a..a..a.b", path: append(slices.Clone(path), "b"), want: true},
+		{name: "two descendant steps and an item that never comes", pattern: "$.a..a[*]..a.a", path: path, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			pattern, err := registry.ParseSecretPath(test.pattern)
+			require.NoError(t, err)
+
+			started := time.Now()
+			got := registry.MatchSecretPath(pattern, test.path)
+
+			assert.Equal(t, test.want, got)
+			assert.Less(t, time.Since(started), 2*time.Second)
 		})
 	}
 }
