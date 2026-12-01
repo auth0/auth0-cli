@@ -49,6 +49,10 @@ const (
 	// dev policy are under.
 	apiPrefix = "/api/v2/"
 
+	// The name of the nested example command, relative to the plugin. It runs as
+	// auth0 <plugin> report show, and the plugin gets the two words as arguments.
+	nestedCommand = "report show"
+
 	// The limits of one project in a template tree. They are checked before
 	// anything is written, and they hold for the tree inside the CLI as well, so a
 	// tree from --from cannot be bigger than the one that ships.
@@ -115,7 +119,7 @@ type Options struct {
 	// License is written into the files of the project. It is not in the manifest.
 	License string
 
-	// Scopes are the Management API scopes of the first command.
+	// Scopes are the Management API scopes of the example commands.
 	Scopes []string
 	Lang   Lang
 
@@ -273,19 +277,46 @@ func (o Options) manifest() ([]byte, error) {
 		Owner:       plugins.Owner{Team: o.Team, Bugs: o.Bugs},
 		Engines:     engines(o.CLIVersion),
 		Platforms:   plugins.AllPlatforms(),
-		Commands: []plugins.Command{{
-			Name:        o.Command,
-			Description: o.CommandDescription,
-			Timeout:     "5m",
-			Output:      &plugins.Output{JSON: true, AgentMode: true},
-			Permissions: &plugins.Permissions{
-				// Empty lists, not null, which the schema does not accept.
-				Scopes: starterScopes(o.Scopes),
-				Hosts:  []plugins.HostPermission{},
-				Files:  []plugins.FilePermission{},
-				Env:    []plugins.EnvPermission{},
+		Commands: []plugins.Command{
+			{
+				Name:        o.Command,
+				Description: o.CommandDescription,
+				Flags: []plugins.Flag{{
+					Name:        "format",
+					Type:        plugins.FlagTypeString,
+					Description: "How to print the result: table or json.",
+					Default:     "table",
+					Enum:        []string{"table", "json"},
+				}},
+				ExitCodes: []plugins.ExitCode{
+					{Code: 1, Meaning: "The command failed, for example the API refused a call"},
+					{Code: 2, Meaning: "The input was not valid"},
+					{Code: 3, Meaning: "The check found a problem"},
+				},
+				Timeout:     "5m",
+				Output:      &plugins.Output{JSON: true, AgentMode: true},
+				Permissions: o.starterPermissions("to run the example check"),
 			},
-		}},
+			{
+				// A nested command: its name has two words, and it runs as
+				// auth0 <plugin> report show.
+				Name:        nestedCommand,
+				Description: "Show one client of the tenant",
+				Flags: []plugins.Flag{{
+					Name:        "client-id",
+					Type:        plugins.FlagTypeString,
+					Description: "The ID of the client to show.",
+					Required:    true,
+				}},
+				ExitCodes: []plugins.ExitCode{
+					{Code: 1, Meaning: "The command failed, for example the client does not exist"},
+					{Code: 2, Meaning: "The input was not valid"},
+				},
+				Timeout:     "5m",
+				Output:      &plugins.Output{JSON: true, AgentMode: true},
+				Permissions: o.starterPermissions("to show one client in the example report"),
+			},
+		},
 	}
 
 	var out bytes.Buffer
@@ -305,18 +336,49 @@ func (o Options) manifest() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// starterScopes returns the scopes of the first command as the manifest has
-// them. Every scope needs a reason, which the person who approves the plugin
-// reads, so the starter has a sentence that the author replaces. The list is
-// empty rather than nil, which the schema does not accept.
-func starterScopes(names []string) []plugins.ScopePermission {
-	scopes := make([]plugins.ScopePermission, 0, len(names))
+// starterPermissions returns the permissions of an example command, which uses
+// the scopes of the options. The lists that the command does not use are empty
+// rather than nil, which the schema does not accept.
+func (o Options) starterPermissions(use string) *plugins.Permissions {
+	scopes := make([]plugins.ScopePermission, 0, len(o.Scopes))
 
-	for _, name := range names {
-		scopes = append(scopes, plugins.ScopePermission{Name: name, Reason: "Replace this with the reason the plugin needs " + name + "."})
+	for _, name := range o.Scopes {
+		scopes = append(scopes, plugins.ScopePermission{Name: name, Reason: scopeReason(name, use)})
 	}
 
-	return scopes
+	return &plugins.Permissions{
+		Scopes: scopes,
+		Hosts:  []plugins.HostPermission{},
+		Files:  []plugins.FilePermission{},
+		Env:    []plugins.EnvPermission{},
+	}
+}
+
+// scopeReason returns the reason of a scope, which the person who approves the
+// plugin reads. It says what the scope allows and what the example command uses
+// it for, so it is a real sentence and not a text to replace. A scope that is not
+// a verb and a resource of the form read:clients, or a resource so long that the
+// sentence would pass the limit of a reason, gets a sentence that does not name
+// the resource.
+func scopeReason(scope, use string) string {
+	const (
+		maxReason = 200
+		general   = "Allows the example command to call the Management API routes that need this scope."
+	)
+
+	match := scopePattern.FindStringSubmatch(scope)
+	if match == nil {
+		return general
+	}
+
+	verbs := map[string]string{"read": "Reads", "create": "Creates", "update": "Updates", "delete": "Deletes"}
+	reason := verbs[match[1]] + " " + strings.ReplaceAll(match[2], "_", " ") + " through the Management API " + use + "."
+
+	if len(reason) > maxReason {
+		return general
+	}
+
+	return reason
 }
 
 // withDevPolicy adds the starter dev-policy.json to the files, unless the template

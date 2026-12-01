@@ -211,14 +211,14 @@ func TestCreate_Manifest(t *testing.T) {
 				assert.Contains(t, m.Schema, "plugin.v1.schema.json")
 				assert.Equal(t, ">=1.40.0", m.Engines.Auth0CLI)
 
-				require.Len(t, m.Commands, 1)
+				require.Len(t, m.Commands, 2, "the command and one nested example command")
 				command := m.Commands[0]
 				assert.Equal(t, "demo", command.Name)
 				assert.Equal(t, "Lists the clients", command.Description)
 				assert.False(t, command.Interactive)
 				assert.Equal(t, "5m", command.Timeout)
 				assert.Equal(t, &plugins.Output{JSON: true, AgentMode: true}, command.Output)
-				assert.Equal(t, []plugins.ScopePermission{{Name: "read:clients", Reason: "Replace this with the reason the plugin needs read:clients."}}, command.Permissions.Scopes)
+				assert.Equal(t, []plugins.ScopePermission{{Name: "read:clients", Reason: "Reads clients through the Management API to run the example check."}}, command.Permissions.Scopes)
 				assert.NotNil(t, m.RootCommand(), "the command is named like the plugin")
 			},
 		},
@@ -241,8 +241,8 @@ func TestCreate_Manifest(t *testing.T) {
 			change: func(o *Options) { o.Scopes = []string{"read:clients", "read:users"} },
 			check: func(t *testing.T, m *plugins.Manifest) {
 				assert.Equal(t, []plugins.ScopePermission{
-					{Name: "read:clients", Reason: "Replace this with the reason the plugin needs read:clients."},
-					{Name: "read:users", Reason: "Replace this with the reason the plugin needs read:users."},
+					{Name: "read:clients", Reason: "Reads clients through the Management API to run the example check."},
+					{Name: "read:users", Reason: "Reads users through the Management API to run the example check."},
 				}, m.Commands[0].Permissions.Scopes)
 			},
 		},
@@ -1153,9 +1153,224 @@ func TestPlugin_JSONShape(t *testing.T) {
 	var document map[string]any
 	require.NoError(t, json.Unmarshal(data, &document))
 
-	permissions := document["commands"].([]any)[0].(map[string]any)["permissions"].(map[string]any)
-	assert.Equal(t, []any{map[string]any{"name": "read:clients", "reason": "Replace this with the reason the plugin needs read:clients."}}, permissions["scopes"])
+	assert.Contains(t, document["$schema"], "plugin.v1.schema.json")
+
+	command := document["commands"].([]any)[0].(map[string]any)
+	permissions := command["permissions"].(map[string]any)
+	assert.Equal(t, []any{map[string]any{"name": "read:clients", "reason": "Reads clients through the Management API to run the example check."}}, permissions["scopes"])
 	assert.Equal(t, []any{}, permissions["hosts"], "an empty list, not null")
+
+	assert.Equal(t, []any{
+		map[string]any{"name": "format", "type": "string", "description": "How to print the result: table or json.", "default": "table", "enum": []any{"table", "json"}},
+	}, command["flags"])
+	assert.Equal(t, []any{
+		map[string]any{"code": float64(1), "meaning": "The command failed, for example the API refused a call"},
+		map[string]any{"code": float64(2), "meaning": "The input was not valid"},
+		map[string]any{"code": float64(3), "meaning": "The check found a problem"},
+	}, command["exitCodes"])
+
+	nested := document["commands"].([]any)[1].(map[string]any)
+	assert.Equal(t, "report show", nested["name"])
+	assert.Equal(t, []any{
+		map[string]any{"name": "client-id", "type": "string", "description": "The ID of the client to show.", "required": true},
+	}, nested["flags"])
+}
+
+// placeholderPhrases are the words of a reason that is a text to replace. The
+// scaffold never writes one, and the exact text that a new plugin used to start
+// with is the one that `plugin dev validate` warns about.
+var placeholderPhrases = []string{"replace this", "placeholder", "todo", "fixme", "lorem", "your reason"}
+
+// requireRealReason fails when the reason of a scope is empty, over the limit of
+// a reason, or reads like a text to replace.
+func requireRealReason(t *testing.T, scope plugins.ScopePermission) {
+	t.Helper()
+
+	assert.NotEmpty(t, strings.TrimSpace(scope.Reason), scope.Name)
+	assert.LessOrEqual(t, len(scope.Reason), 200, scope.Name)
+	assert.NotEqual(t, "Replace this with the reason the plugin needs "+scope.Name+".", scope.Reason, "the text that plugin dev validate warns about")
+
+	for _, phrase := range placeholderPhrases {
+		assert.NotContains(t, strings.ToLower(scope.Reason), phrase, scope.Name)
+	}
+}
+
+func TestCreate_ExampleManifest(t *testing.T) {
+	opts := goodOptions(filepath.Join(t.TempDir(), "demo"))
+	opts.Scopes = []string{"read:clients", "update:client_grants", "manage:clients", "read:" + strings.Repeat("a", 300)}
+
+	_, err := Create(opts, miniTree())
+	require.NoError(t, err)
+
+	manifest := readManifest(t, opts.Dir) // The strict parser accepts it.
+	require.Len(t, manifest.Commands, 2)
+
+	root, nested := manifest.Commands[0], manifest.Commands[1]
+
+	t.Run("every scope has a real reason in every command", func(t *testing.T) {
+		for _, command := range manifest.Commands {
+			require.Len(t, command.Permissions.Scopes, len(opts.Scopes), command.Name)
+
+			for _, scope := range command.Permissions.Scopes {
+				requireRealReason(t, scope)
+			}
+		}
+
+		assert.Equal(t, "Updates client grants through the Management API to run the example check.", root.Permissions.Scopes[1].Reason)
+		assert.Equal(t, "Updates client grants through the Management API to show one client in the example report.", nested.Permissions.Scopes[1].Reason)
+	})
+
+	t.Run("a scope that is not a verb and a resource gets a sentence that does not name it", func(t *testing.T) {
+		assert.Equal(t, scopeReason("manage:clients", "x"), root.Permissions.Scopes[2].Reason)
+		assert.Contains(t, root.Permissions.Scopes[2].Reason, "this scope")
+	})
+
+	t.Run("the root command has a flag with a default and an enum, and documents its exit codes", func(t *testing.T) {
+		assert.Equal(t, "demo", root.Name)
+		assert.Equal(t, []plugins.Flag{{
+			Name:        "format",
+			Type:        plugins.FlagTypeString,
+			Description: "How to print the result: table or json.",
+			Default:     "table",
+			Enum:        []string{"table", "json"},
+		}}, root.Flags)
+
+		require.Len(t, root.ExitCodes, 3)
+
+		for i, code := range []int{1, 2, 3} {
+			assert.Equal(t, code, root.ExitCodes[i].Code)
+			assert.NotEmpty(t, root.ExitCodes[i].Meaning)
+		}
+	})
+
+	t.Run("the nested command has a required flag, its own exit codes and its own scopes", func(t *testing.T) {
+		assert.Equal(t, "report show", nested.Name)
+		assert.Equal(t, "Show one client of the tenant", nested.Description)
+		assert.Equal(t, []plugins.Flag{{
+			Name:        "client-id",
+			Type:        plugins.FlagTypeString,
+			Description: "The ID of the client to show.",
+			Required:    true,
+		}}, nested.Flags)
+		assert.Empty(t, nested.Flags[0].Default, "a required flag has no default")
+		assert.Equal(t, []int{1, 2}, []int{nested.ExitCodes[0].Code, nested.ExitCodes[1].Code})
+		assert.NotEqual(t, root.Permissions.Scopes[0].Reason, nested.Permissions.Scopes[0].Reason, "each command says what it uses the scope for")
+		assert.Same(t, &manifest.Commands[0], manifest.RootCommand(), "the root command is the one named like the plugin, not the nested one")
+	})
+
+	t.Run("the nested command is there when the first command is not the root", func(t *testing.T) {
+		other := goodOptions(filepath.Join(t.TempDir(), "other"))
+		other.Command = "lister"
+
+		_, err := Create(other, miniTree())
+		require.NoError(t, err)
+
+		commands := readManifest(t, other.Dir).Commands
+		require.Len(t, commands, 2)
+		assert.Equal(t, []string{"lister", "report show"}, []string{commands[0].Name, commands[1].Name})
+	})
+}
+
+func TestScopeReason(t *testing.T) {
+	tests := []struct {
+		scope string
+		use   string
+		want  string
+	}{
+		{"read:clients", "to do a thing", "Reads clients through the Management API to do a thing."},
+		{"create:users", "to do a thing", "Creates users through the Management API to do a thing."},
+		{"update:client_grants", "to do a thing", "Updates client grants through the Management API to do a thing."},
+		{"delete:connections", "to do a thing", "Deletes connections through the Management API to do a thing."},
+		{"manage:clients", "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
+		{"manage:everything", "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
+		{"read:" + strings.Repeat("a", 300), "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
+	}
+
+	for _, test := range tests {
+		t.Run(test.scope[:min(len(test.scope), 24)], func(t *testing.T) {
+			assert.Equal(t, test.want, scopeReason(test.scope, test.use))
+			assert.LessOrEqual(t, len(scopeReason(test.scope, test.use)), 200)
+		})
+	}
+}
+
+// TestCreate_ExampleCode checks that the example of each language follows the
+// manifest that Create writes: the same flag default, the exit code of the check,
+// the nested command and the handling of the header of the proxy that lists the
+// removed fields.
+func TestCreate_ExampleCode(t *testing.T) {
+	const strippedHeader = "X-Auth0-CLI-Stripped"
+
+	tests := []struct {
+		lang Lang
+		// The files that hold the example, and what each must say.
+		contains map[string][]string
+	}{
+		{LangGo, map[string][]string{
+			"plugin/stripped.go":   {strippedHeader, "func ParseStripped", "func (s *Stripped) Has"},
+			"plugin/client.go":     {"strippedTransport", "Stripped:"},
+			"plugin/plugin.go":     {"ExitCheck = 3"},
+			"plugin/errors.go":     {"CheckError", "return ExitCheck"},
+			"commands/clients.go":  {`fs.String("format", "table"`, "plugin.CheckError{"},
+			"commands/report.go":   {`Name: "report show"`, `fs.String("client-id"`, "api.Stripped", "stripped.Has(secretField)", "removed by the CLI"},
+			"commands/registry.go": {"strings.Fields(c.Name)"},
+		}},
+		{LangTypeScript, map[string][]string{
+			"src/lib/stripped.ts":     {strippedHeader, "export function parseStripped", "has(field: string)"},
+			"src/lib/client.ts":       {"recordStripped("},
+			"src/lib/plugin.ts":       {"check: 3"},
+			"src/lib/errors.ts":       {"CheckError", "return Exit.check"},
+			"src/commands/clients.ts": {`default: "table"`, "new CheckError("},
+			"src/commands/report.ts":  {`name: "report show"`, `"client-id"`, "stripped.has(secretField)", "removed by the CLI"},
+			"src/commands/index.ts":   {`command.name.split(" ")`},
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(string(test.lang), func(t *testing.T) {
+			opts := goodOptions(filepath.Join(t.TempDir(), "demo"))
+			opts.Lang = test.lang
+
+			_, err := Create(opts, Embedded())
+			require.NoError(t, err)
+
+			project := readProject(t, opts.Dir)
+
+			for path, pieces := range test.contains {
+				require.Contains(t, project, path)
+
+				for _, piece := range pieces {
+					assert.Contains(t, project[path], piece, path)
+				}
+			}
+
+			// The default and the exit code in the code are the ones in plugin.json.
+			manifest := readManifest(t, opts.Dir)
+			assert.Equal(t, "table", manifest.Commands[0].Flags[0].Default)
+			assert.Equal(t, 3, manifest.Commands[0].ExitCodes[2].Code)
+
+			for path, content := range project {
+				assert.NotContains(t, strings.ToLower(content), "replace this with the reason", path)
+				assert.NotContains(t, content, "AUTH0_PLUGIN_GRANTED_SCOPES", path)
+			}
+
+			for _, scope := range append(manifest.Commands[0].Permissions.Scopes, manifest.Commands[1].Permissions.Scopes...) {
+				requireRealReason(t, scope)
+			}
+
+			readme := project["README.md"]
+
+			for _, piece := range []string{
+				"X-Auth0-CLI-Stripped", "exitCodes", "report show", "`reason`", "`default`", "`enum`", "`required`",
+				"passes the exit code of the plugin through", "auth0 plugin dev validate", "auth0 plugin dev link", "auth0 plugin dev record",
+			} {
+				assert.Contains(t, readme, piece)
+			}
+
+			assert.NotContains(t, readme, "—", "no em dash")
+			assert.NotRegexp(t, "[A-Za-z] - [A-Za-z]", readme, "no dash between words as a connector")
+		})
+	}
 }
 
 func TestCreate_WritesTheManifestFirst(t *testing.T) {

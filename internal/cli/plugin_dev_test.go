@@ -2020,9 +2020,10 @@ func createdManifest(t *testing.T, dir string) *plugins.Manifest {
 	return manifest
 }
 
-// The reason that dev create writes for each starter scope and the one that dev
-// validate warns about are two texts, so this keeps them from drifting apart.
-func TestCreatePluginCmd_StarterScopesWarnInValidate(t *testing.T) {
+// The reason that dev create writes for each starter scope is a real sentence
+// and not the placeholder text that dev validate warns about, so a new plugin
+// validates without a warning.
+func TestCreatePluginCmd_StarterScopesHaveRealReasons(t *testing.T) {
 	e := newDevEnv(t)
 	dir := filepath.Join(t.TempDir(), "demo")
 
@@ -2031,10 +2032,15 @@ func TestCreatePluginCmd_StarterScopesWarnInValidate(t *testing.T) {
 	manifest := createdManifest(t, dir)
 	require.Equal(t, []string{"read:clients", "read:users"}, scopeNames(manifest.Commands[0].Permissions.Scopes))
 
-	assert.Equal(t, []string{
-		"scope read:clients still has the placeholder reason; replace it with why the plugin needs the scope",
-		"scope read:users still has the placeholder reason; replace it with why the plugin needs the scope",
-	}, placeholderReasonWarnings(manifest))
+	require.Len(t, manifest.Commands, 2, "the command and the nested example command")
+
+	for _, command := range manifest.Commands {
+		for _, scope := range command.Permissions.Scopes {
+			assert.NotEmpty(t, scope.Reason, scope.Name)
+		}
+	}
+
+	assert.Empty(t, placeholderReasonWarnings(manifest))
 }
 
 func TestCreatePluginCmd(t *testing.T) {
@@ -2222,7 +2228,7 @@ func TestCreatePluginCmd(t *testing.T) {
 		assert.Equal(t, "// demo\n", string(main))
 	})
 
-	t.Run("writes a dev policy that links and validates with only the placeholder reasons to fix", func(t *testing.T) {
+	t.Run("writes a dev policy that links and validates with no warning", func(t *testing.T) {
 		e := newDevEnv(t)
 		dir := filepath.Join(t.TempDir(), "demo")
 
@@ -2254,8 +2260,8 @@ func TestCreatePluginCmd(t *testing.T) {
 
 		require.NoError(t, e.run("plugin", "dev", "validate", dir, "--json-compact"))
 
-		// The starter reasons are placeholders, so validate warns about each one and stays valid.
-		assert.JSONEq(t, `{"valid":true,"problems":[],"warnings":["scope delete:users still has the placeholder reason; replace it with why the plugin needs the scope","scope read:clients still has the placeholder reason; replace it with why the plugin needs the scope"]}`, e.stdout.String())
+		// The starter reasons are real sentences, so validate has nothing to warn about.
+		assert.JSONEq(t, `{"valid":true,"problems":[],"warnings":[]}`, e.stdout.String())
 	})
 
 	t.Run("a scope with no starter rule is named in a warning, and validate reports it", func(t *testing.T) {

@@ -21,6 +21,8 @@ func TestReport(t *testing.T) {
 		{name: "help", err: ErrHelp, wantCode: ExitOK},
 		{name: "usage", err: UsageError{"bad flag"}, wantCode: ExitUsage, wantErr: "error: bad flag"},
 		{name: "wrapped usage", err: fmt.Errorf("x: %w", UsageError{"bad flag"}), wantCode: ExitUsage, wantErr: "error: bad flag"},
+		{name: "check", err: CheckError{"check failed: two clients are named x"}, wantCode: ExitCheck, wantErr: "check failed: two clients are named x"},
+		{name: "wrapped check", err: fmt.Errorf("x: %w", CheckError{"check failed"}), wantCode: ExitCheck, wantErr: "check failed"},
 		{name: "interrupted", err: fmt.Errorf("list: %w", context.Canceled), wantCode: ExitError, wantErr: "interrupted"},
 		{name: "other", err: errors.New("boom"), wantCode: ExitError, wantErr: "error: boom"},
 		{

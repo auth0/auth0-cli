@@ -3,6 +3,10 @@ package commands
 import (
 	"context"
 	"flag"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/auth0/go-auth0/v3/management"
 
@@ -15,20 +19,32 @@ import (
 func init() {
 	Register(Command{
 		Name: "__COMMAND__",
-		Help: "List the clients of the tenant",
+		Help: "List the clients of the tenant and check their names",
 		Run:  runClients,
 	})
 }
 
-// runClients lists the clients (applications) of the tenant. It needs the
-// read:clients scope, which plugin.json declares for the command.
+// runClients lists the clients (applications) of the tenant, and fails the check
+// when two clients have the same name. It needs the read:clients scope, which
+// plugin.json declares for the command.
+//
+// Its exit codes are listed under exitCodes in plugin.json: 1 when the command
+// fails, 2 when the input is not valid and 3 when the check finds a problem. The
+// CLI passes them on, so a script that runs `auth0` sees them.
 func runClients(ctx context.Context, args []string, out *plugin.Output) error {
 	fs := flag.NewFlagSet("__COMMAND__", flag.ContinueOnError)
-	// Declare the flags of the command here, for example:
-	//   limit := fs.Int("limit", 0, "Stop after this many clients")
+	// The default is the one under flags in plugin.json. The CLI shows it in its
+	// help but does not apply it, so the plugin has to.
+	format := fs.String("format", "table", "How to print the result: table or json")
 
 	if err := plugin.ParseFlags(fs, args, out); err != nil {
 		return err
+	}
+
+	// The CLI shows the allowed values in its help but does not check them, so
+	// the plugin does.
+	if !slices.Contains([]string{"table", "json"}, *format) {
+		return plugin.UsageError{Message: fmt.Sprintf("--format must be table or json, not %q", *format)}
 	}
 
 	api, err := plugin.NewClient()
@@ -51,20 +67,54 @@ func runClients(ctx context.Context, args []string, out *plugin.Output) error {
 		return err
 	}
 
-	if out.JSON {
-		return out.PrintJSON(clients)
-	}
-
-	if len(clients) == 0 {
+	// The result is printed before the check, so it is there even when the check
+	// fails.
+	switch {
+	case out.JSON || *format == "json":
+		if err := out.PrintJSON(clients); err != nil {
+			return err
+		}
+	case len(clients) == 0:
 		out.Note("No clients found.")
+	default:
+		rows := make([][]string, 0, len(clients))
+		for _, c := range clients {
+			rows = append(rows, []string{c.GetClientID(), c.GetName()})
+		}
 
-		return nil
+		if err := out.PrintTable([]string{"CLIENT ID", "NAME"}, rows); err != nil {
+			return err
+		}
 	}
 
-	rows := make([][]string, 0, len(clients))
+	names := make([]string, 0, len(clients))
 	for _, c := range clients {
-		rows = append(rows, []string{c.GetClientID(), c.GetName()})
+		names = append(names, c.GetName())
 	}
 
-	return out.PrintTable([]string{"CLIENT ID", "NAME"}, rows)
+	if repeated := repeatedNames(names); len(repeated) > 0 {
+		return plugin.CheckError{Message: "check failed: these client names are used more than once: " + strings.Join(repeated, ", ")}
+	}
+
+	return nil
+}
+
+// repeatedNames returns the names that appear more than once, quoted and sorted.
+func repeatedNames(names []string) []string {
+	seen := map[string]int{}
+	for _, name := range names {
+		seen[name]++
+	}
+
+	var repeated []string
+
+	for name, count := range seen {
+		if count > 1 {
+			repeated = append(repeated, strconv.Quote(name))
+		}
+	}
+
+	slices.Sort(repeated)
+
+	return repeated
 }

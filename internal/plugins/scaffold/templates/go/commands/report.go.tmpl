@@ -1,0 +1,91 @@
+package commands
+
+import (
+	"context"
+	"flag"
+
+	"github.com/auth0/go-auth0/v3/management"
+
+	"example.com/__PLUGIN_NAME__/plugin"
+)
+
+// This is the sample nested command. Its name has two words, so it runs as
+// `auth0 __PLUGIN_NAME__ report show`, and the CLI passes both words as the first
+// arguments. A name can have up to three words.
+func init() {
+	Register(Command{
+		Name: "report show",
+		Help: "Show one client of the tenant",
+		Run:  runReportShow,
+	})
+}
+
+// secretField is the field of a client that the CLI proxy removes from every
+// response.
+const secretField = "client_secret"
+
+// runReportShow prints one client. It needs the read:clients scope, which
+// plugin.json declares for the command.
+func runReportShow(ctx context.Context, args []string, out *plugin.Output) error {
+	fs := flag.NewFlagSet("report show", flag.ContinueOnError)
+	// plugin.json marks this flag as required. The CLI shows that in its help but
+	// does not check it, so the plugin does.
+	id := fs.String("client-id", "", "The ID of the client to show")
+
+	if err := plugin.ParseFlags(fs, args, out); err != nil {
+		return err
+	}
+
+	if *id == "" {
+		return plugin.UsageError{Message: "--client-id is required"}
+	}
+
+	api, err := plugin.NewClient()
+	if err != nil {
+		return err
+	}
+
+	// The secret is asked for on purpose, to show what the proxy does with it.
+	client, err := api.Clients.Get(ctx, *id, &management.GetClientRequestParameters{
+		Fields:        management.String("client_id,name,app_type," + secretField),
+		IncludeFields: management.Bool(true),
+	})
+	if err != nil {
+		return err
+	}
+
+	// The proxy removes secrets from every response and lists what it removed in
+	// the X-Auth0-CLI-Stripped header, which api.Stripped collects. A field that
+	// is missing and listed there was removed on purpose, so do not report it as
+	// a bug, and do not ask for a scope to get it back.
+	secret := secretStatus(api.Stripped, client.ClientSecret != nil)
+
+	if out.JSON {
+		return out.PrintJSON(map[string]any{
+			"client_id": client.GetClientID(),
+			"name":      client.GetName(),
+			"app_type":  client.GetAppType(),
+			"stripped":  api.Stripped.Names(),
+		})
+	}
+
+	return out.PrintTable([]string{"FIELD", "VALUE"}, [][]string{
+		{"client_id", client.GetClientID()},
+		{"name", client.GetName()},
+		{"app_type", string(client.GetAppType())},
+		{secretField, secret},
+	})
+}
+
+// secretStatus says what to show for the secret. The value itself is never
+// printed.
+func secretStatus(stripped *plugin.Stripped, present bool) string {
+	switch {
+	case stripped.Has(secretField):
+		return "removed by the CLI"
+	case present:
+		return "returned, not shown"
+	default:
+		return "not returned"
+	}
+}

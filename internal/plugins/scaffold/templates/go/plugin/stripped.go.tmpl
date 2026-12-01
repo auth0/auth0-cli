@@ -1,0 +1,94 @@
+package plugin
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// StrippedHeader is the response header with which the CLI proxy reports what it
+// removed. The proxy takes secrets such as client_secret out of every response
+// before the plugin sees it, and lists the names of the fields it removed here,
+// separated by commas. The header is absent when nothing was removed.
+const StrippedHeader = "X-Auth0-CLI-Stripped"
+
+// Stripped collects the names of the fields that the proxy removed from the
+// responses of one run. A field that is missing from a response and is listed
+// here was removed on purpose: it is not a bug, and not a missing scope. The zero
+// value is ready to use.
+type Stripped struct {
+	mu    sync.Mutex
+	names map[string]bool
+}
+
+// Has reports whether the proxy removed a field from any response so far.
+func (s *Stripped) Has(field string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.names[field]
+}
+
+// Names returns the names of the removed fields, sorted.
+func (s *Stripped) Names() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	names := make([]string, 0, len(s.names))
+	for name := range s.names {
+		names = append(names, name)
+	}
+
+	slices.Sort(names)
+
+	return names
+}
+
+func (s *Stripped) add(names []string) {
+	if len(names) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.names == nil {
+		s.names = map[string]bool{}
+	}
+
+	for _, name := range names {
+		s.names[name] = true
+	}
+}
+
+// ParseStripped returns the field names in the values of the header, which are
+// comma separated lists. Spaces and empty entries are dropped.
+func ParseStripped(values []string) []string {
+	var names []string
+
+	for _, value := range values {
+		for _, name := range strings.Split(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+
+	return names
+}
+
+// strippedTransport records the header of every response in Stripped.
+type strippedTransport struct {
+	next     http.RoundTripper
+	stripped *Stripped
+}
+
+func (t strippedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.next.RoundTrip(request)
+	if response != nil {
+		t.stripped.add(ParseStripped(response.Header.Values(StrippedHeader)))
+	}
+
+	return response, err
+}
