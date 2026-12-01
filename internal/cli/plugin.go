@@ -1317,18 +1317,45 @@ type pluginService struct {
 	// no terminal.
 	interactive func(cmd *cobra.Command) bool
 
+	// Terminals says which of stdin, stdout and stderr are terminals. When it is
+	// nil, the streams of the process are checked. Tests set it, because they have
+	// no terminal.
+	terminals func() (stdin, stdout, stderr bool)
+
 	// Confirmer asks the person a yes or no question. When it is nil, the prompt
 	// of the CLI is used. Tests set it for the same reason.
 	confirmer func(message string) bool
 }
 
 // canPrompt reports whether a person can answer at the terminal of the command.
+// Like the other prompts of the CLI, it needs stdin and stdout to be terminals
+// and no --no-input. It also needs stderr to be a terminal, because the
+// permissions and the questions are written there: a person who cannot see the
+// screen must not be asked to approve it.
 func (s *pluginService) canPrompt(cmd *cobra.Command) bool {
 	if s.interactive != nil {
 		return s.interactive(cmd)
 	}
 
-	return canPrompt(cmd)
+	noInput, err := cmd.Root().Flags().GetBool("no-input")
+	if err != nil || noInput {
+		return false
+	}
+
+	terminals := s.terminals
+	if terminals == nil {
+		terminals = processTerminals
+	}
+
+	stdin, stdout, stderr := terminals()
+
+	return stdin && stdout && stderr
+}
+
+// processTerminals says which of stdin, stdout and stderr of the process are
+// terminals.
+func processTerminals() (stdin, stdout, stderr bool) {
+	return iostream.IsInputTerminal(), iostream.IsOutputTerminal(), iostream.IsErrorTerminal()
 }
 
 // confirm asks the person to confirm something.
