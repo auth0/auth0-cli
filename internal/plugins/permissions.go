@@ -22,6 +22,13 @@ type Permissions struct {
 	Hosts  []HostPermission  `json:"hosts"`
 	Files  []FilePermission  `json:"files"`
 	Env    []EnvPermission   `json:"env"`
+
+	// Secrets is experimental. It lists response fields that a command asks to
+	// keep, which the plugin proxy removes as secret. The proxy keeps those
+	// fields only for a run of the command that declares them. Unlike the other
+	// lists, it is nil in the union when no command asks for a secret, so
+	// records and manifests without secrets stay the same.
+	Secrets []SecretPermission `json:"secrets,omitempty"`
 }
 
 // ScopePermission asks for a Management API scope. An optional scope is one
@@ -51,14 +58,25 @@ type EnvPermission struct {
 	Reason string `json:"reason"`
 }
 
+// SecretPermission asks to keep a response field that the plugin proxy removes
+// as secret. Path is a secret path pattern ($ root, .name member, [*] array
+// item, ..name member at any depth below the step before it), the same grammar
+// as secretFields.paths of the registry index. Reason says why the plugin needs
+// the value, and the consent screen shows it.
+type SecretPermission struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 // Permissions returns the normalized union of the permissions requested by all
 // commands. Scopes are sorted by name, then reason, then optional (false before
 // true), hosts by host and then reason, files by path, access and reason, and
 // env by name and then reason. Strings are compared byte by byte in their UTF-8
 // form, which is how Go compares strings. That is not the UTF-16 code unit
 // order that JavaScript uses by default, so another implementation has to sort
-// by UTF-8 bytes, or by code point, which gives the same order. Exact
-// duplicates are dropped, and no slice is ever nil.
+// by UTF-8 bytes, or by code point, which gives the same order. Secrets are
+// sorted by path and then reason. Exact duplicates are dropped, and no slice is
+// ever nil, except Secrets, which is nil when no command asks for a secret.
 func (m *Manifest) Permissions() Permissions {
 	union := Permissions{
 		Scopes: []ScopePermission{},
@@ -76,6 +94,7 @@ func (m *Manifest) Permissions() Permissions {
 		union.Hosts = append(union.Hosts, command.Permissions.Hosts...)
 		union.Files = append(union.Files, command.Permissions.Files...)
 		union.Env = append(union.Env, command.Permissions.Env...)
+		union.Secrets = append(union.Secrets, command.Permissions.Secrets...)
 	}
 
 	union.Scopes = sortedUnique(union.Scopes, func(a, b ScopePermission) int {
@@ -90,6 +109,13 @@ func (m *Manifest) Permissions() Permissions {
 	union.Env = sortedUnique(union.Env, func(a, b EnvPermission) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Reason, b.Reason))
 	})
+	union.Secrets = sortedUnique(union.Secrets, func(a, b SecretPermission) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))
+	})
+
+	if len(union.Secrets) == 0 {
+		union.Secrets = nil
+	}
 
 	return union
 }
@@ -135,10 +161,14 @@ type consentCommand struct {
 //	 "hosts":[{"host":..,"reason":..}],
 //	 "files":[{"path":..,"access":..,"reason":..}],
 //	 "env":[{"name":..,"reason":..}],
+//	 "secrets":[{"path":..,"reason":..}],
 //	 "commands":[{"name":..,"interactive":..}]}
 //
-// Every scope is written with all three keys in that order, and optional is
-// always written, as true or false. Reasons are part of the hash on purpose, so
+// The "secrets" key is written only when at least one command asks for a secret.
+// It is left out otherwise, so the hash of a manifest without secrets, and every
+// approval and record made before the key existed, stays the same. Every scope
+// is written with all three keys in that order, and optional is always written,
+// as true or false. Reasons are part of the hash on purpose, so
 // a changed reason produces a new hash and asks the user for consent again. The
 // same goes for flipping the optional value of a scope and the interactive value
 // of any command. Everything else, such as descriptions, flags, timeouts,
@@ -182,6 +212,13 @@ func (m *Manifest) PermissionsHash() string {
 	document = appendList(document, union.Env, func(dst []byte, env EnvPermission) []byte {
 		return appendObject(dst, "name", env.Name, "reason", env.Reason)
 	})
+	if len(union.Secrets) > 0 {
+		document = append(document, `,"secrets":`...)
+		document = appendList(document, union.Secrets, func(dst []byte, secret SecretPermission) []byte {
+			return appendObject(dst, "path", secret.Path, "reason", secret.Reason)
+		})
+	}
+
 	document = append(document, `,"commands":`...)
 	document = appendList(document, commands, func(dst []byte, command consentCommand) []byte {
 		dst = append(dst, `{"name":`...)

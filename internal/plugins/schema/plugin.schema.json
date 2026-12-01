@@ -288,6 +288,28 @@
               "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
             }
           }
+        },
+        "secrets": {
+          "description": "Experimental. Response fields that the plugin proxy removes as secret and that this command asks to keep for its own runs. Each path is a secret path pattern ($ is the root, .name a member, [*] an array item and ..name a member at any depth below the step before it, for example $.token_encryption.encryption_key). A path must start with $. or $[*] and end in a name, so a bare name or a pattern that starts with .. is refused. The full grammar of the path is checked by plugin dev validate and the registry. Up to 10 per command, and each path once per command without regard to case. The consent screen shows every path with its reason in its own section.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "reason"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^\\$(\\.[^.\\[\\]$\\s](.*[^.\\[\\]$\\s])?|\\[\\*\\].*[^.\\[\\]$\\s])$"
+              },
+              "reason": {
+                "description": "Why the plugin needs the value of the field, up to 200 characters, shown on the consent screen.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200
+              }
+            }
+          }
         }
       }
     }

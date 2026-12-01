@@ -181,6 +181,25 @@ func TestParseInstalledManifest_AcceptsMissingPermissionLists(t *testing.T) {
 	}
 }
 
+func TestParseInstalledManifest_KeepsSecrets(t *testing.T) {
+	secrets := []any{secretEntry("$.token_encryption.encryption_key"), secretEntry("$[*].options.bindPassword")}
+	data := mutateManifest(t, setCommand(secrets, "permissions", "secrets"))
+
+	strict, err := ParseManifest(data)
+	require.NoError(t, err)
+
+	installed, err := ParseInstalledManifest(data)
+	require.NoError(t, err)
+
+	assert.Equal(t, []SecretPermission{
+		{Path: "$.token_encryption.encryption_key", Reason: "Needed for $.token_encryption.encryption_key"},
+		{Path: "$[*].options.bindPassword", Reason: "Needed for $[*].options.bindPassword"},
+	}, installed.Commands[0].Permissions.Secrets)
+	assert.Equal(t, strict.Permissions(), installed.Permissions())
+	assert.Equal(t, strict.PermissionsHash(), installed.PermissionsHash())
+	assert.NotEqual(t, goldenPermissionsHash, installed.PermissionsHash())
+}
+
 func TestParseInstalledManifest_NullListRegression(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -274,6 +293,11 @@ func TestParseInstalledManifest_FailsClosedOnUnknownPermissions(t *testing.T) {
 			name:     "rejects an unknown key inside a files entry",
 			mutate:   setCommand(true, "permissions", "files", 0, "recursive"),
 			wantErrs: []string{"commands[0].permissions.files[0].recursive:"},
+		},
+		{
+			name:     "rejects an unknown key inside a secrets entry",
+			mutate:   combine(setCommand([]any{secretEntry("$.a")}, "permissions", "secrets"), setCommand(true, "permissions", "secrets", 0, "optional")),
+			wantErrs: []string{"commands[0].permissions.secrets[0].optional:"},
 		},
 		{
 			name:     "rejects an unknown key inside an env entry",
