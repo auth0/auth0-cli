@@ -547,6 +547,11 @@ func pluginLong(id string, manifest *plugins.Manifest, command *plugins.Command)
 		text.WriteString(plugins.SafeText(command.Description))
 		text.WriteString("\n\n")
 		text.WriteString(pluginFacts(command))
+
+		if codes := pluginExitCodes(command); codes != "" {
+			text.WriteString("\n\n")
+			text.WriteString(codes)
+		}
 	}
 
 	fmt.Fprintf(&text, "\n\nThis command comes from the plugin %s %s. It runs only on a tenant where you approved the permissions of the plugin: see them and approve them with `auth0 plugin approve %s`.", id, manifest.Version, plugins.NameOf(id))
@@ -609,6 +614,28 @@ func pluginFacts(command *plugins.Command) string {
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// pluginExitCodes returns the exit codes that a command documents, as a section
+// of the help with a line for each code in the order of the codes, and nothing
+// when it documents none.
+func pluginExitCodes(command *plugins.Command) string {
+	if len(command.ExitCodes) == 0 {
+		return ""
+	}
+
+	codes := slices.Clone(command.ExitCodes)
+	slices.SortStableFunc(codes, func(a, b plugins.ExitCode) int { return a.Code - b.Code })
+
+	var text strings.Builder
+
+	text.WriteString("Exit codes:")
+
+	for _, code := range codes {
+		fmt.Fprintf(&text, "\n  %d  %s", code.Code, plugins.SafeText(code.Meaning))
+	}
+
+	return text.String()
 }
 
 // ownedFlags returns the flags that the CLI keeps for itself and takes out of
@@ -908,6 +935,13 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		return err
 	}
 
+	// The fields that the invoked command asked to keep are kept for this run
+	// only. The secrets of the other commands of the plugin are not.
+	policy, err = p.keepSecrets(policy, command)
+	if err != nil {
+		return err
+	}
+
 	// From here on an interrupt stops the plugin and the proxy before the CLI exits.
 	release := holdInterrupt(ctx)
 	defer release()
@@ -926,6 +960,10 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		scopes = scopeNames(command.Permissions.Scopes)
 	}
 
+	// The plugin is told which of its own scopes the session has, when that is
+	// known, and nothing about the other scopes of the user.
+	granted, grantedKnown := grantedScopes(runCtx, session, scopes)
+
 	gate, err := proxy.Start(runCtx, proxy.Config{PluginID: p.id, Domain: tenant, Tokens: session, Policy: policy, Scopes: scopes, Transport: svc.transport})
 	if err != nil {
 		return err
@@ -936,7 +974,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	err = runner.Run(runCtx, runner.Spec{
 		Bin:         again.Bin,
 		Args:        slices.Concat(lead, p.scanned.Rest),
-		Env:         environment(cmd, command, tenant, gate.Env()),
+		Env:         environment(cmd, command, tenant, gate.Env(), granted, grantedKnown),
 		Timeout:     timeout,
 		Stdin:       cmd.InOrStdin(),
 		Stdout:      cmd.OutOrStdout(),
@@ -953,6 +991,32 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	}
 
 	return nil
+}
+
+// keepSecrets returns the policy with the secret fields that the command asked to
+// keep, and the policy itself when it asked for none. The manifest and the index
+// are checked when the plugin is installed, so a path that cannot be kept is not
+// expected here, and the run does not start when there is one. The error names
+// the plugin and the command and not the path.
+func (p *pluginCommand) keepSecrets(policy *proxy.Policy, command plugins.Command) (*proxy.Policy, error) {
+	if command.Permissions == nil || len(command.Permissions.Secrets) == 0 {
+		return policy, nil
+	}
+
+	paths := make([]string, 0, len(command.Permissions.Secrets))
+	for _, secret := range command.Permissions.Secrets {
+		paths = append(paths, secret.Path)
+	}
+
+	kept, err := policy.KeepSecrets(paths)
+	if err != nil {
+		return nil, validationError{
+			err:    fmt.Errorf("%s was not run, because the secret fields that the command %q asks to keep are not valid: %w", plugins.NameOf(p.id), command.Name, err),
+			reason: "plugin_secret_invalid",
+		}
+	}
+
+	return kept, nil
 }
 
 // verify checks the installed files of the plugin against the lockfile.
@@ -1110,10 +1174,13 @@ func pluginTimeout(command plugins.Command, index *registry.Index) (time.Duratio
 // inherited: a short allowlist of the environment of the user, the variables
 // that the command declared, the proxy, and the CLI-owned flags. The variables of
 // the CLI itself, which start with AUTH0_, are never passed on, even when the
-// command declared them. The loopback addresses are always exempt from the proxy
-// of the user, so a plugin behind a corporate proxy still reaches the proxy of the
-// CLI directly. The environment of the proxy of the CLI is proxyEnv.
-func environment(cmd *cobra.Command, command plugins.Command, tenant string, proxyEnv []string) []string {
+// command declared them. The granted scopes are the scopes of the command that the
+// session has, and are known or not: when they are not known the variable is not
+// set at all, and when they are known but there are none it is set and empty. The
+// loopback addresses are always exempt from the proxy of the user, so a plugin
+// behind a corporate proxy still reaches the proxy of the CLI directly. The
+// environment of the proxy of the CLI is proxyEnv.
+func environment(cmd *cobra.Command, command plugins.Command, tenant string, proxyEnv []string, granted []string, grantedKnown bool) []string {
 	var declared []string
 	if command.Permissions != nil {
 		for _, variable := range command.Permissions.Env {
@@ -1131,11 +1198,16 @@ func environment(cmd *cobra.Command, command plugins.Command, tenant string, pro
 
 	owned["tenant"] = tenant
 
+	plugin := runner.PluginVars(owned)
+	if grantedKnown {
+		plugin = append(plugin, grantedScopesVariable+"="+strings.Join(granted, " "))
+	}
+
 	return runner.Env(runtime.GOOS, runner.EnvSources{
 		Base:           runner.BaseEnv(os.Getenv, runtime.GOOS),
 		Declared:       runner.DeclaredEnv(declared, os.Getenv),
 		Proxy:          proxyEnv,
-		Plugin:         runner.PluginVars(owned),
+		Plugin:         plugin,
 		ExemptLoopback: true,
 	})
 }
