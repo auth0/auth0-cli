@@ -69,19 +69,28 @@ type PluginChangeResult struct {
 // PluginPermissions counts what a plugin version asks to be allowed. The
 // consent screen of the install lists the details.
 type PluginPermissions struct {
-	Scopes int `json:"scopes"`
-	Hosts  int `json:"hosts"`
-	Files  int `json:"files"`
-	Env    int `json:"env"`
+	Scopes  int `json:"scopes"`
+	Hosts   int `json:"hosts"`
+	Files   int `json:"files"`
+	Env     int `json:"env"`
+	Secrets int `json:"secrets"`
 }
 
 func (p PluginPermissions) text() string {
-	return strings.Join([]string{
+	counts := []string{
 		pluralize(p.Scopes, "scope", "scopes"),
 		pluralize(p.Hosts, "host", "hosts"),
 		pluralize(p.Files, "file path", "file paths"),
 		pluralize(p.Env, "environment variable", "environment variables"),
-	}, ", ")
+	}
+
+	// Most plugins ask for no secret fields, so the count is only worth a mention
+	// when there is one.
+	if p.Secrets > 0 {
+		counts = append(counts, pluralize(p.Secrets, "secret field", "secret fields"))
+	}
+
+	return strings.Join(counts, ", ")
 }
 
 // PluginVersion is one version of a plugin in the registry.
@@ -107,6 +116,23 @@ type PluginApproval struct {
 	ApprovedAt      time.Time `json:"approvedAt"`
 }
 
+// PluginRemovedFields lists the fields that the registry makes the plugin proxy
+// remove from every response of the Management API. Anywhere has names that are
+// removed at any depth, and Paths has patterns of members.
+type PluginRemovedFields struct {
+	Anywhere []string `json:"anywhere"`
+	Paths    []string `json:"paths"`
+}
+
+// PluginCommand is a command of a plugin version. Its exit codes are only known
+// from the plugin.json of an installed copy, so they are empty for a version
+// that is not installed.
+type PluginCommand struct {
+	Name        string             `json:"name"`
+	Interactive bool               `json:"interactive"`
+	ExitCodes   []plugins.ExitCode `json:"exitCodes"`
+}
+
 // PluginDetails is the detail of one version of a plugin.
 type PluginDetails struct {
 	ID              string             `json:"id"`
@@ -122,6 +148,13 @@ type PluginDetails struct {
 	Installed       *PluginInstalled   `json:"installed"`
 	Deprecated      *PluginDeprecation `json:"deprecated"`
 	ApprovedTenants []PluginApproval   `json:"approvedTenants"`
+
+	// Secrets are the secret fields that the version asks to keep in responses,
+	// RemovedFields what the registry removes otherwise, and Commands the commands
+	// of the version.
+	Secrets       []plugins.SecretPermission `json:"secrets"`
+	RemovedFields PluginRemovedFields        `json:"removedFields"`
+	Commands      []PluginCommand            `json:"commands"`
 }
 
 type pluginSearchView struct {
@@ -278,7 +311,83 @@ func (v *pluginInfoView) KeyValues() [][]string {
 		row[1] = plugins.SafeText(row[1])
 	}
 
+	// The rows below have several lines, so each piece of text is cleaned before
+	// it is put on a line.
+	return append(rows, v.detailRows()...)
+}
+
+// detailRows returns the rows for the secret fields, the fields that the
+// registry removes and the commands, for the parts that the version has.
+func (v *pluginInfoView) detailRows() [][]string {
+	var rows [][]string
+
+	if len(v.Secrets) > 0 {
+		// The secret fields are experimental, and the first line says what they are.
+		lines := make([]string, 0, len(v.Secrets)+1)
+		lines = append(lines, "Experimental. The plugin can read these fields, which the CLI otherwise removes:")
+
+		for _, secret := range v.Secrets {
+			lines = append(lines, plugins.SafeText(secret.Path)+": "+plugins.SafeText(secret.Reason))
+		}
+
+		rows = append(rows, []string{"SECRET FIELDS", strings.Join(lines, "\n")})
+	}
+
+	var removed []string
+
+	if len(v.RemovedFields.Anywhere) > 0 {
+		removed = append(removed, safeList(v.RemovedFields.Anywhere)+" (at any depth)")
+	}
+
+	if len(v.RemovedFields.Paths) > 0 {
+		removed = append(removed, safeList(v.RemovedFields.Paths))
+	}
+
+	if len(removed) > 0 {
+		rows = append(rows, []string{"REMOVED FIELDS", strings.Join(removed, "\n")})
+	}
+
+	if len(v.Commands) > 0 {
+		rows = append(rows, []string{"COMMANDS", v.commandLines()})
+	}
+
 	return rows
+}
+
+// commandLines lists the commands with their exit codes, one line for each.
+func (v *pluginInfoView) commandLines() string {
+	var lines []string
+
+	for _, command := range v.Commands {
+		name := plugins.SafeText(command.Name)
+		if command.Interactive {
+			name += " (interactive)"
+		}
+
+		lines = append(lines, name)
+
+		for _, exitCode := range command.ExitCodes {
+			lines = append(lines, fmt.Sprintf("  %d  %s", exitCode.Code, plugins.SafeText(exitCode.Meaning)))
+		}
+	}
+
+	// The exit codes are in the plugin.json of an installed copy, not in the
+	// registry, so the shown version has to be the one that is installed.
+	if v.Installed == nil || !v.Installed.Verified || v.Installed.Version != v.Version {
+		lines = append(lines, "Exit codes are shown once this version is installed.")
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// safeList joins plain text names with commas.
+func safeList(items []string) string {
+	clean := make([]string, 0, len(items))
+	for _, item := range items {
+		clean = append(clean, plugins.SafeText(item))
+	}
+
+	return strings.Join(clean, ", ")
 }
 
 func (v *pluginInfoView) Object() any {

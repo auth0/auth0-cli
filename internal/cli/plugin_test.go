@@ -60,6 +60,10 @@ type pluginEnv struct {
 	// the archives that release builds, instead of the one of the test plugin.
 	ManifestDescription string
 
+	// ManifestExitCodes, when it is set, are the exit codes of the first command in
+	// the manifest of the archives that release builds.
+	ManifestExitCodes []plugins.ExitCode
+
 	// IndexVersion is the version of the index that was published last.
 	indexVersion int
 
@@ -245,6 +249,22 @@ func (e *pluginEnv) releaseAs(id string, platform plugins.Platform, version stri
 
 		manifest := bytes.Replace(registrytest.Manifest(id, record), []byte(`"description":"Test plugin `+id+`"`), append([]byte(`"description":`), description...), 1)
 		archive = registrytest.TarGz(registrytest.ArchiveEntry{Name: name, Body: binary}, registrytest.ArchiveEntry{Name: "plugin.json", Body: manifest})
+	}
+
+	if e.ManifestExitCodes != nil {
+		var manifest map[string]any
+		require.NoError(e.t, json.Unmarshal(registrytest.Manifest(id, record), &manifest))
+
+		commands, ok := manifest["commands"].([]any)
+		require.True(e.t, ok)
+		require.NotEmpty(e.t, commands)
+
+		commands[0].(map[string]any)["exitCodes"] = e.ManifestExitCodes
+
+		edited, err := json.Marshal(manifest)
+		require.NoError(e.t, err)
+
+		archive = registrytest.TarGz(registrytest.ArchiveEntry{Name: name, Body: binary}, registrytest.ArchiveEntry{Name: "plugin.json", Body: edited})
 	}
 
 	path := pluginArtifactPath(name, version)
@@ -711,6 +731,26 @@ func TestListPluginCmd(t *testing.T) {
 	})
 }
 
+// pluginTestSecretFields is what the registry removes from responses in the
+// tests that need it.
+var pluginTestSecretFields = registry.SecretFields{
+	FormatVersion: registry.SecretFieldsFormatVersion,
+	Anywhere:      []string{"client_secret", "signing_key"},
+	Paths:         []string{"$[*].options.bindPassword", "$.settings.token"},
+}
+
+// withSecretAsk gives a version of the test plugin a request to keep one secret
+// field.
+func withSecretAsk(record *registry.VersionRecord) {
+	record.Permissions = plugins.Permissions{
+		Scopes:  []plugins.ScopePermission{},
+		Hosts:   []plugins.HostPermission{},
+		Files:   []plugins.FilePermission{},
+		Env:     []plugins.EnvPermission{},
+		Secrets: []plugins.SecretPermission{{Path: "$[*].options.bindPassword", Reason: "Binds to the directory."}},
+	}
+}
+
 // withAsks gives a version of the test plugin a requirement and permissions.
 func withAsks(record *registry.VersionRecord) {
 	record.Engines = &plugins.Engines{Auth0CLI: ">=1.38.0"}
@@ -758,12 +798,15 @@ func TestInfoPluginCmd(t *testing.T) {
 			"homepage": "",
 			"requires": ">=1.38.0",
 			"platforms": ["`+string(e.platform)+`"],
-			"permissions": {"scopes": 2, "hosts": 1, "files": 0, "env": 0},
+			"permissions": {"scopes": 2, "hosts": 1, "files": 0, "env": 0, "secrets": 0},
 			"permissionsHash": "`+latest.PermissionsHash+`",
 			"versions": [{"version": "2.0.0", "latest": true, "revoked": false}, {"version": "1.0.0", "latest": false, "revoked": false}],
 			"installed": null,
 			"deprecated": null,
-			"approvedTenants": []
+			"approvedTenants": [],
+			"secrets": [],
+			"removedFields": {"anywhere": [], "paths": []},
+			"commands": [{"name": "run", "interactive": false, "exitCodes": []}]
 		}`, e.stdout.String())
 	})
 
@@ -894,6 +937,97 @@ func TestInfoPluginCmd(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"1.10.0", "1.9.0", "1.2.0"}, versions)
+	})
+
+	t.Run("shows the secret fields it asks to read and the fields the registry removes", func(t *testing.T) {
+		e := newPluginEnv(t)
+		e.publish(e.index(e.release("1.0.0", withSecretAsk)).SetSecretFields(pluginTestSecretFields))
+
+		require.NoError(t, e.run("plugin", "info", "checkmate"))
+
+		out := e.stdout.String()
+		assert.Regexp(t, `PERMISSIONS\s+0 scopes, 0 hosts, 0 file paths, 0 environment variables, 1 secret field\s*\n`, out)
+		assert.Regexp(t, `SECRET FIELDS\s+Experimental. The plugin can read these fields, which the CLI otherwise removes:`, out)
+		assert.Contains(t, out, "$[*].options.bindPassword: Binds to the directory.")
+		assert.Regexp(t, `REMOVED FIELDS\s+client_secret, signing_key \(at any depth\)`, out)
+		assert.Contains(t, out, "$[*].options.bindPassword, $.settings.token")
+
+		require.NoError(t, e.run("plugin", "info", "checkmate", "--json"))
+
+		var shown struct {
+			Permissions   map[string]int
+			Secrets       []plugins.SecretPermission
+			RemovedFields registry.SecretFields
+		}
+		require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &shown))
+
+		assert.Equal(t, 1, shown.Permissions["secrets"])
+		assert.Equal(t, []plugins.SecretPermission{{Path: "$[*].options.bindPassword", Reason: "Binds to the directory."}}, shown.Secrets)
+		assert.Equal(t, []string{"client_secret", "signing_key"}, shown.RemovedFields.Anywhere)
+		assert.Equal(t, []string{"$[*].options.bindPassword", "$.settings.token"}, shown.RemovedFields.Paths)
+	})
+
+	t.Run("shows the exit codes of the commands when the shown version is installed", func(t *testing.T) {
+		e := newPluginEnv(t)
+		e.ManifestExitCodes = []plugins.ExitCode{{Code: 2, Meaning: "Nothing was found."}, {Code: 3, Meaning: "Findings were reported."}}
+		e.publish(e.index(e.release("1.0.0")))
+		e.install("1.0.0")
+
+		require.NoError(t, e.run("plugin", "info", "checkmate"))
+
+		out := e.stdout.String()
+		assert.Regexp(t, `COMMANDS\s+run\s*\n\s+2  Nothing was found\.\s*\n\s+3  Findings were reported\.\s*\n`, out)
+		assert.NotContains(t, out, "Exit codes are shown once this version is installed.")
+
+		require.NoError(t, e.run("plugin", "info", "checkmate", "--json"))
+
+		var shown struct{ Commands []map[string]any }
+		require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &shown))
+
+		require.Len(t, shown.Commands, 1)
+		assert.Equal(t, "run", shown.Commands[0]["name"])
+		assert.Equal(t, false, shown.Commands[0]["interactive"])
+		assert.Equal(t, []any{
+			map[string]any{"code": float64(2), "meaning": "Nothing was found."},
+			map[string]any{"code": float64(3), "meaning": "Findings were reported."},
+		}, shown.Commands[0]["exitCodes"])
+	})
+
+	t.Run("has no exit codes for a version that is not installed", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			install string
+			args    []string
+		}{
+			{"not installed", "", []string{"checkmate"}},
+			{"another version is installed", "1.0.0", []string{"checkmate@2.0.0"}},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				e := newPluginEnv(t)
+				e.ManifestExitCodes = []plugins.ExitCode{{Code: 3, Meaning: "Findings were reported."}}
+				e.publish(e.index(e.release("1.0.0"), e.release("2.0.0")))
+
+				if test.install != "" {
+					e.install(test.install)
+				}
+
+				require.NoError(t, e.run(append([]string{"plugin", "info"}, test.args...)...))
+
+				assert.Contains(t, e.stdout.String(), "Exit codes are shown once this version is installed.")
+				assert.NotContains(t, e.stdout.String(), "Findings were reported.")
+
+				require.NoError(t, e.run(append(append([]string{"plugin", "info"}, test.args...), "--json")...))
+
+				var shown struct{ Commands []map[string]any }
+				require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &shown))
+
+				require.Len(t, shown.Commands, 1)
+				assert.Equal(t, "run", shown.Commands[0]["name"])
+				assert.Equal(t, []any{}, shown.Commands[0]["exitCodes"])
+			})
+		}
 	})
 }
 
@@ -2522,6 +2656,7 @@ func TestApprovePluginCmd(t *testing.T) {
 				err := e.run(append([]string{"plugin", "approve", "checkmate", "--tenant", pluginTestTenant}, test.args...)...)
 
 				require.EqualError(t, err, "only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com")
+				assertValidationError(t, err, "interactive_approval_required")
 				assert.NotContains(t, e.stderr.String(), "This plugin asks to use your Auth0 tenant")
 				assert.Empty(t, e.approvedHashes(pluginTestID))
 			})
@@ -2676,6 +2811,7 @@ func TestPluginConsent_NeedsEveryStream(t *testing.T) {
 			}
 
 			require.EqualError(t, err, "only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com")
+			assertValidationError(t, err, "interactive_approval_required")
 			assert.NotContains(t, e.stderr.String(), "This plugin asks to use your Auth0 tenant")
 			assert.Empty(t, e.approvedHashes(pluginTestID))
 		})
