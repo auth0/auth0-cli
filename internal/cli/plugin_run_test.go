@@ -3245,7 +3245,7 @@ func TestCommands_ListsPluginExitCodes(t *testing.T) {
 			ExitCodes:   []plugins.ExitCode{{Code: 1, Meaning: "The scan failed \x1b[2J\xe2\x80\xaedone\x07."}},
 		}
 
-		cmd := &cobra.Command{Use: "scan", Annotations: pluginAnnotations("auth0/checkmate", "1.0.0", &spec)}
+		cmd := &cobra.Command{Use: "scan", Annotations: pluginAnnotations("auth0/checkmate", "1.0.0", &spec, false)}
 
 		node := buildNode(cmd, 1, 1, true)
 		require.Len(t, node.ExitCodes, 1)
@@ -4286,7 +4286,7 @@ func TestRegisterPluginCommands_Linked(t *testing.T) {
 		assert.Empty(t, r.stderr.String())
 
 		require.NoError(t, r.exec("checkmate"))
-		assert.NotContains(t, r.stderr.String(), "linked build")
+		assert.NotContains(t, r.stderr.String(), "Running the linked build")
 		assert.True(t, r.started())
 	})
 
@@ -4362,6 +4362,156 @@ func TestPluginRun_LinkedThatCannotBeUsed(t *testing.T) {
 				assert.Empty(t, r.tenant.seen())
 				assert.Zero(t, r.logins)
 			}
+		})
+	}
+}
+
+func TestPluginRun_DamagedLinks(t *testing.T) {
+	tests := []struct {
+		name    string
+		devMode string
+		args    []string
+
+		// Warns is true when the run says that the linked builds are ignored.
+		warns bool
+	}{
+		{name: "dev mode on", devMode: "true", args: []string{"checkmate"}, warns: true},
+		{name: "dev mode off reads no file", devMode: "", args: []string{"checkmate"}},
+		{name: "a run for a machine says nothing on stderr", devMode: "true", args: []string{"checkmate", "--json"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRunEnv(t, fixtureCommands())
+			r.approve()
+
+			t.Setenv(pluginDevModeEnv, test.devMode)
+
+			require.NoError(t, os.WriteFile(r.linksPath(), []byte("{damaged"), 0o600))
+
+			require.NoError(t, r.exec(test.args...))
+			assert.True(t, r.started(), "the installed plugin runs")
+
+			stderr := r.stderr.String()
+
+			if !test.warns {
+				assert.NotContains(t, stderr, "linked builds are being ignored")
+
+				return
+			}
+
+			assert.Equal(t, 1, strings.Count(stderr, "linked builds are being ignored"), "one warning for one run")
+			assert.Contains(t, stderr, r.linksPath()+" cannot be used")
+			assert.Contains(t, stderr, "the installed plugin auth0/checkmate runs")
+			assert.Contains(t, stderr, "Repair the file, or delete it")
+		})
+	}
+
+	t.Run("a core command says nothing", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		t.Setenv(pluginDevModeEnv, "true")
+
+		require.NoError(t, os.WriteFile(r.linksPath(), []byte("{damaged"), 0o600))
+		require.NoError(t, r.exec("apps", "--help"))
+
+		assert.NotContains(t, r.stderr.String(), "linked builds are being ignored")
+	})
+}
+
+func TestRegisterPluginCommands_LinkedShadowed(t *testing.T) {
+	tests := []struct {
+		name    string
+		id      string
+		command string
+
+		// Warned is the warning of the core command that runs, and Unlink the
+		// command that removes the link.
+		warned string
+		unlink string
+	}{
+		{"the name of a core command", "auth0/apps", "apps", `The linked plugin auth0/apps has the name of the core command "apps"`, "auth0 plugin dev unlink apps"},
+		{"an alias of a core command", "auth0/clients", "clients", `The linked plugin auth0/clients has the name of the core command "clients"`, "auth0 plugin dev unlink clients"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newDevEnv(t)
+			build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+			build.Manifest.ID = test.id
+			build.Manifest.Commands[0].Name = test.command
+			build.save(t)
+			e.link(build)
+
+			require.NoError(t, e.run(test.command))
+
+			stderr := e.stderr.String()
+			assert.Contains(t, stderr, test.warned)
+			assert.Contains(t, stderr, "so the core command runs and the linked build is not available")
+			assert.Contains(t, stderr, "Remove the link with: "+test.unlink)
+			assert.Equal(t, map[string]string{test.command: test.id}, e.cli.shadowedLinks)
+			assert.NotContains(t, stderr, "The installed plugin")
+
+			require.NoError(t, e.run("tenants"))
+			assert.NotContains(t, e.stderr.String(), "The linked plugin", "no warning for another command")
+
+			t.Setenv(pluginDevModeEnv, "")
+
+			require.NoError(t, e.run(test.command))
+			assert.NotContains(t, e.stderr.String(), "The linked plugin", "links count only in dev mode")
+			assert.Empty(t, e.cli.shadowedLinks)
+		})
+	}
+}
+
+func TestCommands_PluginLinked(t *testing.T) {
+	t.Setenv(agentModeEnvVar, "false")
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, r *runEnv)
+		want  bool
+	}{
+		{"an installed plugin", func(t *testing.T, r *runEnv) {}, false},
+		{"a linked build", func(t *testing.T, r *runEnv) { r.linkFixture("2.0.0", fixtureCommands()) }, true},
+		{"a link with dev mode off", func(t *testing.T, r *runEnv) {
+			r.linkFixture("2.0.0", fixtureCommands())
+			t.Setenv(pluginDevModeEnv, "")
+		}, false},
+		{"a link that cannot be used", func(t *testing.T, r *runEnv) {
+			build := r.linkFixture("2.0.0", fixtureCommands())
+			require.NoError(t, os.Remove(build.Bin))
+		}, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRunEnv(t, fixtureCommands())
+			test.setup(t, r)
+
+			out := captureOutput(t, func() { require.NoError(t, r.exec("commands", "--flat", "--json")) })
+
+			var nodes []commandNode
+			require.NoError(t, json.Unmarshal([]byte(out), &nodes), out)
+
+			plugin := 0
+
+			for _, node := range nodes {
+				if node.Source != "plugin" {
+					assert.False(t, node.Linked, node.Path)
+
+					continue
+				}
+
+				plugin++
+
+				assert.Equal(t, test.want, node.Linked, node.Path)
+			}
+
+			assert.Positive(t, plugin)
+			assert.Equal(t, test.want, strings.Contains(out, `"linked": true`), "the key is left out unless the plugin is linked")
+			assert.NotContains(t, out, `"linked": false`)
 		})
 	}
 }

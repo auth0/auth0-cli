@@ -517,7 +517,7 @@ func TestLinkPluginCmd_DevPolicyAge(t *testing.T) {
 		require.NoError(t, e.run("plugin", "dev", "link", build.Dir, "--tenant", pluginTestTenant, "--json"))
 
 		assert.Contains(t, e.stderr.String(), older)
-		assert.ElementsMatch(t, []string{"id", "version", "path", "bin", "banner", "approvalRequired", "approveCommand"}, mapKeys(e.jsonObject()))
+		assert.ElementsMatch(t, []string{"id", "version", "path", "bin", "banner", "approvalRequired", "approveCommand", "replacesInstalled"}, mapKeys(e.jsonObject()))
 	})
 
 	t.Run("a policy that is not older has no warning", func(t *testing.T) {
