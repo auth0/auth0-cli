@@ -1125,7 +1125,7 @@ func TestPluginRun_OnlyTheInvokedCommandScopes(t *testing.T) {
 			}
 
 			assert.Empty(t, seen, "a denied call never reaches the tenant")
-			assert.Contains(t, r.stderr.String(), "API call was denied", "the summary of the denied calls")
+			assert.Contains(t, r.stderr.String(), "API call was denied:\n      ", "the summary of the denied calls, with its calls under the text of the warning")
 		})
 	}
 
