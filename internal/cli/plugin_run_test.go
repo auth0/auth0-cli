@@ -87,6 +87,11 @@ func runPluginFixture(args []string) (code int, ok bool) {
 		}
 	}
 
+	// The conformance test adds modes of its own.
+	if mode, found := fixtureModes[options["--mode"]]; found {
+		return mode(options), true
+	}
+
 	switch options["--mode"] {
 	case "exit":
 		code, _ := strconv.Atoi(options["--code"])
