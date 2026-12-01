@@ -2,10 +2,8 @@ package approvals_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,7 +16,38 @@ const (
 	notEnforced = "Each command runs with only the permissions it needs. Hosts and files are declared by the publisher and are not enforced by the CLI.\n\n"
 	firstFooter = "\n" + notEnforced
 	firstHeader = "\nThis plugin asks to use your Auth0 tenant acme.us.auth0.com:\n\n"
+
+	// The first line of the screen of an update, and what follows its last item.
+	changeHeader = "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n\n"
+	changeFooter = "\n" + notEnforced
 )
+
+// item returns an entry of the first screen: the name, a marker after it when
+// there is one, and the reason indented below.
+func item(name, marker, reason string) string {
+	if marker != "" {
+		name += "  " + marker
+	}
+
+	return "  " + name + "\n      " + reason + "\n"
+}
+
+// updateItem returns an item of the screen of an update: the kind of change, the kind
+// of item and its name, a marker after it when there is one, and the reason
+// indented below when there is one.
+func updateItem(label, kind, name, marker, reason string) string {
+	line := fmt.Sprintf("%-7s  %s %s", label, kind, name)
+	if marker != "" {
+		line += "  " + marker
+	}
+
+	line += "\n"
+	if reason != "" {
+		line += "      " + reason + "\n"
+	}
+
+	return line
+}
 
 func TestFirstApprovalScreen(t *testing.T) {
 	tests := []struct {
@@ -29,15 +58,16 @@ func TestFirstApprovalScreen(t *testing.T) {
 		{
 			name: "everything the plugin asks for",
 			want: firstHeader +
-				"  Auth0 API    read:clients            List the clients\n" +
-				"               read:connections        List the connections\n" +
-				"               read:tenant_settings    Read the tenant settings\n" +
-				"               update:clients          Fix the clients\n" +
-				"               update:connections      Fix the connections (used if available)\n" +
-				"  Hosts        api.github.com    Check SDK versions\n" +
-				"  Files        $CWD (write)    Save the report\n" +
-				"  Environment  GITHUB_TOKEN    Call the GitHub API\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "List the clients") +
+				item("read:connections", "", "List the connections") +
+				item("read:tenant_settings", "", "Read the tenant settings") +
+				item("update:clients", "", "Fix the clients") +
+				item("update:connections", "(used if available)", "Fix the connections") +
+				"\nHosts\n" + item("api.github.com", "", "Check SDK versions") +
+				"\nFiles\n" + item("$CWD", "(write)", "Save the report") +
+				"\nEnvironment\n" + item("GITHUB_TOKEN", "", "Call the GitHub API") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "an interactive command is flagged",
@@ -48,13 +78,14 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    read:clients            List the clients\n" +
-				"               read:connections        List the connections\n" +
-				"               read:tenant_settings    Read the tenant settings\n" +
-				"  Interactive  yes\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "List the clients") +
+				item("read:connections", "", "List the connections") +
+				item("read:tenant_settings", "", "Read the tenant settings") +
+				"\nInteractive  yes\n" + firstFooter,
 		},
 		{
-			name: "several scopes line up their reasons and mark the optional one",
+			name: "several scopes mark the optional one",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{Scopes: []plugins.ScopePermission{
 					{Name: "read:clients", Reason: "One"},
@@ -64,9 +95,10 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    read:clients               One\n" +
-				"               read:connections_longer    Two (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "One") +
+				item("read:connections_longer", "(used if available)", "Two") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "no scopes",
@@ -76,8 +108,8 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "two entries for one scope with other reasons both show",
@@ -90,9 +122,10 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    read:clients    One\n" +
-				"               read:clients    Two\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "One") +
+				item("read:clients", "", "Two") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "control characters and invisible characters in a scope cannot rewrite the screen",
@@ -104,11 +137,12 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    read:cli\ufffdents    \ufffd[2Jok\ufffd\ufffd Interactive yes\ufffd (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:cli\ufffdents", "(used if available)", "\ufffd[2Jok\ufffd\ufffd Interactive yes\ufffd") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
-			name: "a scope reason is cut after 200 runes and the optional mark follows the cut",
+			name: "a scope reason is cut after 200 runes and the optional marker is not part of it",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{Scopes: []plugins.ScopePermission{
 					{Name: "read:clients", Reason: strings.Repeat("é", 201), Optional: true},
@@ -118,22 +152,22 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    read:clients    " + strings.Repeat("é", 200) + "… (used if available)\n" +
-				"               read:logs       " + strings.Repeat("é", 200) + "\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" +
+				item("read:clients", "(used if available)", strings.Repeat("é", 200)+"…") +
+				item("read:logs", "", strings.Repeat("é", 200)) +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
-			name: "several hosts line up their reasons",
+			name: "several hosts",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{Hosts: []plugins.HostPermission{{Host: "a.io", Reason: "One"}, {Host: "longer.example.com", Reason: "Two"}}}
 
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Hosts        a.io                  One\n" +
-				"               longer.example.com    Two\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", "One") + item("longer.example.com", "", "Two") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "control characters from the manifest cannot rewrite the screen",
@@ -143,9 +177,9 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Hosts        a.io    �[2Jok�� Interactive yes\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", "\ufffd[2Jok\ufffd\ufffd Interactive yes") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "a long run of white space cannot push the rows off the screen or forge one",
@@ -155,9 +189,9 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Hosts        a.io    Scopes read:clients\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", "Scopes read:clients") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "white space of any kind collapses to one space",
@@ -167,9 +201,9 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Hosts        a.io    Check SDK versions\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", "Check SDK versions") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "a reason and a file path are cut after 200 runes, which are not bytes",
@@ -182,10 +216,22 @@ func TestFirstApprovalScreen(t *testing.T) {
 				return r
 			},
 			want: firstHeader +
-				"  Auth0 API    none\n" +
-				"  Hosts        a.io    " + strings.Repeat("é", 200) + "…\n" +
-				"  Files        $CWD/" + strings.Repeat("y", 195) + "… (read)    " + strings.Repeat("é", 200) + "\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", strings.Repeat("é", 200)+"…") +
+				"\nFiles\n" + item("$CWD/"+strings.Repeat("y", 195)+"…", "(read)", strings.Repeat("é", 200)) +
+				"\nInteractive  no\n" + firstFooter,
+		},
+		{
+			name: "a percent sign is shown as it is",
+			request: func(r approvals.Request) approvals.Request {
+				r.New = plugins.Permissions{Hosts: []plugins.HostPermission{{Host: "a.io", Reason: "Uses 100% of %s and %d"}}}
+
+				return r
+			},
+			want: firstHeader +
+				"Auth0 API scopes  none\n" +
+				"\nHosts\n" + item("a.io", "", "Uses 100% of %s and %d") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 	}
 
@@ -239,10 +285,13 @@ func requiredScopes(names ...string) []plugins.ScopePermission {
 	return scopes
 }
 
-func TestScopeRowsKeepTheLabelColumn(t *testing.T) {
-	const valueColumn = 2 + 12 + 1
+func TestScopeEntriesKeepTheirLayout(t *testing.T) {
+	var (
+		many []plugins.ScopePermission
+		want strings.Builder
+	)
 
-	var many []plugins.ScopePermission
+	want.WriteString("Auth0 API scopes\n")
 
 	for n := range 12 {
 		many = append(many, plugins.ScopePermission{
@@ -250,37 +299,34 @@ func TestScopeRowsKeepTheLabelColumn(t *testing.T) {
 			Reason:   fmt.Sprintf("Reason %02d", n),
 			Optional: n%4 == 3,
 		})
+
+		marker := ""
+		if n%4 == 3 {
+			marker = "(used if available)"
+		}
+
+		want.WriteString(item(fmt.Sprintf("read:resource_%02d", n), marker, fmt.Sprintf("Reason %02d", n)))
 	}
 
 	got, prompts := askScreens(t, many, "n")
 	assert.Equal(t, []string{promptWithD}, prompts)
+	assert.Equal(t, firstHeader+want.String()+"\nInteractive  no\n"+firstFooter, got)
 
-	lines := strings.Split(got, "\n")
-	start := slices.Index(lines, "  Auth0 API    read:resource_00    Reason 00")
-	require.GreaterOrEqual(t, start, 0, got)
-
-	reasonColumn := strings.Index(lines[start], "Reason 00")
-
-	for n := range many {
-		line := lines[start+n]
-
-		if n == 0 {
-			assert.True(t, strings.HasPrefix(line, "  Auth0 API    read:"), line)
-		} else {
-			assert.True(t, strings.HasPrefix(line, strings.Repeat(" ", valueColumn)+"read:"), "the label is on the first row only: %q", line)
+	for _, line := range strings.Split(got, "\n") {
+		if strings.Contains(line, "read:resource_") {
+			assert.True(t, strings.HasPrefix(line, "  read:resource_"), "the name is indented by two: %q", line)
+			assert.Equal(t, 1, strings.Count(line, "read:"), "one scope on each line: %q", line)
 		}
 
-		assert.Equal(t, reasonColumn, strings.Index(line, many[n].Reason), "the reasons line up: %q", line)
-		assert.Equal(t, many[n].Optional, strings.HasSuffix(line, " (used if available)"), line)
-		assert.Equal(t, 1, strings.Count(line, "read:"), "one scope on each row: %q", line)
+		if strings.Contains(line, "Reason ") {
+			assert.True(t, strings.HasPrefix(line, "      Reason "), "the reason is indented by six: %q", line)
+		}
 	}
-
-	assert.Equal(t, "  Interactive  no", lines[start+len(many)])
 }
 
 func TestExactScopesAreShownOnlyAfterD(t *testing.T) {
 	scopes := requiredScopes("read:clients", "update:clients", "weird", "read:tenant_settings")
-	block := "\n  Exact scopes read:clients, read:tenant_settings, update:clients, weird\n\n"
+	block := "\nExact scopes\n  read:clients\n  read:tenant_settings\n  update:clients\n  weird\n\n"
 
 	t.Run("the default screen has no exact scopes and offers d", func(t *testing.T) {
 		got, prompts := askScreens(t, scopes, "n")
@@ -335,109 +381,40 @@ func exactBlock(t *testing.T, got string) []string {
 	return strings.Split(strings.TrimSuffix(strings.TrimPrefix(parts[1], "\n"), "\n\n"), "\n")
 }
 
-func TestExactScopesWrap(t *testing.T) {
-	const valueColumn = 2 + 12 + 1
-
-	indent := strings.Repeat(" ", valueColumn)
-
-	// Check asserts that the lines hold the scopes in order, and that the lines wrap
-	// as described. A scope that does not fit in a line is alone on its line.
-	check := func(t *testing.T, lines []string, label string, want []string) {
-		t.Helper()
-
-		var got []string
-
-		for n, line := range lines {
-			if n == 0 {
-				require.True(t, strings.HasPrefix(line, "  "+label+" "), line)
-			} else {
-				require.True(t, strings.HasPrefix(line, indent) && line[valueColumn] != ' ', "continuation indent: %q", line)
-			}
-
-			fields := strings.Fields(line)
-			if n == 0 {
-				fields = fields[len(strings.Fields(label)):]
-			}
-
-			if utf8.RuneCountInString(line) > 80 {
-				assert.Len(t, fields, 1, "only a scope that is wider than a line is over 80 columns: %q", line)
-			}
-
-			for _, field := range fields {
-				got = append(got, strings.TrimSuffix(field, ","))
-			}
-
-			assert.Equal(t, n < len(lines)-1, strings.HasSuffix(line, ","), "a comma ends every line but the last: %q", line)
-		}
-
-		assert.Equal(t, want, got)
-	}
-
-	t.Run("a long list wraps between scopes", func(t *testing.T) {
+func TestExactScopesAreListedOnePerLine(t *testing.T) {
+	t.Run("a long list has a line for each scope, in order", func(t *testing.T) {
 		names := make([]string, 0, 12)
+		want := []string{"Exact scopes"}
+
 		for n := range 12 {
-			names = append(names, fmt.Sprintf("read:resource_%02d", n))
+			name := fmt.Sprintf("read:resource_%02d", n)
+			names = append(names, name)
+			want = append(want, "  "+name)
 		}
 
-		scopes := requiredScopes(names...)
+		got, _ := askScreens(t, requiredScopes(names...), "d", "n")
 
-		got, _ := askScreens(t, scopes, "d", "n")
-		lines := exactBlock(t, got)
-
-		assert.Greater(t, len(lines), 1)
-		check(t, lines, "Exact scopes", names)
-		assert.Equal(t, "  Exact scopes read:resource_00, read:resource_01, read:resource_02,", lines[0])
+		assert.Equal(t, want, exactBlock(t, got))
 	})
 
-	t.Run("a line takes 80 columns and no more", func(t *testing.T) {
-		// The value has 65 columns. A scope of 31 columns with its comma takes 32, so two
-		// of them and the space between fill a line to its 80th column, and a third
-		// scope, or a second one that is a column longer, starts the next line.
-		fits := []string{"a:" + strings.Repeat("x", 29), "b:" + strings.Repeat("x", 29), "c:y"}
-
-		got, _ := askScreens(t, requiredScopes(fits...), "d", "n")
-		lines := exactBlock(t, got)
-
-		require.Len(t, lines, 2)
-		assert.Equal(t, 80, utf8.RuneCountInString(lines[0]))
-		check(t, lines, "Exact scopes", fits)
-
-		over := []string{"a:" + strings.Repeat("x", 29), "b:" + strings.Repeat("x", 30), "c:y"}
-
-		got, _ = askScreens(t, requiredScopes(over...), "d", "n")
-		lines = exactBlock(t, got)
-
-		assert.Equal(t, []string{"  Exact scopes " + over[0] + ",", indent + over[1] + ", " + over[2]}, lines)
-		check(t, lines, "Exact scopes", over)
-	})
-
-	t.Run("a scope that is wider than a line is not split", func(t *testing.T) {
-		long := "read:" + strings.Repeat("x", 90)
-		scopes := requiredScopes("a:b", long, "z:y")
-
-		got, _ := askScreens(t, scopes, "d", "n")
-		lines := exactBlock(t, got)
-
-		assert.Equal(t, []string{"  Exact scopes a:b,", indent + long + ",", indent + "z:y"}, lines)
-	})
-
-	t.Run("the rows of an update wrap in the same way", func(t *testing.T) {
+	t.Run("the rows of an update list in the same way", func(t *testing.T) {
 		added := make([]string, 0, 10)
+		want := []string{"Added"}
+
 		for n := range 10 {
-			added = append(added, fmt.Sprintf("create:resource_%02d", n))
+			name := fmt.Sprintf("create:resource_%02d", n)
+			added = append(added, name)
+			want = append(want, "  "+name)
 		}
 
 		before := plugins.Permissions{Scopes: requiredScopes("read:clients")}
-		change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: plugins.Permissions{Scopes: requiredScopes(append([]string{"read:clients"}, added...)...)}}
+		update := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: plugins.Permissions{Scopes: requiredScopes(append([]string{"read:clients"}, added...)...)}}
 
 		c, _, out := newConsenter(t, person, "d", "n")
 		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
-		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+		require.ErrorIs(t, c.Ask(t.Context(), update), approvals.ErrDeclined)
 
-		lines := exactBlock(t, out.String())
-
-		assert.Greater(t, len(lines), 1)
-		check(t, lines, "Added", added)
+		assert.Equal(t, want, exactBlock(t, out.String()))
 	})
 }
 
@@ -449,32 +426,32 @@ func TestExactScopesMarkOptional(t *testing.T) {
 	tests := []struct {
 		name   string
 		scopes []plugins.ScopePermission
-		want   string
+		want   []string
 	}{
 		{
 			name:   "a scope that is optional is marked",
 			scopes: []plugins.ScopePermission{scope("read:clients", "List", false), scope("update:connections", "Fix", true)},
-			want:   "  Exact scopes read:clients, update:connections (optional)",
+			want:   []string{"Exact scopes", "  read:clients", "  update:connections  (optional)"},
 		},
 		{
 			name:   "a scope that is required is not marked",
 			scopes: []plugins.ScopePermission{scope("read:clients", "List", false)},
-			want:   "  Exact scopes read:clients",
+			want:   []string{"Exact scopes", "  read:clients"},
 		},
 		{
 			name:   "a scope that is optional in every entry is marked once",
 			scopes: []plugins.ScopePermission{scope("read:billing", "Reports", true), scope("read:billing", "Invoices", true)},
-			want:   "  Exact scopes read:billing (optional)",
+			want:   []string{"Exact scopes", "  read:billing  (optional)"},
 		},
 		{
 			name:   "a scope that is optional in one entry and required in the next is not marked",
 			scopes: []plugins.ScopePermission{scope("read:billing", "A", true), scope("read:billing", "B", false)},
-			want:   "  Exact scopes read:billing",
+			want:   []string{"Exact scopes", "  read:billing"},
 		},
 		{
 			name:   "a scope that is required in one entry and optional in the next is not marked",
 			scopes: []plugins.ScopePermission{scope("read:billing", "A", false), scope("read:billing", "B", true)},
-			want:   "  Exact scopes read:billing",
+			want:   []string{"Exact scopes", "  read:billing"},
 		},
 	}
 
@@ -483,7 +460,7 @@ func TestExactScopesMarkOptional(t *testing.T) {
 			got, prompts := askScreens(t, test.scopes, "d", "n")
 
 			assert.Equal(t, []string{promptWithD, promptPlain}, prompts)
-			assert.Equal(t, []string{test.want}, exactBlock(t, got))
+			assert.Equal(t, test.want, exactBlock(t, got))
 		})
 	}
 }
@@ -517,21 +494,21 @@ func TestUpdateScreen(t *testing.T) {
 		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, oldHash))
 
 		require.ErrorIs(t, c.Ask(t.Context(), updated), approvals.ErrDeclined)
-		assert.Equal(t, "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n"+
-			"  Added        scope read:connections    List the connections\n"+
-			"  Removed      scope read:logs    Read the logs\n"+
-			"  Added        host new.example.com    New\n"+
-			"  Removed      host old.example.com    Old\n"+
-			"  Changed      file $CWD (write)    Save the report\n"+
-			"  Changed      variable GITHUB_TOKEN    A new reason\n"+
-			"  Added        command fresh (interactive)\n"+
-			"  Removed      command gone\n"+
-			"  Changed      command toggle is now interactive\n"+
-			notEnforced, out.String())
+		assert.Equal(t, changeHeader+
+			updateItem("Added", "scope", "read:connections", "", "List the connections")+
+			updateItem("Removed", "scope", "read:logs", "", "Read the logs")+
+			updateItem("Added", "host", "new.example.com", "", "New")+
+			updateItem("Removed", "host", "old.example.com", "", "Old")+
+			updateItem("Changed", "file", "$CWD", "(write)", "Save the report")+
+			updateItem("Changed", "variable", "GITHUB_TOKEN", "", "A new reason")+
+			updateItem("Added", "command", "fresh", "(interactive)", "")+
+			updateItem("Removed", "command", "gone", "", "")+
+			"Changed  command toggle is now interactive\n"+
+			changeFooter, out.String())
 	})
 
 	t.Run("scopes are compared by name and reason", func(t *testing.T) {
-		const header = "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n"
+		const header = changeHeader
 
 		before := plugins.Permissions{Scopes: []plugins.ScopePermission{
 			{Name: "read:clients", Reason: "List the clients"},
@@ -563,14 +540,14 @@ func TestUpdateScreen(t *testing.T) {
 			}}, promptWithD)
 
 			assert.Equal(t, header+
-				"  Added        scope create:clients    Make clients (used if available)\n"+
-				"  Added        scope read:billing    Invoices\n"+
-				"  Added        scope read:billing    Reports\n"+
-				"  Added        scope update:clients    Fix every client\n"+
-				"  Removed      scope read:logs    Read the logs\n"+
-				"  Removed      scope update:clients    Fix the clients\n"+
-				"  Changed      scope read:clients is now optional (used if available)\n"+
-				notEnforced, got)
+				updateItem("Added", "scope", "create:clients", "(used if available)", "Make clients")+
+				updateItem("Added", "scope", "read:billing", "", "Invoices")+
+				updateItem("Added", "scope", "read:billing", "", "Reports")+
+				updateItem("Added", "scope", "update:clients", "", "Fix every client")+
+				updateItem("Removed", "scope", "read:logs", "", "Read the logs")+
+				updateItem("Removed", "scope", "update:clients", "", "Fix the clients")+
+				"Changed  scope read:clients is now optional (used if available)\n"+
+				changeFooter, got)
 		})
 
 		t.Run("only the optional mark changed", func(t *testing.T) {
@@ -581,8 +558,8 @@ func TestUpdateScreen(t *testing.T) {
 			}}, promptPlain)
 
 			assert.Equal(t, header+
-				"  Changed      scope read:logs is now optional (used if available)\n"+
-				notEnforced, got)
+				"Changed  scope read:logs is now optional (used if available)\n"+
+				changeFooter, got)
 		})
 
 		t.Run("an optional scope that became required", func(t *testing.T) {
@@ -594,8 +571,8 @@ func TestUpdateScreen(t *testing.T) {
 
 			require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
 			assert.Equal(t, header+
-				"  Changed      scope read:logs is now required\n"+
-				notEnforced, out.String())
+				"Changed  scope read:logs is now required\n"+
+				changeFooter, out.String())
 		})
 
 		t.Run("only the reason changed", func(t *testing.T) {
@@ -606,9 +583,9 @@ func TestUpdateScreen(t *testing.T) {
 			}}, promptPlain)
 
 			assert.Equal(t, header+
-				"  Added        scope update:clients    Change the clients\n"+
-				"  Removed      scope update:clients    Fix the clients\n"+
-				notEnforced, got)
+				updateItem("Added", "scope", "update:clients", "", "Change the clients")+
+				updateItem("Removed", "scope", "update:clients", "", "Fix the clients")+
+				changeFooter, got)
 		})
 
 		t.Run("text from a manifest is cleaned", func(t *testing.T) {
@@ -620,8 +597,8 @@ func TestUpdateScreen(t *testing.T) {
 			}}, promptWithD)
 
 			assert.Equal(t, header+
-				"  Added        scope odd\ufffd[2J    Nice\ufffd\ufffd Interactive yes\ufffd (used if available)\n"+
-				notEnforced, got)
+				updateItem("Added", "scope", "odd\ufffd[2J", "(used if available)", "Nice\ufffd\ufffd Interactive yes\ufffd")+
+				changeFooter, got)
 		})
 	})
 
@@ -650,8 +627,9 @@ func TestUpdateScreen(t *testing.T) {
 
 			assert.Equal(t, []string{promptWithD, promptPlain}, prompts)
 			assert.Equal(t, "\n"+
-				"  Added        create:clients, deploy:actions, odd, read:tenant_settings\n"+
-				"  Removed      delete:clients, read:logs\n"+
+				"Added\n  create:clients\n  deploy:actions\n  odd\n  read:tenant_settings\n"+
+				"\n"+
+				"Removed\n  delete:clients\n  read:logs\n"+
 				"\n", after)
 			assert.NotContains(t, all, "Exact scopes")
 		})
@@ -659,7 +637,7 @@ func TestUpdateScreen(t *testing.T) {
 		t.Run("d leaves out the row that is empty", func(t *testing.T) {
 			_, after, _ := ask(t, plugins.Permissions{Scopes: requiredScopes("read:billing", "read:clients", "read:logs", "update:clients", "delete:clients")}, "d", "n")
 
-			assert.Equal(t, "\n  Added        read:billing\n\n", after)
+			assert.Equal(t, "\nAdded\n  read:billing\n\n", after)
 		})
 
 		t.Run("d marks the scopes that are optional, and an optional mark that changed is in neither row", func(t *testing.T) {
@@ -672,7 +650,7 @@ func TestUpdateScreen(t *testing.T) {
 			prompts, after, _ := ask(t, plugins.Permissions{Scopes: scopes}, "d", "n")
 
 			assert.Equal(t, []string{promptWithD, promptPlain}, prompts)
-			assert.Equal(t, "\n  Added        read:billing (optional)\n\n", after)
+			assert.Equal(t, "\nAdded\n  read:billing  (optional)\n\n", after)
 		})
 
 		t.Run("an optional mark that changed and nothing else offers no d", func(t *testing.T) {
@@ -686,9 +664,9 @@ func TestUpdateScreen(t *testing.T) {
 
 			require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
 			assert.Equal(t, []string{promptPlain}, prompter.prompts)
-			assert.Contains(t, out.String(), "  Changed      scope read:logs is now optional (used if available)\n")
-			assert.NotContains(t, out.String(), "Added        read:logs")
-			assert.NotContains(t, out.String(), "Removed      read:logs")
+			assert.Contains(t, out.String(), "Changed  scope read:logs is now optional (used if available)\n")
+			assert.NotContains(t, out.String(), "Added    scope read:logs")
+			assert.NotContains(t, out.String(), "Removed  scope read:logs")
 		})
 
 		t.Run("an update with no difference in the scope names offers no d", func(t *testing.T) {
@@ -700,7 +678,7 @@ func TestUpdateScreen(t *testing.T) {
 			require.ErrorIs(t, c.Ask(t.Context(), hosts), approvals.ErrDeclined)
 			assert.Equal(t, []string{promptPlain}, prompter.prompts)
 			assert.Contains(t, out.String(), "asks for different permissions")
-			assert.NotContains(t, out.String(), "Added        scope")
+			assert.NotContains(t, out.String(), "Added    scope")
 		})
 	})
 
@@ -728,7 +706,7 @@ func TestUpdateScreen(t *testing.T) {
 		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(both), nil)))
 
 		require.ErrorIs(t, c.Ask(t.Context(), fewer), approvals.ErrDeclined)
-		assert.Contains(t, out.String(), "  Removed      file $CWD (read)    Read it\n")
+		assert.Contains(t, out.String(), updateItem("Removed", "file", "$CWD", "(read)", "Read it"))
 		assert.NotContains(t, out.String(), "no difference")
 	})
 
@@ -802,7 +780,7 @@ func TestUpdateScreen(t *testing.T) {
 
 			assert.Contains(t, out.String(), "This plugin asks to use your Auth0 tenant acme.us.auth0.com")
 			assert.Contains(t, out.String(), "api.github.com")
-			assert.Contains(t, out.String(), "  Auth0 API    read:clients        List the clients\n")
+			assert.Contains(t, out.String(), "Auth0 API scopes\n"+item("read:clients", "", "List the clients"))
 			assert.NotContains(t, out.String(), "asks for different permissions")
 		})
 	}
@@ -835,7 +813,7 @@ func TestInvisibleCharactersAreReplaced(t *testing.T) {
 				assert.NotContains(t, out.String(), character)
 			}
 
-			assert.Contains(t, out.String(), "$CWD/evil\ufffdtxt.exe (write)")
+			assert.Contains(t, out.String(), "$CWD/evil\ufffdtxt.exe  (write)")
 			assert.Contains(t, out.String(), "Save\ufffd the\ufffd report "+kept)
 		})
 	}
@@ -855,7 +833,15 @@ func TestExactScopesAreCleaned(t *testing.T) {
 	first := request
 	first.New = plugins.Permissions{Scopes: scopes}
 
-	for name, req := range map[string]approvals.Request{"first screen": first, "update": update} {
+	// A scope cannot forge a blank line, so the blank lines are the ones that end
+	// the sections: one on a first screen, and one for each of the added and removed
+	// sections of an update.
+	for name, test := range map[string]struct {
+		req    approvals.Request
+		blanks int
+	}{"first screen": {first, 1}, "update": {update, 2}} {
+		req := test.req
+
 		t.Run(name, func(t *testing.T) {
 			c, _, out := newConsenter(t, person, "d", "n")
 			require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
@@ -868,8 +854,8 @@ func TestExactScopesAreCleaned(t *testing.T) {
 				assert.NotContains(t, block, character)
 			}
 
-			assert.Equal(t, 1, strings.Count(block, "\n\n"), "no scope can forge a line or a blank line")
-			assert.Contains(t, block, "read:cli\ufffdents,")
+			assert.Equal(t, test.blanks, strings.Count(block, "\n\n"), "no scope can forge a line or a blank line")
+			assert.Contains(t, block, "read:cli\ufffdents\n")
 			assert.Contains(t, block, "update:\ufffdlogs\n")
 		})
 	}
@@ -906,56 +892,51 @@ func TestFieldScopesAreGroupedOnTheFirstScreen(t *testing.T) {
 			scopes: []plugins.ScopePermission{mixed[0], mixed[2]},
 			fields: fieldScopes("read:connections_options"),
 			want: header +
-				"  Auth0 API    read:clients    List the clients\n" +
-				"  More fields  read:connections_options    Read the options\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" + item("read:clients", "", "List the clients") +
+				"\nMore fields\n" + item("read:connections_options", "", "Read the options") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:   "field scopes get their own block with their own alignment and optional mark",
 			scopes: mixed,
 			fields: fieldScopes("read:connections_options", "read:connections_strategy_longer"),
 			want: header +
-				"  Auth0 API    read:clients        List the clients\n" +
-				"               read:connections    List the connections (used if available)\n" +
-				"  More fields  read:connections_options            Read the options\n" +
-				"               read:connections_strategy_longer    Read the strategy (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" + item("read:clients", "", "List the clients") + item("read:connections", "(used if available)", "List the connections") +
+				"\nMore fields\n" + item("read:connections_options", "", "Read the options") + item("read:connections_strategy_longer", "(used if available)", "Read the strategy") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:   "only field scopes leave the API block at none",
 			scopes: mixed[2:],
 			fields: fieldScopes("read:connections_options", "read:connections_strategy_longer"),
 			want: header +
-				"  Auth0 API    none\n" +
-				"  More fields  read:connections_options            Read the options\n" +
-				"               read:connections_strategy_longer    Read the strategy (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nMore fields\n" + item("read:connections_options", "", "Read the options") + item("read:connections_strategy_longer", "(used if available)", "Read the strategy") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:   "no scopes show no field row",
 			scopes: nil,
 			fields: fieldScopes("read:connections_options"),
 			want: header +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:   "a field name that the plugin does not ask for changes nothing",
 			scopes: mixed[:2:2],
 			fields: fieldScopes("read:connections_options"),
 			want: header +
-				"  Auth0 API    read:clients        List the clients\n" +
-				"               read:connections    List the connections (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" + item("read:clients", "", "List the clients") + item("read:connections", "(used if available)", "List the connections") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:   "nil field scopes behave as before",
 			scopes: mixed[2:],
 			fields: nil,
 			want: header +
-				"  Auth0 API    read:connections_options            Read the options\n" +
-				"               read:connections_strategy_longer    Read the strategy (used if available)\n" +
-				"  Interactive  no\n" + firstFooter,
+				"Auth0 API scopes\n" + item("read:connections_options", "", "Read the options") + item("read:connections_strategy_longer", "(used if available)", "Read the strategy") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 	}
 
@@ -975,7 +956,7 @@ func TestFieldScopesAreGroupedOnTheFirstScreen(t *testing.T) {
 }
 
 func TestFieldScopesAreNamedOnTheUpdateScreen(t *testing.T) {
-	const header = "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n"
+	const header = changeHeader
 
 	before := plugins.Permissions{Scopes: []plugins.ScopePermission{
 		{Name: "read:clients", Reason: "List the clients"},
@@ -1005,31 +986,31 @@ func TestFieldScopesAreNamedOnTheUpdateScreen(t *testing.T) {
 			name:   "field scopes are named as such in added, removed and changed rows",
 			fields: fields,
 			want: header +
-				"  Added        field scope read:connections_added    Read more\n" +
-				"  Added        scope read:users    List the users\n" +
-				"  Removed      scope read:logs    Read the logs\n" +
-				"  Changed      field scope read:connections_options is now optional (used if available)\n" +
-				"  Changed      field scope update:connections_options is now required\n",
+				updateItem("Added", "field scope", "read:connections_added", "", "Read more") +
+				updateItem("Added", "scope", "read:users", "", "List the users") +
+				updateItem("Removed", "scope", "read:logs", "", "Read the logs") +
+				"Changed  field scope read:connections_options is now optional (used if available)\n" +
+				"Changed  field scope update:connections_options is now required\n",
 		},
 		{
 			name:   "nil field scopes behave as before",
 			fields: nil,
 			want: header +
-				"  Added        scope read:connections_added    Read more\n" +
-				"  Added        scope read:users    List the users\n" +
-				"  Removed      scope read:logs    Read the logs\n" +
-				"  Changed      scope read:connections_options is now optional (used if available)\n" +
-				"  Changed      scope update:connections_options is now required\n",
+				updateItem("Added", "scope", "read:connections_added", "", "Read more") +
+				updateItem("Added", "scope", "read:users", "", "List the users") +
+				updateItem("Removed", "scope", "read:logs", "", "Read the logs") +
+				"Changed  scope read:connections_options is now optional (used if available)\n" +
+				"Changed  scope update:connections_options is now required\n",
 		},
 		{
 			name:   "a removed field scope is named as such",
 			fields: fieldScopes("read:logs"),
 			want: header +
-				"  Added        scope read:connections_added    Read more\n" +
-				"  Added        scope read:users    List the users\n" +
-				"  Removed      field scope read:logs    Read the logs\n" +
-				"  Changed      scope read:connections_options is now optional (used if available)\n" +
-				"  Changed      scope update:connections_options is now required\n",
+				updateItem("Added", "scope", "read:connections_added", "", "Read more") +
+				updateItem("Added", "scope", "read:users", "", "List the users") +
+				updateItem("Removed", "field scope", "read:logs", "", "Read the logs") +
+				"Changed  scope read:connections_options is now optional (used if available)\n" +
+				"Changed  scope update:connections_options is now required\n",
 		},
 	}
 
@@ -1041,7 +1022,7 @@ func TestFieldScopesAreNamedOnTheUpdateScreen(t *testing.T) {
 			change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after, FieldScopes: test.fields}
 
 			require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
-			assert.Equal(t, "\n"+strings.TrimPrefix(test.want, "\n")+notEnforced, out.String())
+			assert.Equal(t, "\n"+strings.TrimPrefix(test.want, "\n")+changeFooter, out.String())
 		})
 	}
 }
@@ -1062,8 +1043,8 @@ func TestExactScopesDoNotGroupFieldScopes(t *testing.T) {
 	require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
 
 	got := out.String()
-	assert.Contains(t, got, "  More fields  read:connections_options")
-	assert.Contains(t, got, "\n  Exact scopes read:clients, read:connections_options (optional)\n\n")
+	assert.Contains(t, got, "More fields\n"+item("read:connections_options", "(used if available)", "Reason"))
+	assert.Contains(t, got, "\nExact scopes\n  read:clients\n  read:connections_options  (optional)\n\n")
 	assert.Equal(t, 1, strings.Count(got, "More fields"), "the exact scopes are not grouped")
 }
 
@@ -1073,7 +1054,7 @@ var secrets = []plugins.SecretPermission{
 	{Path: "$.client_secret", Reason: "Rotate the secret"},
 }
 
-const secretsHeading = "  This plugin can read these secret fields, which the CLI otherwise removes from responses:\n"
+const secretsHeading = "Secret fields  This plugin can read these secret fields, which the CLI otherwise removes from responses:\n"
 
 func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 	tests := []struct {
@@ -1086,21 +1067,19 @@ func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 			permissions: plugins.Permissions{Scopes: permissions.Scopes[:1], Secrets: secrets},
 			want: firstHeader +
 				secretsHeading +
-				"  Secrets      $.client_secret                      Rotate the secret\n" +
-				"               $.token_encryption.encryption_key    Decrypt the token\n" +
-				"\n" +
-				"  Auth0 API    read:clients    List the clients\n" +
-				"  Interactive  no\n" + firstFooter,
+				item("$.client_secret", "", "Rotate the secret") +
+				item("$.token_encryption.encryption_key", "", "Decrypt the token") +
+				"\nAuth0 API scopes\n" + item("read:clients", "", "List the clients") +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name:        "secret fields and no scopes",
 			permissions: plugins.Permissions{Secrets: secrets[:1]},
 			want: firstHeader +
 				secretsHeading +
-				"  Secrets      $.token_encryption.encryption_key    Decrypt the token\n" +
-				"\n" +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				item("$.token_encryption.encryption_key", "", "Decrypt the token") +
+				"\nAuth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "two reasons for one path both show",
@@ -1110,11 +1089,10 @@ func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 			}},
 			want: firstHeader +
 				secretsHeading +
-				"  Secrets      $.client_secret    One\n" +
-				"               $.client_secret    Two\n" +
-				"\n" +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				item("$.client_secret", "", "One") +
+				item("$.client_secret", "", "Two") +
+				"\nAuth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "white space and control characters in a path and a reason are cleaned",
@@ -1123,10 +1101,9 @@ func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 			}},
 			want: firstHeader +
 				secretsHeading +
-				"  Secrets      $.a\ufffd[2J.b    Why\ufffd[2J\ufffd\ufffd Interactive yes now\n" +
-				"\n" +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				item("$.a\ufffd[2J.b", "", "Why\ufffd[2J\ufffd\ufffd Interactive yes now") +
+				"\nAuth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 		{
 			name: "a long reason is cut after 200 runes",
@@ -1135,10 +1112,9 @@ func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 			}},
 			want: firstHeader +
 				secretsHeading +
-				"  Secrets      $.a    " + strings.Repeat("é", 200) + "…\n" +
-				"\n" +
-				"  Auth0 API    none\n" +
-				"  Interactive  no\n" + firstFooter,
+				item("$.a", "", strings.Repeat("é", 200)+"…") +
+				"\nAuth0 API scopes  none\n" +
+				"\nInteractive  no\n" + firstFooter,
 		},
 	}
 
@@ -1158,7 +1134,10 @@ func TestFirstApprovalScreenWithSecrets(t *testing.T) {
 }
 
 func TestSecretFieldsOfAnUpdate(t *testing.T) {
-	const header = "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n"
+	const (
+		header           = changeHeader
+		addedSecretsNote = "This version can read more secret fields, which the CLI otherwise removes from responses:\n\n"
+	)
 
 	base := plugins.Permissions{
 		Scopes:  []plugins.ScopePermission{{Name: "read:clients", Reason: "List the clients"}},
@@ -1192,23 +1171,23 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 		{
 			name:  "an added secret field",
 			after: with(base.Secrets[0], plugins.SecretPermission{Path: "$.token_encryption.encryption_key", Reason: "Decrypt the token"}),
-			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
-				"  Added        secret field $.token_encryption.encryption_key    Decrypt the token\n",
+			want: addedSecretsNote +
+				updateItem("Added", "secret field", "$.token_encryption.encryption_key", "", "Decrypt the token"),
 		},
 		{
 			name:  "a removed secret field",
 			after: with(),
-			want:  "  Removed      secret field $.client_secret    Rotate the secret\n",
+			want:  updateItem("Removed", "secret field", "$.client_secret", "", "Rotate the secret"),
 		},
 		{
 			name:  "a changed reason",
 			after: with(plugins.SecretPermission{Path: "$.client_secret", Reason: "Sign the token"}),
-			want:  "  Changed      secret field $.client_secret    Sign the token\n",
+			want:  updateItem("Changed", "secret field", "$.client_secret", "", "Sign the token"),
 		},
 		{
 			name:  "a path that differs only in case is the same path, so a changed reason is a change that shows the new spelling",
 			after: with(plugins.SecretPermission{Path: "$.Client_Secret", Reason: "Sign the token"}),
-			want:  "  Changed      secret field $.Client_Secret    Sign the token\n",
+			want:  updateItem("Changed", "secret field", "$.Client_Secret", "", "Sign the token"),
 		},
 		{
 			name: "secret rows come before the scope rows",
@@ -1216,11 +1195,11 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 				Scopes:  []plugins.ScopePermission{{Name: "read:logs", Reason: "Read the logs"}},
 				Secrets: []plugins.SecretPermission{{Path: "$.other", Reason: "Other"}},
 			},
-			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
-				"  Added        secret field $.other    Other\n" +
-				"  Removed      secret field $.client_secret    Rotate the secret\n" +
-				"  Added        scope read:logs    Read the logs\n" +
-				"  Removed      scope read:clients    List the clients\n",
+			want: addedSecretsNote +
+				updateItem("Added", "secret field", "$.other", "", "Other") +
+				updateItem("Removed", "secret field", "$.client_secret", "", "Rotate the secret") +
+				updateItem("Added", "scope", "read:logs", "", "Read the logs") +
+				updateItem("Removed", "scope", "read:clients", "", "List the clients"),
 		},
 		{
 			name: "a path that two commands ask for is one item",
@@ -1228,21 +1207,21 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 				plugins.SecretPermission{Path: "$.client_secret", Reason: "Rotate the secret"},
 				plugins.SecretPermission{Path: "$.client_secret", Reason: "Sign the token"},
 			),
-			want: "  Changed      secret field $.client_secret    Rotate the secret; Sign the token\n",
+			want: updateItem("Changed", "secret field", "$.client_secret", "", "Rotate the secret; Sign the token"),
 		},
 		{
 			// ToLower makes the dotted capital I a small i, but the proxy compares names
 			// with EqualFold, for which they differ, so the path is a new one.
 			name:  "a path that ToLower but not the proxy treats as the same is added and removed",
 			after: with(plugins.SecretPermission{Path: "$.cl\u0130ent_secret", Reason: "Rotate the secret"}),
-			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
-				"  Added        secret field $.cl\u0130ent_secret    Rotate the secret\n" +
-				"  Removed      secret field $.client_secret    Rotate the secret\n",
+			want: addedSecretsNote +
+				updateItem("Added", "secret field", "$.cl\u0130ent_secret", "", "Rotate the secret") +
+				updateItem("Removed", "secret field", "$.client_secret", "", "Rotate the secret"),
 		},
 		{
 			name:  "a reason that holds the joining text is one reason",
 			after: with(plugins.SecretPermission{Path: "$.client_secret", Reason: "Rotate the secret; Sign the token"}),
-			want:  "  Changed      secret field $.client_secret    Rotate the secret; Sign the token\n",
+			want:  updateItem("Changed", "secret field", "$.client_secret", "", "Rotate the secret; Sign the token"),
 		},
 	}
 
@@ -1250,7 +1229,7 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			got, prompts := ask(t, test.after, "n")
 
-			assert.Equal(t, header+test.want+notEnforced, got)
+			assert.Equal(t, header+test.want+changeFooter, got)
 			require.NotEmpty(t, prompts)
 		})
 	}
@@ -1264,7 +1243,7 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
 		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
 
-		assert.Contains(t, out.String(), "  Changed      secret field $.a    x; y\n")
+		assert.Contains(t, out.String(), updateItem("Changed", "secret field", "$.a", "", "x; y"))
 	})
 
 	t.Run("a change of only the secret fields is shown as a change", func(t *testing.T) {
@@ -1283,7 +1262,7 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 
 		got, _ := ask(t, after, "n")
 
-		assert.Equal(t, header+"  Added        host a.io    One\n"+notEnforced, got)
+		assert.Equal(t, header+updateItem("Added", "host", "a.io", "", "One")+changeFooter, got)
 	})
 
 	t.Run("a path that differs only in case and nothing else shows the full screen", func(t *testing.T) {
@@ -1298,7 +1277,7 @@ func TestSecretFieldsOfAnUpdate(t *testing.T) {
 		got, _ := ask(t, with(plugins.SecretPermission{Path: "$.a\x1b[2J", Reason: "Why\x1b[2J\r\n  Interactive  yes"}), "n")
 
 		assert.NotContains(t, got, "\x1b")
-		assert.Contains(t, got, "  Added        secret field $.a\ufffd[2J    Why\ufffd[2J\ufffd\ufffd Interactive yes\n")
+		assert.Contains(t, got, updateItem("Added", "secret field", "$.a\ufffd[2J", "", "Why\ufffd[2J\ufffd\ufffd Interactive yes"))
 	})
 }
 
@@ -1313,8 +1292,12 @@ func TestExactViewOfSecretFields(t *testing.T) {
 		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
 		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
 		assert.Equal(t, []string{
-			"  Secret paths $.client_secret, $.token_encryption.encryption_key",
-			"  Exact scopes read:clients",
+			"Secret paths",
+			"  $.client_secret",
+			"  $.token_encryption.encryption_key",
+			"",
+			"Exact scopes",
+			"  read:clients",
 		}, exactBlock(t, out.String()))
 	})
 
@@ -1327,7 +1310,7 @@ func TestExactViewOfSecretFields(t *testing.T) {
 
 		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
 		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
-		assert.Equal(t, []string{"  Secret paths $.token_encryption.encryption_key"}, exactBlock(t, out.String()))
+		assert.Equal(t, []string{"Secret paths", "  $.token_encryption.encryption_key"}, exactBlock(t, out.String()))
 	})
 
 	t.Run("a path is cleaned", func(t *testing.T) {
@@ -1339,7 +1322,7 @@ func TestExactViewOfSecretFields(t *testing.T) {
 
 		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
 		assert.NotContains(t, out.String(), "\x1b")
-		assert.Equal(t, []string{"  Secret paths $.a\ufffd[2J"}, exactBlock(t, out.String()))
+		assert.Equal(t, []string{"Secret paths", "  $.a\ufffd[2J"}, exactBlock(t, out.String()))
 	})
 
 	t.Run("an update lists the added and removed paths by name, before the scopes, and a path that differs in case is neither", func(t *testing.T) {
@@ -1363,9 +1346,9 @@ func TestExactViewOfSecretFields(t *testing.T) {
 		parts := strings.SplitAfter(out.String(), notEnforced)
 		require.Len(t, parts, 2)
 		assert.Equal(t, "\n"+
-			"  Added        secret field $.new\n"+
-			"  Added        read:logs\n"+
-			"  Removed      secret field $.gone\n"+
+			"Added\n  secret field $.new\n  read:logs\n"+
+			"\n"+
+			"Removed\n  secret field $.gone\n"+
 			"\n", parts[1])
 	})
 
@@ -1380,7 +1363,7 @@ func TestExactViewOfSecretFields(t *testing.T) {
 
 		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
 		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
-		assert.True(t, strings.HasSuffix(out.String(), "\n  Added        secret field $.token_encryption.encryption_key\n\n"), out.String())
+		assert.True(t, strings.HasSuffix(out.String(), "\nAdded\n  secret field $.token_encryption.encryption_key\n\n"), out.String())
 	})
 }
 
