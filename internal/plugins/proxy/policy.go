@@ -49,7 +49,16 @@ type Policy struct {
 
 	// The secret paths are the members removed at one place.
 	secretPaths []secretPath
+
+	// The kept paths are the members that are not removed although they are
+	// secret, each at exactly the place that a pattern points at. They are set by
+	// KeepSecrets, and a policy from NewPolicy keeps nothing.
+	keptPaths []secretPath
 }
+
+// maxKeptSecrets is how many secret paths a command can ask to keep, which is the
+// limit of the plugin manifest.
+const maxKeptSecrets = 10
 
 // secretPath is a pattern of a member that responses must not carry, as steps
 // from the root of the response. The names are compared without regard to case.
@@ -209,9 +218,20 @@ func (r *rule) allowedBy(declared map[string]struct{}) bool {
 
 // compileSecretPath compiles a pattern that the registry package validated.
 func compileSecretPath(pattern string) (secretPath, error) {
-	segments, err := registry.ParseSecretPath(pattern)
+	compiled, err := parseSecretPath(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("%w: secretFields.paths: %w", registry.ErrInvalidIndex, err)
+	}
+
+	return compiled, nil
+}
+
+// parseSecretPath parses a pattern with registry.ParseSecretPath and compiles
+// its segments. The error is the one of the parser, which repeats the pattern.
+func parseSecretPath(pattern string) (secretPath, error) {
+	segments, err := registry.ParseSecretPath(pattern)
+	if err != nil {
+		return nil, err
 	}
 
 	compiled := make(secretPath, 0, len(segments))
@@ -310,19 +330,61 @@ func (p pathStep) matches(actual pathStep) bool {
 	return p.item == actual.item && (p.item || strings.EqualFold(p.name, actual.name))
 }
 
+// KeepSecrets returns a copy of the policy that keeps the members at the
+// patterns, which are secret path patterns as in secretFields.paths. A member
+// that would be removed as secret stays, with its value, when the whole path to
+// it matches one of the patterns. The members below it are checked as usual, so
+// keeping $.options does not keep $.options.client_secret, and a member of the
+// same name at another place is still removed. The patterns add to what the
+// policy already keeps.
+//
+// It never changes the policy, which can be shared, and it returns the policy
+// itself when there is no pattern. It returns ErrInvalidKeptSecret, with the
+// position of the pattern and not the pattern, when a pattern is not valid or
+// when the policy would keep more than the manifest allows a command to ask for.
+func (p *Policy) KeepSecrets(patterns []string) (*Policy, error) {
+	if len(patterns) == 0 {
+		return p, nil
+	}
+
+	if p == nil {
+		return nil, ErrNoScopeTable
+	}
+
+	if len(p.keptPaths)+len(patterns) > maxKeptSecrets {
+		return nil, fmt.Errorf("%w: %d paths, at most %d are allowed", ErrInvalidKeptSecret, len(p.keptPaths)+len(patterns), maxKeptSecrets)
+	}
+
+	kept := slices.Clone(p.keptPaths)
+
+	for n, pattern := range patterns {
+		compiled, err := parseSecretPath(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("%w: entry %d is not a secret path", ErrInvalidKeptSecret, n)
+		}
+
+		kept = append(kept, compiled)
+	}
+
+	copied := *p
+	copied.keptPaths = kept
+
+	return &copied, nil
+}
+
 // isSecret reports whether the member at the path is one that responses must not
 // carry. The last step of the path is the member. It is one of the fields that
-// are removed at any depth, or it is at one of the paths.
+// are removed at any depth, or it is at one of the paths, and it is not at one of
+// the kept paths.
 func (p *Policy) isSecret(path []pathStep) bool {
 	if len(path) == 0 || path[len(path)-1].item {
 		return false
 	}
 
-	if _, ok := p.anywhere[foldName(path[len(path)-1].name)]; ok {
-		return true
-	}
+	_, secret := p.anywhere[foldName(path[len(path)-1].name)]
+	secret = secret || slices.ContainsFunc(p.secretPaths, func(s secretPath) bool { return s.matches(path) })
 
-	return slices.ContainsFunc(p.secretPaths, func(s secretPath) bool { return s.matches(path) })
+	return secret && !slices.ContainsFunc(p.keptPaths, func(s secretPath) bool { return s.matches(path) })
 }
 
 // foldName returns the name with every letter replaced by the smallest letter
