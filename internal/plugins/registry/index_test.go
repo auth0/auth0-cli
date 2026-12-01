@@ -599,6 +599,7 @@ func TestParseIndex_NormalizedPermissions(t *testing.T) {
 		return plugins.FilePermission{Path: path, Access: plugins.FileAccessRead, Reason: "Why"}
 	}
 	env := func(name string) plugins.EnvPermission { return plugins.EnvPermission{Name: name, Reason: "Why"} }
+	secret := func(path string) plugins.SecretPermission { return plugins.SecretPermission{Path: path, Reason: "Why"} }
 
 	tests := []struct {
 		name    string
@@ -627,6 +628,11 @@ func TestParseIndex_NormalizedPermissions(t *testing.T) {
 		{name: "duplicate files", change: func(p *plugins.Permissions) { p.Files = []plugins.FilePermission{file("a"), file("a")} }, wantErr: ".permissions.files:"},
 		{name: "unsorted env", change: func(p *plugins.Permissions) { p.Env = []plugins.EnvPermission{env("B"), env("A")} }, wantErr: ".permissions.env:"},
 		{name: "duplicate env", change: func(p *plugins.Permissions) { p.Env = []plugins.EnvPermission{env("A"), env("A")} }, wantErr: ".permissions.env:"},
+		{name: "unsorted secrets", change: func(p *plugins.Permissions) { p.Secrets = []plugins.SecretPermission{secret("$.b"), secret("$.a")} }, wantErr: ".permissions.secrets:"},
+		{name: "secrets with the same path in the wrong order of reasons", change: func(p *plugins.Permissions) {
+			p.Secrets = []plugins.SecretPermission{{Path: "$.a", Reason: "B"}, {Path: "$.a", Reason: "A"}}
+		}, wantErr: ".permissions.secrets:"},
+		{name: "duplicate secrets", change: func(p *plugins.Permissions) { p.Secrets = []plugins.SecretPermission{secret("$.a"), secret("$.a")} }, wantErr: ".permissions.secrets:"},
 		{
 			name: "sorted and distinct permissions",
 			change: func(p *plugins.Permissions) {
@@ -634,6 +640,7 @@ func TestParseIndex_NormalizedPermissions(t *testing.T) {
 				p.Hosts = []plugins.HostPermission{host("a.example.com"), host("b.example.com")}
 				p.Files = []plugins.FilePermission{file("a"), file("b")}
 				p.Env = []plugins.EnvPermission{env("A"), env("B")}
+				p.Secrets = []plugins.SecretPermission{secret("$.a"), secret("$.b")}
 			},
 		},
 	}
@@ -887,6 +894,7 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"case-variant-key":          {"field name must be written as"},
 		"unsorted-permissions":      {"not normalized"},
 		"duplicate-permissions":     {"not normalized"},
+		"invalid-secret-path":       {"does not match pattern"},
 		"permissions-hash-mismatch": {"does not match"},
 		"unsafe-text":               {"does not match pattern", "maxLength"},
 		"text-too-long":             {"maxLength: got 201, want 200"},
