@@ -2156,7 +2156,7 @@ func TestPluginEnvironment_KeepsTheCredentialsOfTheCLI(t *testing.T) {
 
 	t.Setenv("AWS_PROFILE", "production")
 
-	env := environment(top, command, pluginTestTenant, []string{"AUTH0_PLUGIN_DOMAIN=127.0.0.1:1"})
+	env := environment(top, command, pluginTestTenant, []string{"AUTH0_PLUGIN_DOMAIN=127.0.0.1:1"}, nil, false)
 
 	assert.Contains(t, env, "AWS_PROFILE=production", "a variable that is not the CLI's still passes when declared")
 
