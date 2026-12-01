@@ -53,7 +53,18 @@ type commandNode struct {
 	Interactive    bool           `json:"interactive,omitempty"`
 	Output         *commandOutput `json:"output,omitempty"`
 
+	// ExitCodes are the exit codes that the manifest of a plugin command documents,
+	// sorted by code. They are listed with the detail of the command only, like the
+	// flags, and they are documentation: the CLI does not check them.
+	ExitCodes []commandExitCode `json:"exitCodes,omitempty"`
+
 	Subcommands []commandNode `json:"subcommands,omitempty"`
+}
+
+// commandExitCode is one exit code of a plugin command, as its manifest documents it.
+type commandExitCode struct {
+	Code    int    `json:"code"`
+	Meaning string `json:"meaning"`
 }
 
 // commandOutput is the output a plugin command supports, as its manifest declares
@@ -101,8 +112,9 @@ func commandsCmd(cli *cli) *cobra.Command {
 			"`auth0 commands apps` or `auth0 commands apps create`. This keeps the output focused when " +
 			"you only care about one area.\n\n" +
 			"Use `--flat` to list every runnable command on its own line, which is the easiest form to " +
-			"scan or match an intent against. Add `--detailed` to include usage lines, flags, arguments and " +
-			"whether authentication is required for each command, so you (or an agent) can construct a valid " +
+			"scan or match an intent against. Add `--detailed` to include usage lines, flags, arguments, " +
+			"the documented exit codes of plugin commands and whether authentication is required for " +
+			"each command, so you (or an agent) can construct a valid " +
 			"invocation without opening each `--help` page. Use `--json` for a machine-readable representation.",
 		Example: `  auth0 commands
   auth0 commands --flat
@@ -207,6 +219,12 @@ func buildNode(cmd *cobra.Command, level, maxDepth int, detailed bool) commandNo
 		node.RequiredScopes = info.Scopes
 		node.Interactive = info.Interactive
 		node.Output = info.Output
+
+		// The exit codes are documentation, like the flags, so they come with the
+		// detail of the command only.
+		if detailed {
+			node.ExitCodes = info.ExitCodes
+		}
 	}
 
 	if detailed {
