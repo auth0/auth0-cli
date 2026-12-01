@@ -192,6 +192,7 @@ func TestPluginDevCmds_NeedDevMode(t *testing.T) {
 				{"plugin", "dev", "unlink", "checkmate"},
 				{"plugin", "dev", "validate", build.Dir},
 				{"plugin", "dev", "record", build.Dir},
+				{"plugin", "dev", "policy", "generate", build.Dir},
 			}
 
 			for _, args := range commands {
