@@ -2576,6 +2576,112 @@ func TestApprovePluginCmd(t *testing.T) {
 	})
 }
 
+// terminalsAre puts the streams of the process in the given state, instead of
+// the single Terminal switch, so that the real decision of the service runs.
+func (e *pluginEnv) terminalsAre(stdin, stdout, stderr bool) {
+	e.svc.interactive = nil
+	e.svc.terminals = func() (bool, bool, bool) { return stdin, stdout, stderr }
+	e.svc.prompter = newPluginPrompter(strings.NewReader("y\n"), e.stderr)
+}
+
+func TestPluginService_CanPrompt(t *testing.T) {
+	tests := []struct {
+		name                  string
+		stdin, stdout, stderr bool
+		args                  []string
+		want                  bool
+	}{
+		{"all terminals", true, true, true, nil, true},
+		{"stderr redirected", true, true, false, nil, false},
+		{"stdin not a terminal", false, true, true, nil, false},
+		{"stdout redirected", true, false, true, nil, false},
+		{"only stdin", true, false, false, nil, false},
+		{"only stderr", false, false, true, nil, false},
+		{"no terminal", false, false, false, nil, false},
+		{"all terminals with --no-input", true, true, true, []string{"--no-input"}, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := &cobra.Command{Use: "auth0"}
+			root.Flags().Bool("no-input", false, "")
+			require.NoError(t, root.ParseFlags(test.args))
+
+			svc := &pluginService{terminals: func() (bool, bool, bool) { return test.stdin, test.stdout, test.stderr }}
+
+			assert.Equal(t, test.want, svc.canPrompt(root))
+		})
+	}
+
+	t.Run("a command without the no-input flag cannot prompt", func(t *testing.T) {
+		svc := &pluginService{terminals: func() (bool, bool, bool) { return true, true, true }}
+
+		assert.False(t, svc.canPrompt(&cobra.Command{Use: "auth0"}))
+	})
+}
+
+// TestPluginConsent_NeedsEveryStream runs the install and approve commands with
+// the terminals of the process in each state that matters. The consent screen is
+// written to stderr and the answer is read from stdin, so a person is asked only
+// when both are terminals, and, as for every prompt of the CLI, stdout too.
+func TestPluginConsent_NeedsEveryStream(t *testing.T) {
+	tests := []struct {
+		name                  string
+		stdin, stdout, stderr bool
+		prompts               bool
+	}{
+		{"all terminals", true, true, true, true},
+		{"stderr redirected", true, true, false, false},
+		{"stdin not a terminal", false, true, true, false},
+		{"stdout redirected", true, false, true, false},
+	}
+
+	for _, test := range tests {
+		t.Run("install, "+test.name, func(t *testing.T) {
+			e, record := newInstallEnv(t)
+			e.terminalsAre(test.stdin, test.stdout, test.stderr)
+
+			require.NoError(t, e.run("plugin", "install", "checkmate", "--tenant", pluginTestTenant))
+
+			out := e.stderr.String()
+			assert.Contains(t, out, "Installed auth0/checkmate 1.0.0.")
+			assert.Equal(t, []string{pluginTestID}, e.installedIDs())
+
+			if test.prompts {
+				assert.Contains(t, out, "This plugin asks to use your Auth0 tenant "+pluginTestTenant)
+				assert.Equal(t, map[string]string{pluginTestTenant: record.PermissionsHash}, e.approvedHashes(pluginTestID))
+
+				return
+			}
+
+			assert.NotContains(t, out, "This plugin asks to use your Auth0 tenant")
+			assert.NotContains(t, out, "Approve for")
+			assert.Contains(t, out, "Approve it in a terminal with: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com")
+			assert.Empty(t, e.approvedHashes(pluginTestID))
+		})
+
+		t.Run("approve, "+test.name, func(t *testing.T) {
+			e, record := newInstallEnv(t)
+			e.install("1.0.0")
+			e.terminalsAre(test.stdin, test.stdout, test.stderr)
+
+			err := e.run("plugin", "approve", "checkmate", "--tenant", pluginTestTenant)
+
+			if test.prompts {
+				require.NoError(t, err)
+				assert.Contains(t, e.stderr.String(), "This plugin asks to use your Auth0 tenant "+pluginTestTenant)
+				assert.Equal(t, map[string]string{pluginTestTenant: record.PermissionsHash}, e.approvedHashes(pluginTestID))
+
+				return
+			}
+
+			require.EqualError(t, err, "only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com")
+			assert.NotContains(t, e.stderr.String(), "This plugin asks to use your Auth0 tenant")
+			assert.Empty(t, e.approvedHashes(pluginTestID))
+		})
+	}
+}
+
 // TestPluginCommands_RefuseTwoOutputFormats gives each command that prints a
 // result two output flags at once, and expects it to refuse before it does
 // anything.
