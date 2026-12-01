@@ -36,6 +36,10 @@ type PluginLinkResult struct {
 	Banner           string `json:"banner"`
 	ApprovalRequired bool   `json:"approvalRequired"`
 	ApproveCommand   string `json:"approveCommand,omitempty"`
+
+	// ReplacesInstalled is true when an installed plugin has the same name, so that
+	// the linked build runs in its place.
+	ReplacesInstalled bool `json:"replacesInstalled"`
 }
 
 // PluginPolicyGenerated is the result of writing a dev policy: where it is, how

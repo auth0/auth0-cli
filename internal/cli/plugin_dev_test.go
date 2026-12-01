@@ -238,7 +238,8 @@ func TestLinkPluginCmd(t *testing.T) {
 			"bin": `+strconv.Quote(build.Bin)+`,
 			"banner": `+strconv.Quote("Running the linked build of auth0/checkmate 1.0.0 from "+build.Dir+". Its files are not checked against a release.")+`,
 			"approvalRequired": true,
-			"approveCommand": "auth0 plugin approve auth0/checkmate --tenant `+pluginTestTenant+`"
+			"approveCommand": "auth0 plugin approve auth0/checkmate --tenant `+pluginTestTenant+`",
+			"replacesInstalled": false
 		}`, e.stdout.String())
 	})
 
@@ -475,7 +476,7 @@ func TestLinkPluginCmd_DevPolicy(t *testing.T) {
 
 		object := e.jsonObject()
 		assert.NotContains(t, object, "policy")
-		assert.ElementsMatch(t, []string{"id", "version", "path", "bin", "banner", "approvalRequired", "approveCommand"}, slices.Collect(maps.Keys(object)))
+		assert.ElementsMatch(t, []string{"id", "version", "path", "bin", "banner", "approvalRequired", "approveCommand", "replacesInstalled"}, slices.Collect(maps.Keys(object)))
 	})
 }
 
@@ -1702,4 +1703,98 @@ func TestVerifiedLinked(t *testing.T) {
 		assert.Nil(t, used)
 		assert.Equal(t, build.Manifest.PermissionsHash(), verifiedLinked(opened).PermissionsHash)
 	})
+}
+
+func TestLinkPluginCmd_ReplacesInstalled(t *testing.T) {
+	const warning = "The installed plugin auth0/checkmate 1.0.0 has the same name, so auth0 checkmate runs the linked build instead of it. Unlink the build with: auth0 plugin dev unlink checkmate to run the installed plugin again."
+
+	tests := []struct {
+		name string
+
+		// Installed is true when version 1.0.0 of the plugin is installed, and linked
+		// when another build of it is linked already.
+		installed bool
+		linked    bool
+	}{
+		{name: "an installed plugin of the same name", installed: true},
+		{name: "an installed plugin that is linked already", installed: true, linked: true},
+		{name: "nothing installed"},
+		{name: "a link that is replaced, with nothing installed", linked: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newPluginEnv(t)
+			if test.installed {
+				e = newRunEnv(t, fixtureCommands()).pluginEnv
+			}
+
+			t.Setenv(pluginDevModeEnv, "true")
+
+			if test.linked {
+				e.link(writeDevBuild(t, "1.5.0", fixtureCommands(), stubExecutable))
+			}
+
+			build := writeDevBuild(t, "2.0.0", fixtureCommands(), stubExecutable)
+
+			require.NoError(t, e.run("plugin", "dev", "link", build.Dir, "--tenant", pluginTestTenant, "--json"))
+
+			assert.Equal(t, test.installed, e.jsonObject()["replacesInstalled"], "the key is always there")
+			assert.Equal(t, test.installed, strings.Contains(e.stderr.String(), warning), e.stderr.String())
+			assert.Equal(t, map[string]devlink.Link{pluginTestID: {Path: build.Dir, Bin: build.Bin}}, e.links(), "the link is made either way")
+		})
+	}
+}
+
+func TestPluginDevLinkAndUnlink_PluginsDisabled(t *testing.T) {
+	tests := []struct {
+		value    string
+		disabled bool
+	}{
+		{"true", true},
+		{"TRUE", true},
+		{"1", true},
+		{"yes", true},
+		{"false", false},
+		{"0", false},
+		{"", false},
+	}
+
+	for _, test := range tests {
+		t.Run(strconv.Quote(test.value), func(t *testing.T) {
+			e := newDevEnv(t)
+			build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+			e.link(build)
+
+			other := writeDevBuild(t, "2.0.0", fixtureCommands(), stubExecutable)
+
+			t.Setenv(pluginsDisabledEnv, test.value)
+
+			err := e.run("plugin", "dev", "link", other.Dir)
+
+			if test.disabled {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), pluginsDisabledEnv)
+				assert.Contains(t, err.Error(), "auth0 plugin dev link is not available")
+				assert.Equal(t, map[string]devlink.Link{pluginTestID: {Path: build.Dir, Bin: build.Bin}}, e.links(), "the link is as it was")
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, other.Dir, e.links()[pluginTestID].Path)
+			}
+
+			err = e.run("plugin", "dev", "unlink", "checkmate")
+
+			if test.disabled {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), pluginsDisabledEnv)
+				assert.Contains(t, err.Error(), "auth0 plugin dev unlink is not available")
+				assert.Contains(t, e.links(), pluginTestID, "the link is still there")
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Empty(t, e.links())
+		})
+	}
 }

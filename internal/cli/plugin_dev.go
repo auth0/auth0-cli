@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +105,10 @@ func linkPluginCmd(cli *cli) *cobra.Command {
 				return err
 			}
 
+			if err := checkPluginsEnabled(cmd); err != nil {
+				return err
+			}
+
 			path := "."
 			if len(args) == 1 {
 				path = args[0]
@@ -167,17 +172,23 @@ func linkPluginCmd(cli *cli) *cobra.Command {
 				return err
 			}
 
+			// The installed plugins are read before the link is made, and only to say
+			// that the link takes the place of one. A lockfile that cannot be read is
+			// no reason to refuse a link.
+			installed := installedVersion(svc, manifest.ID)
+
 			links := devlink.Links{Dir: svc.store.Dir}
 			if err := links.Add(cmd.Context(), manifest.ID, devlink.Link{Path: dir, Bin: bin, Policy: policy}); err != nil {
 				return linksError(err)
 			}
 
-			return sayLinked(cmd, cli, svc, manifest, policy, policyNote, display.PluginLinkResult{
-				ID:      manifest.ID,
-				Version: manifest.Version,
-				Path:    dir,
-				Bin:     bin,
-				Banner:  linkedBanner(manifest.ID, manifest.Version, dir),
+			return sayLinked(cmd, cli, svc, manifest, policy, policyNote, installed, display.PluginLinkResult{
+				ID:                manifest.ID,
+				Version:           manifest.Version,
+				Path:              dir,
+				Bin:               bin,
+				Banner:            linkedBanner(manifest.ID, manifest.Version, dir),
+				ReplacesInstalled: installed != "",
 			})
 		},
 	}
@@ -246,7 +257,7 @@ func devPolicyIsOlder(dir, policyPath string) bool {
 // sayLinked tells the person what was linked, what each run prints, and whether
 // the plugin still needs an approval, and prints the result for a machine. A
 // policy note, when there is one, is a warning about the dev policy.
-func sayLinked(cmd *cobra.Command, cli *cli, svc *pluginService, manifest *plugins.Manifest, policy, policyNote string, result display.PluginLinkResult) error {
+func sayLinked(cmd *cobra.Command, cli *cli, svc *pluginService, manifest *plugins.Manifest, policy, policyNote, installed string, result display.PluginLinkResult) error {
 	op := newPluginOperation(cmd, cli, svc, nil)
 
 	// The approval of a linked build covers its dev policy too, so a person who
@@ -270,6 +281,11 @@ func sayLinked(cmd *cobra.Command, cli *cli, svc *pluginService, manifest *plugi
 	r.Infof("Linked %s %s from %s. Run it with: auth0 %s", manifest.ID, plugins.SafeText(manifest.Version), plugins.SafeText(result.Path), manifest.Name())
 	r.Infof("Every run prints this line on stderr: %s", result.Banner)
 
+	if result.ReplacesInstalled {
+		r.Warnf("The installed plugin %s %s has the same name, so auth0 %s runs the linked build instead of it. Unlink the build with: auth0 plugin dev unlink %s to run the installed plugin again.",
+			manifest.ID, plugins.SafeText(installed), manifest.Name(), manifest.Name())
+	}
+
 	if policyNote != "" {
 		r.Warnf("%s", policyNote)
 	}
@@ -278,6 +294,24 @@ func sayLinked(cmd *cobra.Command, cli *cli, svc *pluginService, manifest *plugi
 	r.PluginLinked(result)
 
 	return nil
+}
+
+// installedVersion returns the active version of the installed plugin with the ID,
+// or an empty string when none is installed or the lockfile cannot be read. An
+// entry with no active version is still an installed plugin.
+func installedVersion(svc *pluginService, id string) string {
+	installed, err := svc.store.List()
+	if err != nil {
+		return ""
+	}
+
+	for _, plugin := range installed {
+		if plugin.ID == id {
+			return cmp.Or(plugin.Active, "(no active version)")
+		}
+	}
+
+	return ""
 }
 
 // linkedBanner is the line that every run of a linked plugin prints on stderr.
@@ -296,6 +330,10 @@ func unlinkPluginCmd(cli *cli) *cobra.Command {
   auth0 plugin dev unlink auth0/checkmate`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requirePluginDevMode(); err != nil {
+				return err
+			}
+
+			if err := checkPluginsEnabled(cmd); err != nil {
 				return err
 			}
 

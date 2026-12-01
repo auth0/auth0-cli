@@ -145,7 +145,7 @@ func TestRenderer_PluginLinked(t *testing.T) {
 	r, stdout, _ := pluginRenderer(OutputFormatJSONCompact)
 	r.PluginLinked(result)
 	assert.JSONEq(t, `{"id":"auth0/checkmate","version":"1.0.0","path":"/work/checkmate","bin":"/work/checkmate/checkmate","banner":"Running the linked build.",
-		"approvalRequired":true,"approveCommand":"auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com"}`, stdout.String())
+		"approvalRequired":true,"approveCommand":"auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com","replacesInstalled":false}`, stdout.String())
 
 	// A person gets the lines that the command printed, not a table or a CSV file.
 	for _, format := range []OutputFormat{"", OutputFormatCSV} {
