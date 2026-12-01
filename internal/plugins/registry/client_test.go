@@ -858,8 +858,8 @@ func TestClient_Status(t *testing.T) {
 		{name: "within the default check interval", age: 24 * time.Hour, wantRunnable: true},
 		{name: "past the default check interval", age: 24*time.Hour + time.Second, wantStale: true, wantRunnable: true, wantWarning: "last refreshed 24 hours ago"},
 		{name: "days old", age: 5 * 24 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "last refreshed 5 days ago"},
-		{name: "exactly at the default offline grace", age: 30 * 24 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "30 days ago"},
-		{name: "past the default offline grace", age: 30*24*time.Hour + time.Second, wantStale: true, wantWarning: "installed plugins cannot run"},
+		{name: "exactly at the default offline grace", age: 7 * 24 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "7 days ago"},
+		{name: "past the default offline grace", age: 7*24*time.Hour + time.Second, wantStale: true, wantWarning: "installed plugins cannot run"},
 		{name: "past a short check interval", policy: registry.Policy{CheckIntervalHours: 1}, age: 90 * time.Minute, wantStale: true, wantRunnable: true, wantWarning: "1 hour ago"},
 		{name: "within a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 47 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "47 hours ago"},
 		{name: "past a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 49 * time.Hour, wantStale: true, wantWarning: "installed plugins cannot run"},
@@ -1035,12 +1035,12 @@ func TestClient_EnsureFresh(t *testing.T) {
 	t.Run("stops being runnable when the registry keeps serving an older index", func(t *testing.T) {
 		_, client := cacheNewerThanRegistry(t)
 
-		client.Now = fixedClock(base.Add(25*time.Hour + 29*24*time.Hour))
+		client.Now = fixedClock(base.Add(25*time.Hour + 6*24*time.Hour))
 		_, status, err := client.EnsureFresh(context.Background())
 		require.NoError(t, err)
 		assert.True(t, status.Runnable, "still within the offline grace period")
 
-		client.Now = fixedClock(base.Add(25*time.Hour + 31*24*time.Hour))
+		client.Now = fixedClock(base.Add(25*time.Hour + 8*24*time.Hour))
 		index, status, err := client.EnsureFresh(context.Background())
 
 		require.NoError(t, err)
