@@ -948,9 +948,10 @@ func TestInfoPluginCmd(t *testing.T) {
 		out := e.stdout.String()
 		assert.Regexp(t, `PERMISSIONS\s+0 scopes, 0 hosts, 0 file paths, 0 environment variables, 1 secret field\s*\n`, out)
 		assert.Regexp(t, `SECRET FIELDS\s+Experimental. The plugin can read these fields, which the CLI otherwise removes:`, out)
-		assert.Contains(t, out, "$[*].options.bindPassword: Binds to the directory.")
-		assert.Regexp(t, `REMOVED FIELDS\s+client_secret, signing_key \(at any depth\)`, out)
-		assert.Contains(t, out, "$[*].options.bindPassword, $.settings.token")
+		assert.Regexp(t, `\n\s+\$\[\*\]\.options\.bindPassword\s*\n\s+Binds to the directory\.\s*\n`, out)
+		assert.Regexp(t, `REMOVED FIELDS\s+2 names at any depth, 2 paths \(listed with --json\)\s*\n`, out)
+		assert.NotContains(t, out, "client_secret")
+		assert.NotContains(t, out, "$.settings.token")
 
 		require.NoError(t, e.run("plugin", "info", "checkmate", "--json"))
 
@@ -1636,6 +1637,18 @@ func TestInstallPluginCmd_Refusals(t *testing.T) {
 	})
 }
 
+// scopeWarningAt returns where the warning about the scopes starts in the output,
+// whichever kind of warning it is, or -1 when there is none.
+func scopeWarningAt(out string) int {
+	for _, start := range []string{"Your login lacks", "The plugin can use", "The plugin asks for"} {
+		if at := strings.Index(out, start); at >= 0 {
+			return at
+		}
+	}
+
+	return -1
+}
+
 func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 	declared := withScopes("read:clients", "read:hooks", "read:signing_keys")
 	session := func(extra ...string) config.Tenant {
@@ -1652,7 +1665,7 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 		{
 			name:     "a login that lacks scopes is told to log in again, keeping the scopes it has",
 			setup:    func(_ *testing.T, e *pluginEnv) { e.loginAs(session("read:signing_keys")) },
-			want:     `have: read:hooks. Its calls that need them are denied until you log in again with: auth0 login --domain acme.us.auth0.com --scopes "read:hooks,read:signing_keys"`,
+			want:     "Your login lacks 1 scope that the plugin asks for, so its calls that need them are denied:\n        read:hooks\n      Log in again with:\n\n        auth0 login --domain acme.us.auth0.com --scopes \"read:hooks,read:signing_keys\"",
 			terminal: true,
 		},
 		{
@@ -1722,13 +1735,15 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 
 			if test.want == "" {
 				assert.NotContains(t, out, "The plugin asks for")
+				assert.NotContains(t, out, "login lacks")
+
 				return
 			}
 
 			assert.Contains(t, out, test.want)
 
 			if test.terminal {
-				question, warning, done := strings.Index(out, "Approve for"), strings.Index(out, "The plugin asks for"), strings.Index(out, "Installed")
+				question, warning, done := strings.Index(out, "Approve for"), scopeWarningAt(out), strings.Index(out, "Installed")
 				assert.True(t, 0 <= question && question < warning && warning < done, out)
 			}
 		})
@@ -1747,7 +1762,7 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 
 		require.NoError(t, e.run("plugin", "install", "checkmate", "--tenant", pluginTestTenant))
 
-		assert.NotContains(t, e.stderr.String(), "your login does not have")
+		assert.NotContains(t, e.stderr.String(), "login lacks")
 	})
 
 	t.Run("only hints at a missing optional scope, and the login line asks for it", func(t *testing.T) {
@@ -1759,9 +1774,9 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 		require.NoError(t, e.run("plugin", "install", "checkmate", "--tenant", pluginTestTenant))
 
 		out := e.stderr.String()
-		assert.Contains(t, out, "The plugin can use scopes that your login does not have: read:hooks. They are optional and the plugin works without them.")
+		assert.Contains(t, out, "The plugin can use 1 optional scope that your login lacks, and it works without it:\n        read:hooks\n      To add it, log in again with:")
 		assert.Contains(t, out, `auth0 login --domain acme.us.auth0.com --scopes "read:hooks,read:signing_keys"`)
-		assert.NotContains(t, out, "The plugin asks for")
+		assert.NotContains(t, out, "Your login lacks")
 		assert.NotContains(t, out, "denied")
 	})
 
@@ -1774,9 +1789,9 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 		require.NoError(t, e.run("plugin", "install", "checkmate", "--tenant", pluginTestTenant))
 
 		out := e.stderr.String()
-		assert.Contains(t, out, "The plugin asks for scopes that your login does not have: read:signing_keys. Its calls that need them are denied")
+		assert.Contains(t, out, "Your login lacks 1 scope that the plugin asks for, so its calls that need them are denied:\n        read:signing_keys\n")
 		assert.Contains(t, out, `--scopes "read:hooks,read:signing_keys"`)
-		assert.Contains(t, out, "The scopes read:hooks are optional, and the login line above asks for them too.")
+		assert.Contains(t, out, "\n\n      The login line also asks for the optional scope read:hooks.")
 	})
 
 	t.Run("says nothing about an optional scope where a login cannot add it", func(t *testing.T) {
@@ -1791,7 +1806,7 @@ func TestInstallPluginCmd_WarnsAboutScopes(t *testing.T) {
 			require.NoError(t, e.run("plugin", "install", "checkmate", "--tenant", pluginTestTenant))
 
 			assert.NotContains(t, e.stderr.String(), "The plugin can use scopes")
-			assert.NotContains(t, e.stderr.String(), "your login does not have")
+			assert.NotContains(t, e.stderr.String(), "login lacks")
 		})
 
 		t.Run("a tenant that is not in the config", func(t *testing.T) {
@@ -2571,6 +2586,113 @@ func TestPluginConsent_FieldScopeGrouping(t *testing.T) {
 			assert.Regexp(t, `Auth0 API scopes\s+read:clients\s+Needed by the test plugin\.\n\s+More fields\s+read:client_keys`, out)
 		})
 	}
+}
+
+func TestApprovePluginCmd_WarnsAboutScopes(t *testing.T) {
+	declared := withScopePermissions(
+		plugins.ScopePermission{Name: "read:clients", Reason: "Reads applications."},
+		plugins.ScopePermission{Name: "read:hooks", Reason: "Checks for Hooks.", Optional: true},
+		plugins.ScopePermission{Name: "read:signing_keys", Reason: "Reads signing keys."},
+	)
+	session := func(extra ...string) config.Tenant {
+		return config.Tenant{Domain: pluginTestTenant, Scopes: append(slices.Clone(auth.RequiredScopes), extra...)}
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, e *pluginEnv)
+		args  []string
+		input string
+		want  []string
+	}{
+		{
+			name:  "a login that lacks scopes is told to log in again, keeping the scopes it has and asking for the optional one",
+			setup: func(_ *testing.T, e *pluginEnv) { e.loginAs(session("read:grants")) },
+			input: "y\n",
+			want: []string{
+				"Your login lacks 1 scope that the plugin asks for, so its calls that need them are denied:\n        read:signing_keys\n      Log in again with:\n\n        ",
+				`auth0 login --domain acme.us.auth0.com --scopes "read:grants,read:hooks,read:signing_keys"`,
+				"The login line also asks for the optional scope read:hooks.",
+			},
+		},
+		{
+			name:  "a login that has every scope is told nothing",
+			setup: func(_ *testing.T, e *pluginEnv) { e.loginAs(session("read:hooks", "read:signing_keys")) },
+			input: "y\n",
+		},
+		{
+			name: "client credentials are told to grant the scopes",
+			setup: func(_ *testing.T, e *pluginEnv) {
+				e.loginAs(config.Tenant{Domain: pluginTestTenant, ClientID: "client"})
+			},
+			input: "y\n",
+			want:  []string{"The plugin asks for the scopes read:clients, read:signing_keys. The application you are logged in with needs a grant for them"},
+		},
+		{
+			name: "env auth mode says the scopes could not be checked",
+			setup: func(t *testing.T, _ *pluginEnv) {
+				t.Setenv(authModeEnvVar, authModeEnv)
+				t.Setenv(envDomain, pluginTestTenant)
+			},
+			args:  []string{},
+			input: "y\n",
+			want:  []string{"The scopes of your session could not be checked"},
+		},
+		{
+			name:  "a person who says no is told nothing",
+			setup: func(_ *testing.T, e *pluginEnv) { e.loginAs(session()) },
+			input: "n\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newPluginEnv(t)
+			e.publish(e.index(e.release("1.0.0", declared)))
+			e.install("1.0.0")
+			test.setup(t, e)
+
+			args := []string{"plugin", "approve", "checkmate"}
+			if test.args == nil {
+				args = append(args, "--tenant", pluginTestTenant)
+			}
+
+			e.answer(test.input)
+
+			require.NoError(t, e.run(append(args, test.args...)...))
+
+			out := e.stderr.String()
+
+			if len(test.want) == 0 {
+				assert.NotContains(t, out, "The plugin asks for")
+				assert.NotContains(t, out, "login lacks")
+				assert.NotContains(t, out, "auth0 login")
+
+				return
+			}
+
+			for _, want := range test.want {
+				assert.Contains(t, out, want)
+			}
+
+			// The warning follows the approval, and the approval is not undone by it.
+			approved, warning := strings.Index(out, "Approved auth0/checkmate 1.0.0 for"), scopeWarningAt(out)
+			assert.True(t, 0 <= approved && approved < warning, out)
+			assert.NotEmpty(t, e.approvedHashes(pluginTestID))
+		})
+	}
+
+	t.Run("says nothing about scopes for a plugin that asks for none", func(t *testing.T) {
+		e := newPluginEnv(t)
+		e.publish(e.index(e.release("1.0.0", withScopes([]string{}...))))
+		e.install("1.0.0")
+		e.loginAs(session())
+		e.answer("y\n")
+
+		require.NoError(t, e.run("plugin", "approve", "checkmate", "--tenant", pluginTestTenant))
+
+		assert.NotContains(t, e.stderr.String(), "The plugin asks for")
+	})
 }
 
 func TestApprovePluginCmd(t *testing.T) {
