@@ -65,6 +65,7 @@ func pluginDevCmd(cli *cli) *cobra.Command {
 			"Only the checks that make no sense for a build that is not published are skipped: the hashes of its files, the lockfile and the revocation list.",
 		Example: `  auth0 plugin dev validate
   auth0 plugin dev record ./checkmate
+  auth0 plugin dev policy generate ./checkmate
   auth0 plugin dev link ./checkmate`,
 		// The commands for authors show in the help only in dev mode.
 		Hidden: !pluginDevMode(),
@@ -75,6 +76,7 @@ func pluginDevCmd(cli *cli) *cobra.Command {
 	cmd.AddCommand(unlinkPluginCmd(cli))
 	cmd.AddCommand(validatePluginCmd(cli))
 	cmd.AddCommand(recordPluginCmd(cli))
+	cmd.AddCommand(pluginDevPolicyCmd(cli))
 
 	return cmd
 }
@@ -194,15 +196,18 @@ func linkPluginCmd(cli *cli) *cobra.Command {
 // the file given with --policy, as an absolute path, or the one in the directory.
 // A file that was given must be there. A directory without one is no failure, and
 // the note says that a run needs one and how to make it; the note is empty when
-// the policy is fine.
+// the policy is fine. The policy in the directory is also warned about when it is
+// older than plugin.json, because the scopes of the plugin may have changed since
+// it was written. Neither is a failure.
 func checkDevPolicy(dir, given string) (string, error) {
 	path := devpolicy.PathFor(dir, given)
 
 	file, err := devpolicy.Load(path)
 	if errors.Is(err, devpolicy.ErrMissing) && given == "" {
-		return fmt.Sprintf("There is no %s in %s, and a linked plugin does not run without one. Create it next to %s with the calls the plugin makes, for example "+
+		return fmt.Sprintf("There is no %s in %s, and a linked plugin does not run without one. Create it next to %s with: auth0 plugin dev policy generate %s. "+
+			"Or write the calls the plugin makes yourself, for example "+
 			`{ "rules": [ { "method": "GET", "path": "/api/v2/clients", "anyOf": ["read:clients"] } ] }`+
-			", or link again with --policy <file>.", devpolicy.FileName, plugins.SafeText(dir), devlink.ManifestName), nil
+			", or link again with --policy <file>.", devpolicy.FileName, plugins.SafeText(dir), devlink.ManifestName, plugins.SafeText(dir)), nil
 	}
 
 	if err != nil {
@@ -213,7 +218,29 @@ func checkDevPolicy(dir, given string) (string, error) {
 		return "", linkInvalid(err)
 	}
 
+	if given == "" && devPolicyIsOlder(dir, path) {
+		return fmt.Sprintf("The %s in %s is older than %s, so it may not cover what the plugin declares now. Write it again with: auth0 plugin dev policy generate %s --force",
+			devpolicy.FileName, plugins.SafeText(dir), devlink.ManifestName, plugins.SafeText(dir)), nil
+	}
+
 	return "", nil
+}
+
+// devPolicyIsOlder reports whether the dev policy at the path was last changed
+// before the plugin.json in the directory. It is false when either time cannot be
+// read, because a warning that may be wrong is not worth showing.
+func devPolicyIsOlder(dir, policyPath string) bool {
+	policy, err := os.Stat(policyPath)
+	if err != nil {
+		return false
+	}
+
+	manifest, err := os.Stat(filepath.Join(dir, devlink.ManifestName))
+	if err != nil {
+		return false
+	}
+
+	return policy.ModTime().Before(manifest.ModTime())
 }
 
 // sayLinked tells the person what was linked, what each run prints, and whether
@@ -356,6 +383,7 @@ func validatePluginCmd(cli *cli) *cobra.Command {
 
 			if manifest != nil {
 				warnings = append(warnings, placeholderReasonWarnings(manifest)...)
+				warnings = append(warnings, scopeRouteWarnings(cmd, cli, manifestDir(path), manifest)...)
 
 				for _, warning := range warnings {
 					cli.renderer.Warnf("%s", warning)
@@ -513,21 +541,47 @@ func checkDevPolicyFile(dir string, manifest *plugins.Manifest) []display.Plugin
 
 	var problems []display.PluginProblem
 
+	// A scope is allowed by a rule that lists it as a scope of the call or as a
+	// field scope, which allows the calls that list it and no others.
 	for _, scope := range declared {
-		allowed := slices.ContainsFunc(file.Rules, func(rule registry.ScopeRule) bool { return slices.Contains(rule.AnyOf, scope) })
+		allowed := slices.ContainsFunc(file.Rules, func(rule registry.ScopeRule) bool {
+			return slices.Contains(rule.AnyOf, scope) || slices.Contains(rule.FieldScopes, scope)
+		})
 		if !allowed {
 			problems = append(problems, problem(fmt.Sprintf("scope %s is declared in plugin.json but no rule allows it", plugins.SafeText(scope))))
 		}
 	}
 
 	for _, rule := range file.Rules {
-		used := slices.ContainsFunc(rule.AnyOf, func(scope string) bool { return slices.Contains(declared, scope) })
+		used := slices.ContainsFunc(slices.Concat(rule.AnyOf, rule.FieldScopes), func(scope string) bool { return slices.Contains(declared, scope) })
 		if !used {
 			problems = append(problems, problem(fmt.Sprintf("rule %s %s allows only scopes that plugin.json does not declare", plugins.SafeText(rule.Method), plugins.SafeText(rule.Path))))
 		}
 	}
 
 	return problems
+}
+
+// scopeRouteWarnings returns a warning for each scope of the manifest that allows
+// no route, when that can be told. A dev policy that can be used already has a
+// problem for each declared scope that none of its rules lists, see
+// checkDevPolicyFile, so only a directory without a usable dev policy is looked at
+// here, against the scope table of the registry index that was downloaded before.
+// Nothing goes to the network, and there is no warning when no copy of the table is
+// available, because then nothing is known about the routes.
+func scopeRouteWarnings(cmd *cobra.Command, cli *cli, dir string, manifest *plugins.Manifest) []string {
+	if file, err := devpolicy.Load(devpolicy.PathFor(dir, "")); err == nil {
+		if _, err := file.Index(); err == nil {
+			return nil
+		}
+	}
+
+	table, err := cachedScopeTable(cmd, cli)
+	if err != nil {
+		return nil
+	}
+
+	return noRouteWarnings(scopeNames(manifest.Permissions().Scopes), table)
 }
 
 // placeholderReasonWarnings returns one warning for each scope of the manifest
