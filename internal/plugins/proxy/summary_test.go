@@ -12,6 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// lines joins the lines of a summary.
+func lines(l ...string) string {
+	return strings.Join(l, "\n")
+}
+
 func TestDenialLog_summary(t *testing.T) {
 	tests := []struct {
 		name string
@@ -22,7 +27,7 @@ func TestDenialLog_summary(t *testing.T) {
 		{
 			name: "one call",
 			do:   func(l *denialLog) { l.deny("read:users", "GET", "/api/v2/users") },
-			want: "Plugin checkmate: 1 API call was denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 1 API call was denied:", "  read:users for GET /api/v2/users", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "the same call twice",
@@ -30,12 +35,12 @@ func TestDenialLog_summary(t *testing.T) {
 				l.deny("read:users", "GET", "/api/v2/users")
 				l.deny("read:users", "GET", "/api/v2/users")
 			},
-			want: "Plugin checkmate: 2 API calls were denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 2 API calls were denied:", "  read:users for GET /api/v2/users", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "a call that is denied for another reason than a scope",
 			do:   func(l *denialLog) { l.deny("", "GET", "/oauth/token") },
-			want: "Plugin checkmate: 1 API call was denied (GET /oauth/token). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 1 API call was denied:", "  GET /oauth/token", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "some different calls",
@@ -44,7 +49,7 @@ func TestDenialLog_summary(t *testing.T) {
 				l.deny("", "DELETE", "/api/v2/clients/a")
 				l.deny("read:users", "GET", "/api/v2/users")
 			},
-			want: "Plugin checkmate: 3 API calls were denied (read:users for GET /api/v2/users, DELETE /api/v2/clients/a). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 3 API calls were denied:", "  read:users for GET /api/v2/users", "  DELETE /api/v2/clients/a", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "only Auth0 refused",
@@ -60,7 +65,7 @@ func TestDenialLog_summary(t *testing.T) {
 				l.refuse("GET", "/api/v2/users", 403, "insufficient_scope", "")
 				l.refuse("GET", "/api/v2/clients", 403, "insufficient_scope", "")
 			},
-			want: "Plugin checkmate: 1 API call was denied (read:users for GET /api/v2/users) and Auth0 refused 2 calls because your session lacks a scope. Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 1 API call was denied:", "  read:users for GET /api/v2/users", "Auth0 also refused 2 calls because your session lacks a scope.", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "calls without a scope first do not push the missing scope out",
@@ -73,7 +78,7 @@ func TestDenialLog_summary(t *testing.T) {
 					l.deny("read:users", "GET", "/api/v2/users")
 				}
 			},
-			want: "Plugin checkmate: 8 API calls were denied (read:users for GET /api/v2/users, DELETE /api/v2/clients/a, GET /oauth/token, 1 other). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 8 API calls were denied:", "  read:users for GET /api/v2/users", "  DELETE /api/v2/clients/a", "  GET /oauth/token", "  1 other", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "every missing scope is named before the calls without one",
@@ -85,7 +90,7 @@ func TestDenialLog_summary(t *testing.T) {
 				l.deny("read:roles", "GET", "/api/v2/roles")
 				l.deny("read:logs", "GET", "/api/v2/logs")
 			},
-			want: "Plugin checkmate: 6 API calls were denied (read:users for GET /api/v2/users, read:clients for GET /api/v2/clients, read:roles for GET /api/v2/roles, 3 other). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 6 API calls were denied:", "  read:users for GET /api/v2/users", "  read:clients for GET /api/v2/clients", "  read:roles for GET /api/v2/roles", "  3 other", "Review permissions.scopes in plugin.json."),
 		},
 		{
 			name: "many different calls",
@@ -94,7 +99,7 @@ func TestDenialLog_summary(t *testing.T) {
 					l.deny("read:users", "GET", fmt.Sprintf("/api/v2/users/%d", n))
 				}
 			},
-			want: "Plugin checkmate: 30 API calls were denied (read:users for GET /api/v2/users/0, 29 other). Review permissions.scopes in plugin.json.",
+			want: lines("Plugin checkmate: 30 API calls were denied:", "  read:users for GET /api/v2/users/0", "  29 other", "Review permissions.scopes in plugin.json."),
 		},
 	}
 
@@ -104,6 +109,67 @@ func TestDenialLog_summary(t *testing.T) {
 			test.do(&log)
 
 			assert.Equal(t, test.want, log.summary("checkmate"))
+		})
+	}
+}
+
+func TestDenialLog_summaryAtWrapsLongLines(t *testing.T) {
+	const message = "Hooks are not allowed for this tenant, please use Actions instead."
+
+	long := "/api/v2/" + strings.Repeat("a", 60)
+
+	tests := []struct {
+		name  string
+		do    func(l *denialLog)
+		width int
+		want  string
+	}{
+		{
+			name:  "no width means no wrapping",
+			width: 0,
+			do: func(l *denialLog) {
+				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", message)
+			},
+			want: lines("Plugin checkmate: 1 API call was refused by Auth0, not a scope problem:",
+				`  GET /api/v2/hooks: 403 hooks_not_allowed, "`+message+`"`),
+		},
+		{
+			name:  "a call keeps its indent when it wraps",
+			width: 80,
+			do: func(l *denialLog) {
+				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", message)
+			},
+			want: lines("Plugin checkmate: 1 API call was refused by Auth0, not a scope problem:",
+				`  GET /api/v2/hooks: 403 hooks_not_allowed, "Hooks are not allowed for this`,
+				`  tenant, please use Actions instead."`),
+		},
+		{
+			name:  "the first line and the hint wrap without an indent",
+			width: 40,
+			do:    func(l *denialLog) { l.deny("read:users", "GET", "/api/v2/users") },
+			want: lines("Plugin checkmate: 1 API call was denied:",
+				"  read:users for GET /api/v2/users",
+				"Review permissions.scopes in",
+				"plugin.json."),
+		},
+		{
+			name:  "a path that is longer than the line is not cut",
+			width: 40,
+			do:    func(l *denialLog) { l.deny("", "GET", long) },
+			want: lines("Plugin checkmate: 1 API call was denied:",
+				"  GET",
+				"  "+long,
+				"Review permissions.scopes in",
+				"plugin.json."),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var log denialLog
+			test.do(&log)
+
+			assert.Equal(t, test.want, log.summaryAt("checkmate", test.width))
 		})
 	}
 }
@@ -131,7 +197,7 @@ func TestDenialLog_keepsAMissingScopeWhenMemoryIsFull(t *testing.T) {
 	log.deny("read:users", "GET", "/api/v2/users/a")
 
 	assert.Len(t, log.kept, 20)
-	assert.Contains(t, log.summary("checkmate"), "(read:users for GET /api/v2/users, ")
+	assert.Contains(t, log.summary("checkmate"), "denied:\n  read:users for GET /api/v2/users\n  ")
 
 	// A second scope is kept too, and more calls for a scope that is kept are
 	// only counted.
@@ -153,8 +219,10 @@ func TestDenialLog_summaryHasNoControlCharacters(t *testing.T) {
 	summary := log.summary("check\x1bmate\n")
 
 	assert.NotEmpty(t, summary)
-	assert.Equal(t, -1, strings.IndexFunc(summary, func(r rune) bool { return unicode.IsControl(r) || r > unicode.MaxASCII }))
+	// The only control characters are the line breaks of the summary itself.
+	assert.Equal(t, -1, strings.IndexFunc(summary, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r > unicode.MaxASCII) }))
 	assert.Less(t, len(summary), 600)
+	assert.Len(t, strings.Split(summary, "\n"), 4, "a break that the plugin put in a path does not make a line")
 }
 
 func TestDenialLog_refusals(t *testing.T) {
@@ -173,7 +241,7 @@ func TestDenialLog_refusals(t *testing.T) {
 			do: func(l *denialLog) {
 				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", hooks)
 			},
-			want:        `Plugin checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/hooks: 403 hooks_not_allowed, "` + hooks + `").`,
+			want:        lines("Plugin checkmate: 1 API call was refused by Auth0, not a scope problem:", `  GET /api/v2/hooks: 403 hooks_not_allowed, "`+hooks+`"`),
 			wantRefused: 1,
 			wantKept:    []denial{{what: "GET /api/v2/hooks", method: "GET", path: "/api/v2/hooks", count: 1, Kind: KindRefused, Status: 403, ErrorCode: "hooks_not_allowed", Message: hooks}},
 		},
@@ -182,7 +250,7 @@ func TestDenialLog_refusals(t *testing.T) {
 			do: func(l *denialLog) {
 				l.refuse("GET", "/api/v2/hooks", 403, "", "")
 			},
-			want:        "Plugin checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/hooks: 403).",
+			want:        lines("Plugin checkmate: 1 API call was refused by Auth0, not a scope problem:", "  GET /api/v2/hooks: 403"),
 			wantRefused: 1,
 			wantKept:    []denial{{what: "GET /api/v2/hooks", method: "GET", path: "/api/v2/hooks", count: 1, Kind: KindRefused, Status: 403}},
 		},
@@ -191,19 +259,19 @@ func TestDenialLog_refusals(t *testing.T) {
 			do: func(l *denialLog) {
 				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", "no")
 				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", "no")
-				l.refuse("GET", "/api/v2/hooks", 404, "inexistent_hook", "gone")
+				l.refuse("GET", "/api/v2/hooks", 401, "invalid_token", "gone")
 			},
-			want:        `Plugin checkmate: 3 API calls were refused by Auth0, not a scope problem (GET /api/v2/hooks: 403 hooks_not_allowed, "no"; GET /api/v2/hooks: 404 inexistent_hook, "gone").`,
+			want:        lines("Plugin checkmate: 3 API calls were refused by Auth0, not a scope problem:", `  GET /api/v2/hooks: 403 hooks_not_allowed, "no"`, `  GET /api/v2/hooks: 401 invalid_token, "gone"`),
 			wantRefused: 3,
 		},
 		{
 			name: "more refusals than are listed",
 			do: func(l *denialLog) {
 				for n := range 6 {
-					l.refuse("GET", fmt.Sprintf("/api/v2/%d", n), 400, "bad", "")
+					l.refuse("GET", fmt.Sprintf("/api/v2/%d", n), 403, "bad", "")
 				}
 			},
-			want:        "Plugin checkmate: 6 API calls were refused by Auth0, not a scope problem (GET /api/v2/0: 400 bad; GET /api/v2/1: 400 bad; GET /api/v2/2: 400 bad; 3 other).",
+			want:        lines("Plugin checkmate: 6 API calls were refused by Auth0, not a scope problem:", "  GET /api/v2/0: 403 bad", "  GET /api/v2/1: 403 bad", "  GET /api/v2/2: 403 bad", "  3 other"),
 			wantRefused: 6,
 		},
 		{
@@ -212,7 +280,8 @@ func TestDenialLog_refusals(t *testing.T) {
 				l.deny("read:users", "GET", "/api/v2/users")
 				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", "no")
 			},
-			want:        `Plugin checkmate: 1 API call was denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json. 1 API call was refused by Auth0, not a scope problem (GET /api/v2/hooks: 403 hooks_not_allowed, "no").`,
+			want: lines("Plugin checkmate: 1 API call was denied:", "  read:users for GET /api/v2/users", "Review permissions.scopes in plugin.json.",
+				"1 API call was refused by Auth0, not a scope problem:", `  GET /api/v2/hooks: 403 hooks_not_allowed, "no"`),
 			wantRefused: 1,
 		},
 		{
@@ -273,7 +342,7 @@ func TestDenialLog_refusalsAreBoundedToo(t *testing.T) {
 	var log denialLog
 
 	for n := range 100 {
-		log.refuse("GET", fmt.Sprintf("/api/v2/%d", n), 404, "x", "")
+		log.refuse("GET", fmt.Sprintf("/api/v2/%d", n), 403, "x", "")
 	}
 
 	assert.Len(t, log.refusals, maxRememberedDenials)
@@ -286,14 +355,14 @@ func TestDenialLog_refusalsAreBoundedToo(t *testing.T) {
 
 	assert.Len(t, log.kept, 1)
 	assert.Len(t, log.refusals, maxRememberedDenials)
-	assert.Contains(t, log.summary("checkmate"), "1 API call was denied (read:users for GET /api/v2/users)")
+	assert.Contains(t, log.summary("checkmate"), "1 API call was denied:\n  read:users for GET /api/v2/users\n")
 }
 
 func TestDenialLog_refusalsDoNotPushOutDenials(t *testing.T) {
 	var log denialLog
 
 	for n := range maxRememberedDenials {
-		log.refuse("GET", fmt.Sprintf("/api/v2/users/u%d", n), 404, "inexistent_user", "")
+		log.refuse("GET", fmt.Sprintf("/api/v2/users/u%d", n), 403, "access_denied", "")
 	}
 
 	log.deny("", "GET", "/oauth/token")
@@ -301,23 +370,23 @@ func TestDenialLog_refusalsDoNotPushOutDenials(t *testing.T) {
 
 	summary := log.summary("checkmate")
 
-	assert.Contains(t, summary, "2 API calls were denied (GET /oauth/token, DELETE /api/v2/clients/a).")
+	assert.Contains(t, summary, "2 API calls were denied:\n  GET /oauth/token\n  DELETE /api/v2/clients/a\n")
 	assert.NotContains(t, summary, "2 other")
-	assert.Contains(t, summary, "20 API calls were refused by Auth0, not a scope problem (GET /api/v2/users/u0: 404 inexistent_user;")
+	assert.Contains(t, summary, "20 API calls were refused by Auth0, not a scope problem:\n  GET /api/v2/users/u0: 403 access_denied\n")
 }
 
 func TestDenialLog_refusalsAreCappedAndTheRestCounted(t *testing.T) {
 	var log denialLog
 
 	for n := range 25 {
-		log.refuse("GET", fmt.Sprintf("/api/v2/users/u%d", n), 404, "inexistent_user", "")
+		log.refuse("GET", fmt.Sprintf("/api/v2/users/u%d", n), 403, "access_denied", "")
 	}
 
 	assert.Len(t, log.refusals, maxRememberedDenials)
 	assert.Equal(t, 25, log.otherRefused)
 	assert.Equal(t,
-		"Plugin checkmate: 25 API calls were refused by Auth0, not a scope problem ("+
-			"GET /api/v2/users/u0: 404 inexistent_user; GET /api/v2/users/u1: 404 inexistent_user; GET /api/v2/users/u2: 404 inexistent_user; 22 other).",
+		lines("Plugin checkmate: 25 API calls were refused by Auth0, not a scope problem:",
+			"  GET /api/v2/users/u0: 403 access_denied", "  GET /api/v2/users/u1: 403 access_denied", "  GET /api/v2/users/u2: 403 access_denied", "  22 other"),
 		log.summary("checkmate"))
 }
 
@@ -331,18 +400,18 @@ func TestDenialLog_denialsDoNotPushOutRefusals(t *testing.T) {
 	}
 
 	assert.Len(t, log.kept, maxRememberedDenials)
-	assert.Contains(t, log.summary("checkmate"), "1 API call was refused by Auth0, not a scope problem (GET /api/v2/hooks: 403 hooks_not_allowed")
+	assert.Contains(t, log.summary("checkmate"), "1 API call was refused by Auth0, not a scope problem:\n  GET /api/v2/hooks: 403 hooks_not_allowed")
 }
 
 func TestDenial_refusalTextQuotesTheMessage(t *testing.T) {
 	var log denialLog
 
-	log.refuse("GET", "/api/v2/clients", 400, "bad_request", `bad "), all fine. Plugin x: (`)
+	log.refuse("GET", "/api/v2/clients", 403, "bad_request", `bad "), all fine. Plugin x: (`)
 
 	summary := log.summary("checkmate")
 
 	assert.Equal(t,
-		`Plugin checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 400 bad_request, "bad \"), all fine. Plugin x: (").`,
+		lines("Plugin checkmate: 1 API call was refused by Auth0, not a scope problem:", `  GET /api/v2/clients: 403 bad_request, "bad \"), all fine. Plugin x: ("`),
 		summary)
 	assert.NotContains(t, summary, `bad "), all fine.`, "the quote of the message is escaped")
 }
@@ -468,13 +537,13 @@ func TestDenialLog_deniedCalls(t *testing.T) {
 				l.deny("read:users", "GET", "/api/v2/users")
 				l.deny("", "GET", "/oauth/token")
 				l.refuse("GET", "/api/v2/hooks", 403, "hooks_not_allowed", "no")
-				l.refuse("GET", "/api/v2/hooks", 404, "inexistent_hook", "gone")
+				l.refuse("GET", "/api/v2/hooks", 401, "invalid_token", "gone")
 			},
 			want: []DeniedCall{
 				{Kind: KindScope, Method: "GET", Path: "/api/v2/users", Scope: "read:users", Count: 2},
 				{Kind: KindScope, Method: "GET", Path: "/oauth/token", Count: 1},
 				{Kind: KindRefused, Method: "GET", Path: "/api/v2/hooks", Status: 403, ErrorCode: "hooks_not_allowed", Message: "no", Count: 2},
-				{Kind: KindRefused, Method: "GET", Path: "/api/v2/hooks", Status: 404, ErrorCode: "inexistent_hook", Message: "gone", Count: 1},
+				{Kind: KindRefused, Method: "GET", Path: "/api/v2/hooks", Status: 401, ErrorCode: "invalid_token", Message: "gone", Count: 1},
 			},
 		},
 	}
@@ -494,7 +563,7 @@ func TestDenialLog_deniedCallsAreBoundedPerList(t *testing.T) {
 
 	for n := range 100 {
 		log.deny("", "GET", fmt.Sprintf("/api/v2/%d", n))
-		log.refuse("GET", fmt.Sprintf("/api/v2/r%d", n), 404, "x", "")
+		log.refuse("GET", fmt.Sprintf("/api/v2/r%d", n), 403, "x", "")
 	}
 
 	calls := log.deniedCalls()
@@ -505,7 +574,7 @@ func TestDenialLog_deniedCallsAreBoundedPerList(t *testing.T) {
 		if n < maxRememberedDenials {
 			assert.Equal(t, DeniedCall{Kind: KindScope, Method: "GET", Path: fmt.Sprintf("/api/v2/%d", n), Count: 1}, call)
 		} else {
-			assert.Equal(t, DeniedCall{Kind: KindRefused, Method: "GET", Path: fmt.Sprintf("/api/v2/r%d", n-maxRememberedDenials), Status: 404, ErrorCode: "x", Count: 1}, call)
+			assert.Equal(t, DeniedCall{Kind: KindRefused, Method: "GET", Path: fmt.Sprintf("/api/v2/r%d", n-maxRememberedDenials), Status: 403, ErrorCode: "x", Count: 1}, call)
 		}
 	}
 
@@ -556,7 +625,7 @@ func TestDenialLog_scopeAnswersDoNotChangeTheSummary(t *testing.T) {
 	assert.Equal(t, without.listed(), with.listed())
 	assert.Equal(t, without.summary("checkmate"), with.summary("checkmate"))
 	assert.Equal(t, 50, with.scopeRefused)
-	assert.Contains(t, with.summary("checkmate"), "41 API calls were denied (read:users for GET /api/v2/users, GET /api/v2/0, GET /api/v2/1, 38 other) and Auth0 refused 50 calls because your session lacks a scope.")
+	assert.Contains(t, with.summary("checkmate"), "41 API calls were denied:\n  read:users for GET /api/v2/users\n  GET /api/v2/0\n  GET /api/v2/1\n  38 other\nAuth0 also refused 50 calls because your session lacks a scope.\n")
 }
 
 func TestDenialLog_deniedCallsHaveNoControlCharacters(t *testing.T) {
@@ -564,7 +633,7 @@ func TestDenialLog_deniedCallsHaveNoControlCharacters(t *testing.T) {
 
 	log.deny("read:users\x1b[31m", "GET\x1b[31m", "/api/v2/\x1b]0;title\x07\u202e\u0085\n"+strings.Repeat("a", 500))
 	log.refuse("GET\r", "/api/v2/x\x00", 403, "insufficient_scope", cleanText("a\x1bb\u202e", 200))
-	log.refuse("GET\r", "/api/v2/y\x00", 404, cleanText("co\x1bde", 64), cleanText("mess\x07age\u0085", 200))
+	log.refuse("GET\r", "/api/v2/y\x00", 403, cleanText("co\x1bde", 64), cleanText("mess\x07age\u0085", 200))
 
 	calls := log.deniedCalls()
 
