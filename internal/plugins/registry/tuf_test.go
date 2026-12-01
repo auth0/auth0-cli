@@ -377,9 +377,9 @@ func TestTUF_LeakedRootKey(t *testing.T) {
 }
 
 func TestTUF_Freeze(t *testing.T) {
-	timestampExpires := tufBase.Add(7 * 24 * time.Hour)
+	timestampExpires := tufBase.Add(3 * 24 * time.Hour)
 
-	// The helper "frozen" publishes a timestamp that expires after a week, and
+	// The helper "frozen" publishes a timestamp that expires after three days, and
 	// caches the index at the start.
 	frozen := func(t *testing.T) (*fixture, *registry.Client) {
 		t.Helper()
@@ -405,7 +405,7 @@ func TestTUF_Freeze(t *testing.T) {
 				f, client := frozen(t)
 				test.republish(f)
 
-				client.Now = fixedClock(tufBase.Add(8 * 24 * time.Hour))
+				client.Now = fixedClock(tufBase.Add(4 * 24 * time.Hour))
 
 				_, err := client.Refresh(context.Background())
 				require.ErrorIs(t, err, registry.ErrExpired)
@@ -418,7 +418,7 @@ func TestTUF_Freeze(t *testing.T) {
 				assert.True(t, status.Stale)
 				assert.True(t, status.Runnable)
 				assert.Equal(t, tufBase, status.LastRefresh)
-				assert.Contains(t, status.Warning, "The registry has not been re-signed since 2026-06-08T12:00:00Z")
+				assert.Contains(t, status.Warning, "The registry has not been re-signed since 2026-06-04T12:00:00Z")
 				assert.NotContains(t, status.Warning, "index expired")
 			})
 		}
@@ -562,8 +562,8 @@ func TestTUF_OfflineGrace(t *testing.T) {
 		assert.Equal(t, state, f.readCache("state.json"))
 	})
 
-	t.Run("the index cannot run any more after 30 days", func(t *testing.T) {
-		client.Now = fixedClock(tufBase.Add(30*24*time.Hour + time.Second))
+	t.Run("the index cannot run any more after 7 days", func(t *testing.T) {
+		client.Now = fixedClock(tufBase.Add(7*24*time.Hour + time.Second))
 
 		index, status, err := client.EnsureFresh(context.Background())
 
@@ -576,7 +576,7 @@ func TestTUF_OfflineGrace(t *testing.T) {
 	t.Run("a registry that is back makes it current", func(t *testing.T) {
 		f.server.Fail("/timestamp.json", 0)
 
-		now := tufBase.Add(31 * 24 * time.Hour)
+		now := tufBase.Add(8 * 24 * time.Hour)
 		client.Now = fixedClock(now)
 
 		_, status, err := client.EnsureFresh(context.Background())

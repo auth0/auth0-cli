@@ -119,7 +119,7 @@ type Deprecation struct {
 
 // The defaults for the settings that a registry leaves out of its policy.
 const (
-	defaultOfflineGraceDays   = 30
+	defaultOfflineGraceDays   = 7
 	defaultCheckIntervalHours = 24
 	defaultMaxDownloadBytes   = 256 << 20
 	defaultCommandTimeout     = "10m"
@@ -150,7 +150,7 @@ type Policy struct {
 }
 
 // WithDefaults returns the policy with every setting that was left out set to
-// its default: 30 days of offline grace, a 24 hour check interval, 256 MiB for
+// its default: 7 days of offline grace, a 24 hour check interval, 256 MiB for
 // downloads and a 10 minute command timeout. A version retention of zero is
 // kept, as it means keeping all versions.
 func (p Policy) WithDefaults() Policy {

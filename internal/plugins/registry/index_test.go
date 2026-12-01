@@ -225,7 +225,7 @@ func TestPolicy_WithDefaults(t *testing.T) {
 			name:   "fills in everything for an empty policy",
 			policy: registry.Policy{},
 			want: registry.Policy{
-				OfflineGraceDays: 30, CheckIntervalHours: 24, MaxDownloadBytes: 256 << 20, DefaultTimeout: "10m", VersionRetention: 0,
+				OfflineGraceDays: 7, CheckIntervalHours: 24, MaxDownloadBytes: 256 << 20, DefaultTimeout: "10m", VersionRetention: 0,
 			},
 		},
 		{
@@ -241,7 +241,7 @@ func TestPolicy_WithDefaults(t *testing.T) {
 			name:   "fills in only what is missing",
 			policy: registry.Policy{CheckIntervalHours: 1, VersionRetention: 2},
 			want: registry.Policy{
-				OfflineGraceDays: 30, CheckIntervalHours: 1, MaxDownloadBytes: 256 << 20, DefaultTimeout: "10m", VersionRetention: 2,
+				OfflineGraceDays: 7, CheckIntervalHours: 1, MaxDownloadBytes: 256 << 20, DefaultTimeout: "10m", VersionRetention: 2,
 			},
 		},
 	}

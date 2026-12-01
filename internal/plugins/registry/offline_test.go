@@ -215,7 +215,7 @@ func TestLoad_ReVerifiesTheWholeCache(t *testing.T) {
 
 func TestLoad_Expiry(t *testing.T) {
 	soon := tufBase.Add(24 * time.Hour)
-	later := tufBase.Add(10 * 24 * time.Hour)
+	later := tufBase.Add(5 * 24 * time.Hour)
 	far := time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	t.Run("rejects targets metadata that expired", func(t *testing.T) {
