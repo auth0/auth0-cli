@@ -38,6 +38,15 @@ type PluginLinkResult struct {
 	ApproveCommand   string `json:"approveCommand,omitempty"`
 }
 
+// PluginPolicyGenerated is the result of writing a dev policy: where it is, how
+// many rules it has, and the warnings about scopes that allow no call. Warnings is
+// empty, and not null, when there are none.
+type PluginPolicyGenerated struct {
+	Path     string   `json:"path"`
+	Rules    int      `json:"rules"`
+	Warnings []string `json:"warnings"`
+}
+
 // PluginRecord is the catalog version record that a plugin directory produces,
 // without the artifacts. The fields are in the order of the registry record, with
 // the ID first. The permissions must be as Manifest.Permissions returns them.
@@ -96,6 +105,22 @@ func (r *Renderer) PluginValidation(result PluginValidation) {
 // PluginLinked prints the result of linking a plugin as JSON. In the other formats
 // it prints nothing, because the command already told the person what it did.
 func (r *Renderer) PluginLinked(result PluginLinkResult) {
+	switch r.Format {
+	case OutputFormatJSON:
+		r.JSONResult(result)
+	case OutputFormatJSONCompact:
+		r.JSONCompactResult(result)
+	}
+}
+
+// PluginPolicyGenerated prints the result of writing a dev policy as JSON. In the
+// other formats it prints nothing, because the command already told the person
+// what it did.
+func (r *Renderer) PluginPolicyGenerated(result PluginPolicyGenerated) {
+	if result.Warnings == nil {
+		result.Warnings = []string{}
+	}
+
 	switch r.Format {
 	case OutputFormatJSON:
 		r.JSONResult(result)
