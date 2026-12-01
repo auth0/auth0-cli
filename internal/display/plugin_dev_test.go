@@ -136,6 +136,23 @@ func TestRenderer_PluginRecord(t *testing.T) {
 	}
 }
 
+func TestRenderer_PluginUnlinked(t *testing.T) {
+	result := PluginUnlinkResult{ID: "auth0/checkmate", Unlinked: true}
+
+	r, stdout, _ := pluginRenderer(OutputFormatJSONCompact)
+	r.PluginUnlinked(result)
+	assert.JSONEq(t, `{"id":"auth0/checkmate","unlinked":true}`, stdout.String())
+
+	// A person gets the line that the command printed, not a table or a CSV file.
+	for _, format := range []OutputFormat{"", OutputFormatCSV} {
+		r, stdout, stderr := pluginRenderer(format)
+		r.PluginUnlinked(result)
+
+		assert.Empty(t, stdout.String(), format)
+		assert.Empty(t, stderr.String(), format)
+	}
+}
+
 func TestRenderer_PluginLinked(t *testing.T) {
 	result := PluginLinkResult{
 		ID: "auth0/checkmate", Version: "1.0.0", Path: "/work/checkmate", Bin: "/work/checkmate/checkmate", Banner: "Running the linked build.",
