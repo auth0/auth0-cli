@@ -18,7 +18,8 @@ var Version = "dev"
 
 // The exit codes of the plugin. The CLI passes every code through to whoever ran
 // it, and treats every code but 0 as a failure. List the codes of each command
-// under exitCodes in plugin.json, so that they are documented with the plugin.
+// under exitCodes in plugin.json. They show in plugin info, in the help of the
+// command and in auth0 commands --json --detailed.
 const (
 	ExitOK    = 0
 	ExitError = 1 // The command ran and failed.
