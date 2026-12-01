@@ -6,13 +6,19 @@ export const name = "__PLUGIN_NAME__";
 /** The version in plugin.json, so that there is one place to change it. */
 export const version: string = manifest.version;
 
-/** The exit codes of the plugin. The CLI reports every code but 0 as a failure. */
+/**
+ * The exit codes of the plugin. The CLI passes every code through to whoever ran
+ * it, and treats every code but 0 as a failure. List the codes of each command
+ * under exitCodes in plugin.json, so that they are documented with the plugin.
+ */
 export const Exit = {
   ok: 0,
   /** The command ran and failed. */
   error: 1,
   /** The arguments were wrong. */
   usage: 2,
+  /** The command ran, and its check found a problem. */
+  check: 3,
 } as const;
 
 /** Returns what people type to run a command. */

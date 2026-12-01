@@ -1,0 +1,98 @@
+package commands
+
+import (
+	"bytes"
+	"net/http"
+	"strings"
+	"testing"
+
+	"example.com/__PLUGIN_NAME__/plugin"
+)
+
+func TestReportShow(t *testing.T) {
+	const (
+		client   = `{"client_id":"id1","name":"First","app_type":"spa"}`
+		notFound = `{"statusCode":404,"error":"Not Found","message":"The client does not exist.","errorCode":"inexistent_client"}`
+	)
+
+	tests := []struct {
+		name     string
+		args     []string
+		json     bool
+		stripped string // The value of the X-Auth0-CLI-Stripped header.
+		status   int
+		body     string
+		wantCode int
+		wantOut  []string // Pieces of stdout.
+		wantErr  []string // Pieces of stderr.
+	}{
+		{
+			name: "the proxy removed the secret", args: []string{"--client-id", "id1"}, stripped: "client_secret", status: 200, body: client,
+			wantOut: []string{"id1", "First", "spa", "client_secret  removed by the CLI"},
+		},
+		{
+			name: "the secret is listed with other fields", args: []string{"--client-id", "id1"}, stripped: "signing_keys, client_secret", status: 200, body: client,
+			wantOut: []string{"removed by the CLI"},
+		},
+		{
+			name: "nothing was removed", args: []string{"--client-id", "id1"}, status: 200, body: client,
+			wantOut: []string{"client_secret  not returned"},
+		},
+		{
+			name: "json lists what the proxy removed", args: []string{"--client-id", "id1"}, json: true, stripped: "client_secret", status: 200, body: client,
+			wantOut: []string{`"client_id": "id1"`, `"stripped": [`, `"client_secret"`},
+		},
+		{
+			name: "client-id is required", status: 200, body: client,
+			wantCode: plugin.ExitUsage, wantErr: []string{"--client-id is required"},
+		},
+		{
+			name: "the client does not exist", args: []string{"--client-id", "nope"}, status: 404, body: notFound,
+			wantCode: plugin.ExitError, wantErr: []string{"the API answered 404", "The client does not exist."},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls int
+
+			serve(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+
+				if tt.stripped != "" {
+					w.Header().Set(plugin.StrippedHeader, tt.stripped)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			var stdout, stderr bytes.Buffer
+			out := &plugin.Output{Stdout: &stdout, Stderr: &stderr, JSON: tt.json}
+
+			// A nested command gets the words of its name first, whatever the plugin is named.
+			args := append([]string{"report", "show"}, tt.args...)
+
+			if code := Run(t.Context(), args, out); code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d (stderr: %s)", code, tt.wantCode, stderr.String())
+			}
+
+			for _, want := range tt.wantOut {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
+				}
+			}
+
+			for _, want := range tt.wantErr {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+				}
+			}
+
+			if tt.wantCode == plugin.ExitUsage && calls != 0 {
+				t.Errorf("a usage error made %d API calls, want none", calls)
+			}
+		})
+	}
+}

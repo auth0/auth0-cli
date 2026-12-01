@@ -1,6 +1,7 @@
 import type { ManagementClient } from "auth0";
 
 import type { Output } from "../lib/output";
+import type { Stripped } from "../lib/stripped";
 
 /** What a command gets when it runs. */
 export interface Context {
@@ -11,6 +12,11 @@ export interface Context {
   signal: AbortSignal;
   /** The SDK client for this run. It reads the environment the first time it is called. */
   client: () => ManagementClient;
+  /**
+   * The fields that the proxy removed from the responses of the client. A field
+   * that is missing and listed here was removed on purpose, so it is not a bug.
+   */
+  stripped: Stripped;
 }
 
 /**
@@ -19,7 +25,8 @@ export interface Context {
  *
  * A command named like the plugin is the root command, run as `auth0 __PLUGIN_NAME__`.
  * Any other command is run as `auth0 __PLUGIN_NAME__ <name>`, and the CLI then
- * passes the name as the first argument.
+ * passes the words of the name as the first arguments. A name has up to three
+ * words, such as "report show".
  */
 export interface Command {
   name: string;

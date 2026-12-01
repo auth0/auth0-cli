@@ -16,11 +16,14 @@ const Name = "__PLUGIN_NAME__"
 // Version is stamped at release time by GoReleaser (see .goreleaser.yaml).
 var Version = "dev"
 
-// The exit codes of the plugin. The CLI reports every code but 0 as a failure.
+// The exit codes of the plugin. The CLI passes every code through to whoever ran
+// it, and treats every code but 0 as a failure. List the codes of each command
+// under exitCodes in plugin.json, so that they are documented with the plugin.
 const (
 	ExitOK    = 0
 	ExitError = 1 // The command ran and failed.
 	ExitUsage = 2 // The arguments were wrong.
+	ExitCheck = 3 // The command ran, and its check found a problem.
 )
 
 // SignalContext returns a context that ends on Ctrl-C or SIGTERM. The CLI sends

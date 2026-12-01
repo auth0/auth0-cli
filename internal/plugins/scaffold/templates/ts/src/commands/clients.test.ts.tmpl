@@ -4,6 +4,7 @@ import { createClient } from "../lib/client";
 import { ENV } from "../lib/env";
 import { Output } from "../lib/output";
 import { name } from "../lib/plugin";
+import { Stripped } from "../lib/stripped";
 import { run } from "../run";
 
 const page = JSON.stringify({
@@ -26,6 +27,18 @@ function pageOf(index: number): string {
   const clients = allClients.slice(start, start + (pageSizes[index] ?? 0));
   return JSON.stringify({ start, limit: 50, length: clients.length, total: allClients.length, clients });
 }
+// Two clients have the same name.
+const repeated = JSON.stringify({
+  start: 0,
+  limit: 50,
+  length: 3,
+  total: 3,
+  clients: [
+    { client_id: "id1", name: "Same" },
+    { client_id: "id2", name: "Other" },
+    { client_id: "id3", name: "Same" },
+  ],
+});
 const denied = JSON.stringify({
   statusCode: 403,
   error: "Forbidden",
@@ -77,6 +90,26 @@ const cases: Case[] = [
     body: "",
     items: allClients.length,
   },
+  {
+    name: "format json",
+    args: ["--format", "json"],
+    body: page,
+    stdout: JSON.stringify([{ client_id: "id1", name: "First" }, { client_id: "id2", name: "Second" }], null, 2) + "\n",
+  },
+  {
+    name: "format table is the default",
+    args: ["--format=table"],
+    body: page,
+    stdout: "CLIENT ID  NAME\nid1        First\nid2        Second\n",
+  },
+  { name: "format that is not allowed", args: ["--format", "xml"], body: page, code: 2, stderr: ["--format must be table or json"] },
+  {
+    name: "the check finds a problem",
+    body: repeated,
+    code: 3,
+    stdout: "CLIENT ID  NAME\nid1        Same\nid2        Other\nid3        Same\n",
+    stderr: ['check failed: these client names are used more than once: "Same"'],
+  },
   { name: "no clients", body: empty, stdout: "", stderr: ["No clients found."] },
   { name: "no clients as json", json: true, body: empty, stdout: "[]\n" },
   {
@@ -125,6 +158,7 @@ describe("clients command", () => {
       { preconnect: () => {} },
     );
 
+    const stripped = new Stripped();
     const env = { [ENV.domain]: "127.0.0.1:1", [ENV.token]: "run-secret" };
     let stdout = "";
     let stderr = "";
@@ -137,7 +171,8 @@ describe("clients command", () => {
     const code = await run([...command, ...(c.args ?? [])], {
       out,
       signal: new AbortController().signal,
-      client: () => createClient(env, stub),
+      client: () => createClient(env, stub, stripped),
+      stripped,
     });
 
     expect(code).toBe(c.code ?? 0);

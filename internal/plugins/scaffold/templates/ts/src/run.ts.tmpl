@@ -4,12 +4,15 @@ import { commands, findCommand } from "./commands";
 import { reportError } from "./lib/errors";
 import type { Output } from "./lib/output";
 import { Exit, invocation, name, version } from "./lib/plugin";
+import type { Stripped } from "./lib/stripped";
 
 /** What a run needs from the outside, so that tests can replace it. */
 export interface Deps {
   out: Output;
   signal: AbortSignal;
   client: () => ManagementClient;
+  /** The fields that the proxy removed from the responses of the client. */
+  stripped: Stripped;
 }
 
 /**
@@ -18,7 +21,7 @@ export interface Deps {
  * what is left belongs to the plugin.
  */
 export async function run(argv: readonly string[], deps: Deps): Promise<number> {
-  const { out, signal, client } = deps;
+  const { out, signal, client, stripped } = deps;
 
   if (argv[0] === "--version") {
     out.print(`${name} ${version}`);
@@ -39,7 +42,7 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
       return Exit.ok;
     }
 
-    await found.command.run({ args: found.rest, out, signal, client });
+    await found.command.run({ args: found.rest, out, signal, client, stripped });
     return Exit.ok;
   } catch (error) {
     if (signal.aborted) {

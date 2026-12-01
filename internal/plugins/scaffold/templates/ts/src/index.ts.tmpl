@@ -5,13 +5,16 @@
 import { createClient } from "./lib/client";
 import { Output } from "./lib/output";
 import { signalContext } from "./lib/plugin";
+import { Stripped } from "./lib/stripped";
 import { run } from "./run";
 
 const out = Output.fromEnv();
+const stripped = new Stripped();
 const code = await run(process.argv.slice(2), {
   out,
   signal: signalContext(),
-  client: () => createClient(),
+  client: () => createClient(process.env, fetch, stripped),
+  stripped,
 });
 
 await out.flush();

@@ -1,0 +1,70 @@
+package plugin
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+)
+
+func TestParseStripped(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+		want   []string
+	}{
+		{name: "no header"},
+		{name: "one name", values: []string{"client_secret"}, want: []string{"client_secret"}},
+		{name: "a list", values: []string{"client_secret,signing_keys"}, want: []string{"client_secret", "signing_keys"}},
+		{name: "spaces and empty entries", values: []string{" client_secret , ,signing_keys,"}, want: []string{"client_secret", "signing_keys"}},
+		{name: "a header sent twice", values: []string{"client_secret", "signing_keys"}, want: []string{"client_secret", "signing_keys"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ParseStripped(tt.values); !slices.Equal(got, tt.want) {
+				t.Errorf("ParseStripped(%q) = %q, want %q", tt.values, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStrippedTransportRecordsTheHeader(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("strip") != "" {
+			w.Header().Set(StrippedHeader, "signing_keys,client_secret")
+		}
+	}))
+	defer server.Close()
+
+	var stripped Stripped
+
+	client := &http.Client{Transport: strippedTransport{next: http.DefaultTransport, stripped: &stripped}}
+
+	get := func(query string) {
+		t.Helper()
+
+		response, err := client.Get(server.URL + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = response.Body.Close()
+	}
+
+	get("/")
+
+	if stripped.Has("client_secret") || len(stripped.Names()) != 0 {
+		t.Errorf("Names() = %q after a response without the header, want none", stripped.Names())
+	}
+
+	get("/?strip=1")
+
+	if !stripped.Has("client_secret") || stripped.Has("name") {
+		t.Errorf("Has(client_secret) = %v and Has(name) = %v, want true and false", stripped.Has("client_secret"), stripped.Has("name"))
+	}
+
+	if got, want := stripped.Names(), []string{"client_secret", "signing_keys"}; !slices.Equal(got, want) {
+		t.Errorf("Names() = %q, want %q", got, want)
+	}
+}

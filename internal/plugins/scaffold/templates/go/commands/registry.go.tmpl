@@ -16,7 +16,8 @@ import (
 //
 // A command named like the plugin is the root command, run as
 // `auth0 __PLUGIN_NAME__`. Any other command is run as
-// `auth0 __PLUGIN_NAME__ <name>`, and the CLI then passes the name as the first argument.
+// `auth0 __PLUGIN_NAME__ <name>`, and the CLI then passes the words of the name
+// as the first arguments. A name has up to three words, such as "report show".
 type Command struct {
 	Name string
 	Help string
@@ -60,13 +61,24 @@ func Run(ctx context.Context, args []string, out *plugin.Output) int {
 }
 
 // find returns the command for the arguments and the arguments that are left.
+// When the names of two commands both start the arguments, such as "report" and
+// "report show", the longer one wins.
 func find(args []string) (Command, []string, error) {
-	if len(args) > 0 {
-		for _, c := range registered {
-			if c.Name == args[0] && c.Name != plugin.Name {
-				return c, args[1:], nil
-			}
+	var (
+		found Command
+		words int
+	)
+
+	for _, c := range registered {
+		name := strings.Fields(c.Name)
+
+		if c.Name != plugin.Name && len(name) > words && len(name) <= len(args) && slices.Equal(name, args[:len(name)]) {
+			found, words = c, len(name)
 		}
+	}
+
+	if words > 0 {
+		return found, args[words:], nil
 	}
 
 	for _, c := range registered {

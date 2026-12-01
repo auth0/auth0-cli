@@ -80,7 +80,9 @@ func TestClients(t *testing.T) {
 		page   = `{"start":0,"limit":50,"length":2,"total":2,"clients":[{"client_id":"id1","name":"First"},{"client_id":"id2","name":"Second"}]}`
 		empty  = `{"start":0,"limit":50,"length":0,"total":0,"clients":[]}`
 		denied = `{"statusCode":403,"error":"Forbidden","errorCode":"insufficient_scope","message":"Plugin auth0/x did not declare scope \"read:clients\" required for GET /api/v2/clients. Add it to permissions.scopes in plugin.json."}`
-		tenant = `{"statusCode":403,"error":"Forbidden","errorCode":"insufficient_scope","message":"Insufficient scope, expected any of: read:clients"}`
+		// Two clients have the same name.
+		repeated = `{"start":0,"limit":50,"length":3,"total":3,"clients":[{"client_id":"id1","name":"Same"},{"client_id":"id2","name":"Other"},{"client_id":"id3","name":"Same"}]}`
+		tenant   = `{"statusCode":403,"error":"Forbidden","errorCode":"insufficient_scope","message":"Insufficient scope, expected any of: read:clients"}`
 	)
 
 	tests := []struct {
@@ -111,6 +113,23 @@ func TestClients(t *testing.T) {
 		{
 			name: "every page of the list", json: true, compact: true, status: 200, paged: true,
 			wantLen: 103,
+		},
+		{
+			name: "format json", args: []string{"--format", "json"}, status: 200, body: page,
+			wantOut: "[\n  {\n    \"client_id\": \"id1\",\n    \"name\": \"First\"\n  },\n  {\n    \"client_id\": \"id2\",\n    \"name\": \"Second\"\n  }\n]\n",
+		},
+		{
+			name: "format table is the default", args: []string{"--format=table"}, status: 200, body: page,
+			wantOut: "CLIENT ID  NAME\nid1        First\nid2        Second\n",
+		},
+		{
+			name: "format that is not allowed", args: []string{"--format", "xml"}, status: 200, body: page,
+			wantCode: plugin.ExitUsage, wantErr: []string{"--format must be table or json"},
+		},
+		{
+			name: "the check finds a problem", status: 200, body: repeated,
+			wantCode: plugin.ExitCheck, wantOut: "CLIENT ID  NAME\nid1        Same\nid2        Other\nid3        Same\n",
+			wantErr: []string{`check failed: these client names are used more than once: "Same"`},
 		},
 		{
 			name: "no clients", status: 200, body: empty,

@@ -1,6 +1,7 @@
 import { ManagementClient } from "auth0";
 
 import { ENV, requireEnv, type Env } from "./env";
+import { recordStripped, Stripped } from "./stripped";
 
 /**
  * Returns the Management API client of the auth0 package for this run. Every
@@ -8,12 +9,17 @@ import { ENV, requireEnv, type Env } from "./env";
  * plugin.json declares for the command.
  *
  * The package builds https://<domain>/api/v2 from the domain, so host:port works.
- * Tests pass their own fetch function.
+ * Tests pass their own fetch function. Every response is recorded in `stripped`,
+ * which lists the fields that the proxy removed.
  */
-export function createClient(env: Env = process.env, fetchFn?: typeof fetch): ManagementClient {
+export function createClient(
+  env: Env = process.env,
+  fetchFn: typeof fetch = fetch,
+  stripped: Stripped = new Stripped(),
+): ManagementClient {
   return new ManagementClient({
     domain: requireEnv(ENV.domain, env),
     token: requireEnv(ENV.token, env),
-    fetch: fetchFn,
+    fetch: recordStripped(fetchFn, stripped),
   });
 }

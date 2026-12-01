@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,33 @@ func TestRegisterRejectsADuplicate(t *testing.T) {
 	}()
 
 	Register(Command{Name: "__COMMAND__"})
+}
+
+func TestFindMatchesTheWordsOfAName(t *testing.T) {
+	saved := registered
+
+	t.Cleanup(func() { registered = saved })
+
+	// A command whose name starts the name of another must not take its place.
+	registered = append(slices.Clone(registered), Command{Name: "report"})
+
+	command, rest, err := find([]string{"report", "show", "--client-id", "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if command.Name != "report show" || !slices.Equal(rest, []string{"--client-id", "x"}) {
+		t.Errorf("find = %q with %q left, want \"report show\" with the flag left", command.Name, rest)
+	}
+
+	command, rest, err = find([]string{"report", "--now"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if command.Name != "report" || !slices.Equal(rest, []string{"--now"}) {
+		t.Errorf("find = %q with %q left, want \"report\" with the flag left", command.Name, rest)
+	}
 }
 
 func TestRun(t *testing.T) {
