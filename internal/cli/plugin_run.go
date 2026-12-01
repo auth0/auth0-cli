@@ -48,6 +48,22 @@ const (
 // support them next to the persistent flags of the root command.
 var pluginOutputFlags = [...]string{"json", "json-compact", "csv"}
 
+// The annotations of the flags of a plugin command that carry the metadata of
+// the manifest. The help, the completion and the agent schema of the commands
+// read them. They are not Cobra annotations, so Cobra does not act on them: the
+// CLI never requires a flag or checks a value, the plugin does.
+const (
+	// PluginFlagEnumAnnotation holds the allowed values of the flag.
+	pluginFlagEnumAnnotation = "auth0_plugin_enum"
+
+	// PluginFlagRequiredAnnotation is "true" when the manifest marks the flag as required.
+	pluginFlagRequiredAnnotation = "auth0_plugin_required"
+
+	// PluginFlagDescriptionAnnotation holds the description of the manifest on its
+	// own, as the usage text of the flag in the help also has the metadata.
+	pluginFlagDescriptionAnnotation = "auth0_plugin_description"
+)
+
 // registerPluginCommands adds the commands of the installed plugins to the root,
 // as auth0 <plugin> and auth0 <plugin> <command>. A CLI build whose version does
 // not have the plugin feature adds none.
@@ -299,7 +315,7 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			owner.Annotations[pluginRootAnnotation] = "true"
 		}
 
-		owner.AddCommand(tree[spec.Name])
+		owner.AddCommand(tree[strings.Join(words, " ")])
 	}
 }
 
@@ -337,6 +353,9 @@ func addPluginFlags(cmd *cobra.Command, cli *cli, rootCmd *cobra.Command, spec p
 		}
 	}
 
+	enums := map[string][]string{}
+	shorthands := map[string]string{}
+
 	for _, flag := range spec.Flags {
 		// The manifest cannot declare a flag of the CLI. This keeps a manifest that
 		// slipped through from making pflag panic when the CLI starts.
@@ -350,19 +369,141 @@ func addPluginFlags(cmd *cobra.Command, cli *cli, rootCmd *cobra.Command, spec p
 		}
 
 		description := plugins.SafeText(flag.Description)
+		enum := safeValues(flag.Enum)
+		usage := pluginFlagUsage(description, flag.Required, enum)
 
 		switch flag.Type {
 		case plugins.FlagTypeBool:
-			cmd.Flags().BoolP(flag.Name, short, false, description)
+			cmd.Flags().BoolP(flag.Name, short, false, usage)
 		case plugins.FlagTypeInt:
-			cmd.Flags().IntP(flag.Name, short, 0, description)
+			cmd.Flags().IntP(flag.Name, short, 0, usage)
 		case plugins.FlagTypeFloat:
-			cmd.Flags().Float64P(flag.Name, short, 0, description)
+			cmd.Flags().Float64P(flag.Name, short, 0, usage)
 		case plugins.FlagTypeStringArray:
-			cmd.Flags().StringArrayP(flag.Name, short, nil, description)
+			cmd.Flags().StringArrayP(flag.Name, short, nil, usage)
 		default:
-			cmd.Flags().StringP(flag.Name, short, "", description)
+			cmd.Flags().StringP(flag.Name, short, "", usage)
 		}
+
+		registered := cmd.Flags().Lookup(flag.Name)
+
+		// The default is for the help and the agent schema only: pflag prints it
+		// from DefValue. The value of the flag stays what it was, and Cobra never
+		// reads the flags of these commands, so the plugin still gets only what the
+		// user typed.
+		if flag.Default != "" {
+			registered.DefValue = plugins.SafeText(flag.Default)
+		}
+
+		_ = cmd.Flags().SetAnnotation(flag.Name, pluginFlagDescriptionAnnotation, []string{description})
+
+		if flag.Required {
+			_ = cmd.Flags().SetAnnotation(flag.Name, pluginFlagRequiredAnnotation, []string{"true"})
+		}
+
+		if len(enum) > 0 {
+			_ = cmd.Flags().SetAnnotation(flag.Name, pluginFlagEnumAnnotation, enum)
+
+			enums[flag.Name] = enum
+
+			if short != "" {
+				shorthands[short] = flag.Name
+			}
+		}
+	}
+
+	if len(enums) > 0 {
+		cmd.ValidArgsFunction = pluginFlagValueCompletion(enums, shorthands)
+	}
+}
+
+// safeValues returns the values with the characters that must not be printed
+// replaced, and nothing for no values.
+func safeValues(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+
+	safe := make([]string, len(values))
+	for i, value := range values {
+		safe[i] = plugins.SafeText(value)
+	}
+
+	return safe
+}
+
+// pluginFlagUsage returns the usage text of a flag in the help: the description
+// of the manifest, and then whether the flag is required and which values it
+// takes. The help adds the default after it. A backquote would make pflag take the
+// words between two of them as the name of the value, so it is not kept.
+func pluginFlagUsage(description string, required bool, enum []string) string {
+	usage := description
+
+	if required {
+		usage += " (required)"
+	}
+
+	if len(enum) > 0 {
+		usage += " (one of: " + strings.ReplaceAll(strings.Join(enum, ", "), "`", "'") + ")"
+	}
+
+	return usage
+}
+
+// pluginFlagValueCompletion completes the value of a flag that has allowed
+// values. Cobra does not read the flags of these commands, so it does not
+// complete their values by itself: this is called for every word that is typed
+// after the name of the command, and offers the values when the word before is
+// the flag, or when the word is the flag with an equals sign.
+func pluginFlagValueCompletion(enums map[string][]string, shorthands map[string]string) cobra.CompletionFunc {
+	nameOf := func(word string) string {
+		switch {
+		case strings.HasPrefix(word, "--"):
+			return word[2:]
+		case len(word) == 2 && word[0] == '-':
+			return shorthands[word[1:]]
+		default:
+			return ""
+		}
+	}
+
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+		// What the other completions of the command would be: the name of a flag
+		// is not completed with files, and neither is the name of a subcommand.
+		fallback := cobra.ShellCompDirectiveDefault
+		if strings.HasPrefix(toComplete, "-") || (cmd.HasAvailableSubCommands() && len(args) == 0) {
+			fallback = cobra.ShellCompDirectiveNoFileComp
+		}
+
+		if slices.Contains(args, "--") {
+			return nil, fallback
+		}
+
+		var name string
+
+		prefix := toComplete
+
+		if flagWord, value, found := strings.Cut(toComplete, "="); found && strings.HasPrefix(flagWord, "-") {
+			// Cobra gives the shell the values alone for a flag with an equals sign.
+			name, prefix = nameOf(flagWord), value
+		} else if !strings.HasPrefix(toComplete, "-") && len(args) > 0 && !strings.Contains(args[len(args)-1], "=") {
+			name = nameOf(args[len(args)-1])
+		}
+
+		values, found := enums[name]
+		if !found {
+			return nil, fallback
+		}
+
+		var offered []cobra.Completion
+
+		for _, value := range values {
+			if strings.HasPrefix(value, prefix) {
+				offered = append(offered, value)
+			}
+		}
+
+		return offered, cobra.ShellCompDirectiveNoFileComp
 	}
 }
 

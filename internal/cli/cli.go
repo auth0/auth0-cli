@@ -314,6 +314,13 @@ func noLocalFlagSet(cmd *cobra.Command) bool {
 }
 
 func prepareInteractivity(cmd *cobra.Command) {
+	// Completion runs on the flags of the command that is completed, which it
+	// shares. Marking them would make cobra offer the global flags as required
+	// flags when a value is completed.
+	if cmd.Name() == cobra.ShellCompRequestCmd || cmd.Name() == cobra.ShellCompNoDescRequestCmd {
+		return
+	}
+
 	// A bypass flag carries the payload itself, so skip per-flag required validation.
 	if canPrompt(cmd) || !iostream.IsInputTerminal() || hasRequiredBypassFlag(cmd) {
 		cmd.Flags().VisitAll(func(flag *pflag.Flag) {

@@ -16,11 +16,13 @@ import (
 
 // commandFlag is a serializable description of a single command flag.
 type commandFlag struct {
-	Name      string `json:"name"`
-	Shorthand string `json:"shorthand,omitempty"`
-	Usage     string `json:"usage,omitempty"`
-	Type      string `json:"type,omitempty"`
-	Default   string `json:"default,omitempty"`
+	Name      string   `json:"name"`
+	Shorthand string   `json:"shorthand,omitempty"`
+	Usage     string   `json:"usage,omitempty"`
+	Type      string   `json:"type,omitempty"`
+	Default   string   `json:"default,omitempty"`
+	Enum      []string `json:"enum,omitempty"`
+	Required  bool     `json:"required,omitempty"`
 }
 
 // commandNode is a serializable representation of a command in the tree,
@@ -251,12 +253,20 @@ func collectFlags(cmd *cobra.Command) []commandFlag {
 			return
 		}
 
+		usage := f.Usage
+		if description, ok := f.Annotations[pluginFlagDescriptionAnnotation]; ok && len(description) == 1 {
+			// The usage text of a flag of a plugin has its metadata, which are keys of their own here.
+			usage = description[0]
+		}
+
 		flags = append(flags, commandFlag{
 			Name:      f.Name,
 			Shorthand: f.Shorthand,
-			Usage:     f.Usage,
+			Usage:     usage,
 			Type:      f.Value.Type(),
 			Default:   f.DefValue,
+			Enum:      f.Annotations[pluginFlagEnumAnnotation],
+			Required:  slices.Contains(f.Annotations[pluginFlagRequiredAnnotation], "true"),
 		})
 	})
 
