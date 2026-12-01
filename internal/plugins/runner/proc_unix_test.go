@@ -30,6 +30,11 @@ func init() {
 	}
 }
 
+// processAlive reports whether a process with the number exists.
+func processAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
+
 // ignoreStop makes the process ignore the request to stop.
 func ignoreStop() {
 	signal.Ignore(syscall.SIGTERM)
@@ -81,6 +86,69 @@ func TestRun_ASignalIsReportedAs128PlusTheSignal(t *testing.T) {
 	var exit *ExitError
 	require.ErrorAs(t, err, &exit)
 	assert.Equal(t, 128+int(syscall.SIGKILL), exit.Code)
+}
+
+// This test does not run in parallel, because KillAll ends every plugin that is
+// running, and because it makes the grace period long enough that only KillAll
+// can end the plugin in time.
+func TestKillAll_EndsWhatIgnoresTheRequestToStopBeforeTheGracePeriodEnds(t *testing.T) {
+	// A plugin that is not interactive is in a process group of its own, so a
+	// second Ctrl-C of the terminal does not reach it.
+	for name, args := range map[string][]string{
+		"the plugin":                   {"beat"},
+		"a process the plugin started": {"spawn"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			previous := grace
+			grace = time.Minute
+
+			t.Cleanup(func() { grace = previous })
+
+			dir := t.TempDir()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			go func() { done <- Run(ctx, helper(append(args, dir, "ignore-term")...)) }()
+
+			pid := func() int {
+				waitFor(t, filepath.Join(dir, "ready"))
+
+				data, err := os.ReadFile(filepath.Join(dir, "ready"))
+				require.NoError(t, err)
+
+				pid, err := strconv.Atoi(string(data))
+				require.NoError(t, err)
+
+				return pid
+			}()
+
+			// Safety net for a failure: the process must not outlive the test.
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+			// The first interrupt asks the plugin to stop, which it ignores.
+			cancel()
+
+			time.Sleep(50 * time.Millisecond)
+			require.True(t, processAlive(pid), "the plugin was stopped by the request to stop")
+
+			// The second one ends everything that is running.
+			KillAll()
+
+			select {
+			case err := <-done:
+				var interrupted *InterruptedError
+				require.ErrorAs(t, err, &interrupted)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the plugin was still running 10 seconds after KillAll, and the grace period is a minute")
+			}
+
+			assert.Eventually(t, func() bool { return !processAlive(pid) }, 5*time.Second, 10*time.Millisecond, "the plugin is still running")
+			requireStopped(t, dir)
+		})
+	}
 }
 
 func TestRun_StoppingAnInteractiveCommandLeavesWhatItStarted(t *testing.T) {

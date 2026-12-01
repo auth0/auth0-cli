@@ -145,6 +145,8 @@ func TestApproveRejectsInvalidInput(t *testing.T) {
 		{name: "ID without a registry", tenant: tenant, id: "checkmate", hash: hashA},
 		{name: "ID in upper case", tenant: tenant, id: "Auth0/checkmate", hash: hashA},
 		{name: "ID with a path", tenant: tenant, id: "auth0/../checkmate", hash: hashA},
+		{name: "ID that is a device name on Windows", tenant: tenant, id: "auth0/con", hash: hashA},
+		{name: "ID with a registry that is a device name on Windows", tenant: tenant, id: "lpt1/checkmate", hash: hashA},
 		{name: "hash without a prefix", tenant: tenant, id: id, hash: hexA},
 		{name: "hash in upper case", tenant: tenant, id: id, hash: "sha256:" + upper},
 		{name: "short hash", tenant: tenant, id: id, hash: "sha256:abc"},

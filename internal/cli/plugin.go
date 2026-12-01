@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1740,11 +1739,6 @@ func (p *pluginPrompter) ReadLine(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// pluginIDPattern is the form of a plugin ID, registry/name. It is a copy of the
-// idPattern of the store package, which is unexported, and it is what makes a
-// name safe to use as a path. Keep the two in step.
-var pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
-
 // pluginRef is a reference to a plugin, as typed on the command line.
 type pluginRef struct {
 	// ID is the plugin ID, such as auth0/checkmate.
@@ -1789,7 +1783,11 @@ func parsePluginRef(value string) (pluginRef, error) {
 	}
 
 	id := registryName + "/" + name
-	if !pluginIDPattern.MatchString(id) {
+	if err := plugins.ValidateID(id); err != nil {
+		if plugins.IsWindowsDeviceName(name) {
+			return pluginRef{}, fmt.Errorf("%q is not a valid plugin name: it is a device name on Windows", name)
+		}
+
 		return pluginRef{}, fmt.Errorf("%q is not a valid plugin name: use lowercase letters, digits and hyphens, starting with a letter or digit", name)
 	}
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -20,6 +21,41 @@ var grace = 5 * time.Second
 // pollInterval is how often the runner looks whether the process tree is gone
 // during the grace period.
 const pollInterval = 10 * time.Millisecond
+
+// running holds the process trees of the plugins that are running now, so that
+// KillAll can end them.
+var running = struct {
+	mu    sync.Mutex
+	trees map[*tree]struct{}
+}{trees: map[*tree]struct{}{}}
+
+// track adds a tree to the running ones and returns the function that removes it.
+func track(procs *tree) (untrack func()) {
+	running.mu.Lock()
+	running.trees[procs] = struct{}{}
+	running.mu.Unlock()
+
+	return func() {
+		running.mu.Lock()
+		delete(running.trees, procs)
+		running.mu.Unlock()
+	}
+}
+
+// KillAll ends every plugin that is running, and everything each of them
+// started, at once and without a request to stop first. It is for a CLI that is
+// about to exit without waiting for Run, such as on a second Ctrl-C: a plugin
+// that is not interactive is in a process group of its own, which Ctrl-C does not
+// reach, so it would be left running. It returns when the kill has been sent, not
+// when the processes are gone.
+func KillAll() {
+	running.mu.Lock()
+	defer running.mu.Unlock()
+
+	for procs := range running.trees {
+		procs.kill()
+	}
+}
 
 // isTerminal reports whether r is a terminal.
 func isTerminal(r io.Reader) bool {
@@ -170,6 +206,10 @@ func Run(ctx context.Context, spec Spec) error {
 
 		return fmt.Errorf("could not start the plugin: %w", err)
 	}
+
+	// From here on KillAll can reach the plugin. It is removed before the tree is
+	// released, because the deferred calls run in the opposite order.
+	defer track(procs)()
 
 	// The result of Wait is stored before done is closed, so it is read after done.
 	var waitErr error

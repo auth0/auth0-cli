@@ -41,10 +41,6 @@ var (
 	// matches ASCII, so that folding cannot map another character onto a letter.
 	tenantPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 
-	// The form of a plugin ID, registry/name. It is the pattern that the store
-	// uses.
-	idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
-
 	hashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
@@ -210,7 +206,7 @@ func parse(data []byte) (table, error) {
 
 // parseApproval decodes and validates one approval, which is stored under id.
 func parseApproval(id string, raw json.RawMessage) (approval, error) {
-	if !idPattern.MatchString(id) {
+	if plugins.ValidateID(id) != nil {
 		return approval{}, errors.New("the key is not a plugin ID in the form registry/name")
 	}
 

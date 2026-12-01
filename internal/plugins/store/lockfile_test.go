@@ -81,6 +81,7 @@ func TestLockfile_IsRefusedWhenItIsNotTrustworthy(t *testing.T) {
 		{"a plugin under another key", replace(`"auth0/checkmate": {`, `"auth0/other": {`)},
 		{"a path as the plugin key", strings.Replace(replace(`"auth0/checkmate": {`, `"../../escape/x": {`), `"registry": "auth0"`, `"registry": ".."`, 1)},
 		{"a plugin key that is a path and agrees with its fields", strings.Replace(replace(`"auth0/checkmate": {`, `"../checkmate": {`), `"registry": "auth0"`, `"registry": ".."`, 1)},
+		{"a plugin key that is a device name and agrees with its fields", strings.Replace(replace(`"auth0/checkmate": {`, `"auth0/con": {`), `"name": "checkmate"`, `"name": "con"`, 1)},
 		{"a version that is a path", strings.ReplaceAll(text, `"1.0.0"`, `"../../1.0.0"`)},
 		{"a version with build metadata", strings.ReplaceAll(text, `"1.0.0"`, `"1.0.0+build.1"`)},
 		{"a prerelease in uppercase", strings.ReplaceAll(text, `"1.0.0"`, `"1.0.0-BETA.1"`)},

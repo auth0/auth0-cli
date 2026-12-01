@@ -21,6 +21,7 @@ import (
 	"github.com/auth0/auth0-cli/internal/display"
 	"github.com/auth0/auth0-cli/internal/instrumentation"
 	"github.com/auth0/auth0-cli/internal/iostream"
+	"github.com/auth0/auth0-cli/internal/plugins/runner"
 )
 
 const rootShort = "Build, manage and test your Auth0 integrations from the command line."
@@ -699,22 +700,29 @@ func contextWithCancel() context.Context {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
 
-	go func() {
-		<-ch
-
-		// A command that started other processes, such as a plugin, stops them when
-		// the context ends, and Execute exits afterwards. A second interrupt does not
-		// wait for that.
-		if guard.interrupt() {
-			cancel()
-			<-ch
-		}
-
-		defer cancel()
-		os.Exit(exitInterrupted)
-	}()
+	go handleInterrupts(ch, guard, cancel, os.Exit)
 
 	return withInterruptGuard(ctx, guard)
+}
+
+// handleInterrupts reacts to Ctrl-C. The first one ends the process at once,
+// unless a command that started other processes, such as a plugin, holds the
+// guard: then the context ends, the command stops them, and Execute exits
+// afterwards. A second interrupt does not wait for that.
+func handleInterrupts(ch <-chan os.Signal, guard *interruptGuard, cancel func(), exit func(int)) {
+	<-ch
+
+	if guard.interrupt() {
+		cancel()
+		<-ch
+
+		// The plugin is in a process group of its own, which this interrupt did not
+		// reach, and it may be ignoring the request to stop that the first one made.
+		runner.KillAll()
+	}
+
+	defer cancel()
+	exit(exitInterrupted)
 }
 
 func overrideHelpAndVersionFlagText(cmd *cobra.Command) {
