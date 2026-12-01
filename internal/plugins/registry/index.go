@@ -885,8 +885,31 @@ func checkVersions(path string, versions []VersionRecord) plugins.ProblemList {
 		checkNormalized(&found, permissionsPath+".env", record.Permissions.Env, normalized.Env)
 		checkNormalized(&found, permissionsPath+".secrets", record.Permissions.Secrets, normalized.Secrets)
 
+		found = append(found, checkRecordSecrets(permissionsPath, record.Permissions.Secrets)...)
+
 		if want := plugins.ConsentHash(record.Permissions, record.Commands); record.PermissionsHash != want {
 			found.Addf("%s.permissionsHash: %q does not match %q, the hash of permissions and commands", recordPath, record.PermissionsHash, want)
+		}
+	}
+
+	return found
+}
+
+// checkRecordSecrets checks the secret paths that a version record asks to keep,
+// which are listed at permissionsPath. Every path must be one that
+// ParseSecretPath accepts, because the proxy compiles it with the same grammar
+// as secretFields.paths. The JSON schema only checks the shape of a path. A path
+// can be listed more than once, because the record is the union of all commands
+// and two commands can ask for the same path with different reasons or in
+// another case.
+func checkRecordSecrets(permissionsPath string, secrets []plugins.SecretPermission) plugins.ProblemList {
+	var found plugins.ProblemList
+
+	for n, secret := range secrets {
+		secretPath := fmt.Sprintf("%s.secrets[%d]", permissionsPath, n)
+
+		if _, err := ParseSecretPath(secret.Path); err != nil {
+			found.Addf("%s.path: %v", secretPath, err)
 		}
 	}
 

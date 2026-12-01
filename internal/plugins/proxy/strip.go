@@ -34,16 +34,17 @@ type pathStep struct {
 	descend bool
 }
 
-// secretTracker follows where the secret paths of a policy are in the body that
-// stripSecrets reads. It keeps, for every object and array that the stripper is
-// inside of, the set of places that every pattern has reached by the steps that
-// lead to it, so a member is checked from the set of its parent in time in
-// proportion to the patterns, and not to the depth of the member.
+// secretTracker follows where the secret paths and the kept paths of a policy
+// are in the body that stripSecrets reads. It keeps, for every object and array
+// that the stripper is inside of, the set of places that every pattern has
+// reached by the steps that lead to it, so a member is checked from the set of
+// its parent in time in proportion to the patterns, and not to the depth of the
+// member. The patterns are the secret paths followed by the kept paths.
 type secretTracker struct {
 	policy *Policy
 
 	// The own sets are those of the frames, in the order of the frames: one set
-	// for every pattern of the policy.
+	// for every pattern of the policy, the secret paths first.
 	own []uint32
 
 	// The key sets are what the own set of a frame would be for the member that it
@@ -55,18 +56,34 @@ type secretTracker struct {
 	steps int
 }
 
+// width is how many patterns the tracker follows, which is how many sets a frame
+// has.
+func (t *secretTracker) width() int {
+	return len(t.policy.secretPaths) + len(t.policy.keptPaths)
+}
+
+// pattern returns the pattern at the index, which is a secret path for the first
+// ones and a kept path for the rest.
+func (t *secretTracker) pattern(index int) secretPath {
+	if index < len(t.policy.secretPaths) {
+		return t.policy.secretPaths[index]
+	}
+
+	return t.policy.keptPaths[index-len(t.policy.secretPaths)]
+}
+
 // advance returns the set of the pattern after a step.
 func (t *secretTracker) advance(pattern int, reached uint32, actual pathStep) uint32 {
 	t.steps++
 
-	return t.policy.secretPaths[pattern].advance(reached, actual)
+	return t.pattern(pattern).advance(reached, actual)
 }
 
 // enter adds the frame of an object or an array. The parent is the index of the
 // frame that holds it, or -1 for the root of the body, and it is an object or an
 // array according to parentObject.
 func (t *secretTracker) enter(parent int, parentObject bool) {
-	width := len(t.policy.secretPaths)
+	width := t.width()
 	base := len(t.own)
 
 	t.own = append(t.own, make([]uint32, width)...)
@@ -91,34 +108,52 @@ func (t *secretTracker) enter(parent int, parentObject bool) {
 
 // leave drops the frame that enter added last.
 func (t *secretTracker) leave() {
-	width := len(t.policy.secretPaths)
+	width := t.width()
 
 	t.own = t.own[:len(t.own)-width]
 	t.key = t.key[:len(t.key)-width]
 }
 
 // member reports whether the member of the object frame at the index, which has
-// the name, is one that responses must not carry. When it is not, the sets that
-// the members below it start from are kept.
+// the name, is one that responses must not carry: it is secret, by its name or by
+// one of the secret paths, and no kept path points at it. When it is not removed,
+// the sets that the members below it start from are kept, also when it is secret
+// and kept, because the members below it are checked as usual.
 func (t *secretTracker) member(frame int, name string) bool {
-	if _, ok := t.policy.anywhere[foldName(name)]; ok {
+	_, anywhere := t.policy.anywhere[foldName(name)]
+
+	// A member that is removed has no members below it to check, so without kept
+	// paths there is nothing more to work out for it.
+	if anywhere && len(t.policy.keptPaths) == 0 {
 		return true
 	}
 
-	width := len(t.policy.secretPaths)
-	secret := false
+	var (
+		width  = t.width()
+		secret = anywhere
+		kept   = false
+	)
 
-	for n, pattern := range t.policy.secretPaths {
+	// The sets of every pattern are worked out before the member is decided, so
+	// that the sets of a kept member are those of the members below it.
+	for n := range width {
 		reached := t.own[frame*width+n]
 		if reached != 0 {
 			reached = t.advance(n, reached, pathStep{name: name})
 		}
 
 		t.key[frame*width+n] = reached
-		secret = secret || pattern.complete(reached)
+
+		if t.pattern(n).complete(reached) {
+			if n < len(t.policy.secretPaths) {
+				secret = true
+			} else {
+				kept = true
+			}
+		}
 	}
 
-	return secret
+	return secret && !kept
 }
 
 // jsonFrame is an object or an array that stripSecrets is inside of.
@@ -150,13 +185,13 @@ const (
 
 // stripSecrets returns body, which must be one JSON value, without the object
 // members that the policy removes by their name or by their path from the root of
-// the body, as Policy.isSecret reports. The
-// member is removed with its value, not set to null. Numbers are written exactly
-// as they were read.
+// the body, as Policy.isSecret reports. A member that the policy keeps stays with
+// its value, and the members below it are checked as usual. The member is removed
+// with its value, not set to null. Numbers are written exactly as they were read.
 //
 // It also returns the names of the members it removed, as they are written in
-// the body, without duplicates and in byte order. A name is never a path and
-// never a value.
+// the body, without duplicates and in byte order. A kept member is not listed. A
+// name is never a path and never a value.
 //
 // It reads and writes tokens and keeps the objects it is inside of on a stack of
 // its own, so a deeply nested body from a remote server cannot overflow the call

@@ -1476,6 +1476,7 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"unsorted-permissions":      {"not normalized"},
 		"duplicate-permissions":     {"not normalized"},
 		"invalid-secret-path":       {"does not match pattern"},
+		"refused-secret-path":       {"more than 2 descendant steps"},
 		"permissions-hash-mismatch": {"does not match"},
 		"unsafe-text":               {"does not match pattern", "maxLength"},
 		"invalid-version":           {"does not match pattern"},

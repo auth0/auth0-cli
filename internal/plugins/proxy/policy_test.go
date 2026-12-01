@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -500,6 +501,284 @@ func TestSecretPath_matchesTheContractVectors(t *testing.T) {
 			// The member is secret for a policy with only this path.
 			policy := policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: []string{vector.Pattern}})
 			assert.Equal(t, vector.Matches, policy.isSecret(memberPath(vector.Path...)))
+		})
+	}
+}
+
+// keptFields are secret fields for the tests of KeepSecrets: two names that are
+// removed at any depth, and two paths.
+var keptFields = registry.SecretFields{
+	FormatVersion: 2,
+	Anywhere:      []string{"client_secret", "encryption_key", "signing_keys"},
+	Paths:         []string{"$.options.bindPassword", "$[*].creds.token"},
+}
+
+func TestPolicy_KeepSecrets(t *testing.T) {
+	tests := []struct {
+		name string
+		keep []string
+		body string
+		want string
+	}{
+		{
+			name: "a name removed anywhere, kept at exactly the path",
+			keep: []string{"$.token_encryption.encryption_key"},
+			body: `{"token_encryption":{"encryption_key":"k1","nested":{"encryption_key":"k2"}},"other":{"encryption_key":"k3"},"encryption_key":"k4"}`,
+			want: `{"token_encryption":{"encryption_key":"k1","nested":{}},"other":{}}`,
+		},
+		{
+			name: "a name removed anywhere, kept at the root",
+			keep: []string{"$.client_secret"},
+			body: `{"client_secret":"a","x":{"client_secret":"b"}}`,
+			want: `{"client_secret":"a","x":{}}`,
+		},
+		{
+			name: "a member removed by a path",
+			keep: []string{"$.options.bindPassword"},
+			body: `{"options":{"bindPassword":"x","scope":"openid"}}`,
+			want: `{"options":{"bindPassword":"x","scope":"openid"}}`,
+		},
+		{
+			name: "a member removed by a path, kept in every item",
+			keep: []string{"$[*].creds.token"},
+			body: `[{"creds":{"token":"a"}},{"creds":{"token":"b"}}]`,
+			want: `[{"creds":{"token":"a"}},{"creds":{"token":"b"}}]`,
+		},
+		{
+			name: "an item step in the kept path",
+			keep: []string{"$[*].client_secret"},
+			body: `[{"client_secret":"a"},{"x":{"client_secret":"b"}}]`,
+			want: `[{"client_secret":"a"},{"x":{}}]`,
+		},
+		{
+			name: "a kept path that has the wrong shape keeps nothing",
+			keep: []string{"$[*].client_secret"},
+			body: `{"client_secret":"a"}`,
+			want: `{}`,
+		},
+		{
+			name: "a descendant step in the kept path",
+			keep: []string{"$.options..encryption_key"},
+			body: `{"options":{"x":{"y":{"encryption_key":"k"}}},"z":{"encryption_key":"q"}}`,
+			want: `{"options":{"x":{"y":{"encryption_key":"k"}}},"z":{}}`,
+		},
+		{
+			name: "the names of a kept path are compared without regard to case",
+			keep: []string{"$.Token_Encryption.ENCRYPTION_KEY"},
+			body: `{"token_encryption":{"encryption_key":"k1"},"TOKEN_ENCRYPTION":{"Encryption_Key":"k2"}}`,
+			want: `{"token_encryption":{"encryption_key":"k1"},"TOKEN_ENCRYPTION":{"Encryption_Key":"k2"}}`,
+		},
+		{
+			name: "what a kept member holds is still checked",
+			keep: []string{"$.signing_keys"},
+			body: `{"signing_keys":{"client_secret":"s","kid":"k"}}`,
+			want: `{"signing_keys":{"kid":"k"}}`,
+		},
+		{
+			name: "a member of the same name below a kept member is still removed",
+			keep: []string{"$.signing_keys"},
+			body: `{"signing_keys":{"signing_keys":{"a":1},"b":2}}`,
+			want: `{"signing_keys":{"b":2}}`,
+		},
+		{
+			name: "keeping a member that is not secret does not keep a secret below it",
+			keep: []string{"$.options"},
+			body: `{"options":{"bindPassword":"x","scope":"openid"}}`,
+			want: `{"options":{"scope":"openid"}}`,
+		},
+		{
+			name: "a kept path that is not secret changes nothing",
+			keep: []string{"$.client_id"},
+			body: `{"client_id":"a","client_secret":"s"}`,
+			want: `{"client_id":"a"}`,
+		},
+		{
+			name: "one kept path does not keep another secret",
+			keep: []string{"$.token_encryption.encryption_key"},
+			body: `{"token_encryption":{"encryption_key":"k","client_secret":"s"}}`,
+			want: `{"token_encryption":{"encryption_key":"k"}}`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			policy, err := policyFor(t, keptFields).KeepSecrets(test.keep)
+			require.NoError(t, err)
+
+			got, _, err := stripSecrets([]byte(test.body), policy)
+
+			require.NoError(t, err)
+			assert.JSONEq(t, test.want, string(got))
+		})
+	}
+}
+
+func TestPolicy_KeepSecrets_AddsToWhatThePolicyKeeps(t *testing.T) {
+	once, err := policyFor(t, keptFields).KeepSecrets([]string{"$.client_secret"})
+	require.NoError(t, err)
+
+	twice, err := once.KeepSecrets([]string{"$.encryption_key"})
+	require.NoError(t, err)
+
+	got, _, err := stripSecrets([]byte(`{"client_secret":"a","encryption_key":"b","signing_keys":"c"}`), twice)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"client_secret":"a","encryption_key":"b"}`, string(got))
+	assert.Len(t, once.keptPaths, 1, "the first copy did not change")
+}
+
+func TestPolicy_KeepSecrets_CopiesDoNotShareTheirKeptPaths(t *testing.T) {
+	// A parent whose kept paths have room to grow would let two copies made from
+	// it write into the same array if KeepSecrets appended to it in place.
+	first, err := parseSecretPath("$.client_secret")
+	require.NoError(t, err)
+
+	parent := *policyFor(t, keptFields)
+	parent.keptPaths = append(make([]secretPath, 0, 4), first)
+
+	left, err := parent.KeepSecrets([]string{"$.encryption_key"})
+	require.NoError(t, err)
+
+	right, err := parent.KeepSecrets([]string{"$.signing_keys"})
+	require.NoError(t, err)
+
+	const body = `{"client_secret":"a","encryption_key":"b","signing_keys":"c"}`
+
+	got, _, err := stripSecrets([]byte(body), left)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"client_secret":"a","encryption_key":"b"}`, string(got))
+
+	got, _, err = stripSecrets([]byte(body), right)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"client_secret":"a","signing_keys":"c"}`, string(got))
+}
+
+func TestPolicy_KeepSecrets_DoesNotChangeThePolicy(t *testing.T) {
+	policy := policyFor(t, keptFields)
+
+	kept, err := policy.KeepSecrets([]string{"$.client_secret"})
+	require.NoError(t, err)
+	require.NotSame(t, policy, kept)
+
+	assert.Empty(t, policy.keptPaths)
+
+	const body = `{"client_secret":"a","x":1}`
+
+	got, names, err := stripSecrets([]byte(body), policy)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"x":1}`, string(got), "the policy that was copied still removes the member")
+	assert.Equal(t, []string{"client_secret"}, names)
+	assert.True(t, policy.isSecret(memberPath("client_secret")), "the policy that was copied still says it is secret")
+
+	got, names, err = stripSecrets([]byte(body), kept)
+	require.NoError(t, err)
+	assert.JSONEq(t, body, string(got))
+	assert.Empty(t, names)
+}
+
+func TestPolicy_KeepSecrets_ReturnsThePolicyForNoPattern(t *testing.T) {
+	policy := policyFor(t, keptFields)
+
+	for name, patterns := range map[string][]string{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			kept, err := policy.KeepSecrets(patterns)
+
+			require.NoError(t, err)
+			assert.Same(t, policy, kept)
+		})
+	}
+}
+
+func TestPolicy_KeepSecrets_RejectsWhatItCannotKeep(t *testing.T) {
+	many := func(count int) []string {
+		patterns := make([]string, 0, count)
+		for n := range count {
+			patterns = append(patterns, fmt.Sprintf("$.a%d.client_secret", n))
+		}
+
+		return patterns
+	}
+
+	tests := []struct {
+		name     string
+		patterns []string
+	}{
+		{name: "a bare name", patterns: []string{"client_secret"}},
+		{name: "a path that ends in an item", patterns: []string{"$.a[*]"}},
+		{name: "a path with too many descendant steps", patterns: []string{"$.a..b..c..d"}},
+		{name: "an empty pattern", patterns: []string{""}},
+		{name: "the second pattern is the bad one", patterns: []string{"$.client_secret", "nope"}},
+		{name: "more than the manifest allows", patterns: many(maxKeptSecrets + 1)},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			kept, err := policyFor(t, keptFields).KeepSecrets(test.patterns)
+
+			require.ErrorIs(t, err, ErrInvalidKeptSecret)
+			assert.NotErrorIs(t, err, registry.ErrInvalidIndex)
+			assert.Nil(t, kept)
+
+			for _, pattern := range test.patterns {
+				if len(pattern) > 3 {
+					assert.NotContains(t, err.Error(), pattern, "the error names a position and not a pattern")
+				}
+			}
+		})
+	}
+
+	t.Run("the position of the bad pattern", func(t *testing.T) {
+		_, err := policyFor(t, keptFields).KeepSecrets([]string{"$.client_secret", "nope"})
+
+		assert.Contains(t, err.Error(), "entry 1")
+	})
+
+	t.Run("exactly the limit", func(t *testing.T) {
+		kept, err := policyFor(t, keptFields).KeepSecrets(many(maxKeptSecrets))
+
+		require.NoError(t, err)
+		assert.Len(t, kept.keptPaths, maxKeptSecrets)
+	})
+
+	t.Run("the limit counts what the policy already keeps", func(t *testing.T) {
+		kept, err := policyFor(t, keptFields).KeepSecrets(many(maxKeptSecrets))
+		require.NoError(t, err)
+
+		_, err = kept.KeepSecrets([]string{"$.client_secret"})
+
+		require.ErrorIs(t, err, ErrInvalidKeptSecret)
+	})
+
+	t.Run("a nil policy", func(t *testing.T) {
+		var policy *Policy
+
+		_, err := policy.KeepSecrets([]string{"$.client_secret"})
+
+		require.ErrorIs(t, err, ErrNoScopeTable)
+	})
+}
+
+func TestPolicy_isSecretHonorsTheKeptPaths(t *testing.T) {
+	policy, err := policyFor(t, keptFields).KeepSecrets([]string{"$.token_encryption.encryption_key", "$.options.bindPassword"})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		path []string
+		want bool
+	}{
+		{name: "a name kept at its path", path: []string{"token_encryption", "encryption_key"}, want: false},
+		{name: "a name kept at its path, in another case", path: []string{"Token_Encryption", "ENCRYPTION_KEY"}, want: false},
+		{name: "the name at another path", path: []string{"other", "encryption_key"}, want: true},
+		{name: "the name one level below the path", path: []string{"token_encryption", "nested", "encryption_key"}, want: true},
+		{name: "the name at the root", path: []string{"encryption_key"}, want: true},
+		{name: "a member of a path that is kept", path: []string{"options", "bindPassword"}, want: false},
+		{name: "another secret next to a kept one", path: []string{"token_encryption", "client_secret"}, want: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, policy.isSecret(memberPath(test.path...)))
 		})
 	}
 }
