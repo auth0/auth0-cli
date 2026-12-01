@@ -187,6 +187,17 @@ func permissionsHash(permissions plugins.Permissions, commands []plugins.Consent
 	return plugins.ConsentHash(plugins.NormalizePermissions(permissions), commands)
 }
 
+// askPrompt returns the question for the person: in bold, with a hint after it in
+// faint when there is one.
+func askPrompt(tenant, choices, hint string) string {
+	prompt := bold.apply(fmt.Sprintf("Approve for %s? %s", tenant, choices))
+	if hint != "" {
+		prompt += "  " + faint.apply(hint)
+	}
+
+	return prompt + " "
+}
+
 // confirm shows the request and returns the consent hash of it when the person
 // says yes. It is the only place that decides whether a person is there, and
 // whether the screen shows the full permissions or only the change since the
@@ -229,23 +240,25 @@ func (c *Consenter) confirm(req Request) (string, error) {
 
 	// A blank line sets the screen off from the lines the caller printed before it,
 	// such as the name and version of the plugin.
-	if _, err := io.WriteString(c.Out, "\n"+render(tenant, req)); err != nil {
+	width := plugins.TextWidth(c.Out)
+
+	if _, err := io.WriteString(c.Out, "\n"+render(tenant, req, width)); err != nil {
 		return "", fmt.Errorf("failed to show the permissions: %w", err)
 	}
 
 	// The person can ask for the exact scopes once, and only when there are some
 	// to show.
-	exact := renderExactScopes(req)
+	exact := renderExactScopes(req, width)
 
-	plain := fmt.Sprintf("Approve for %s? [y/N] ", tenant)
+	plain := askPrompt(tenant, "[y/N]", "")
 
 	prompt := plain
 
 	switch {
 	case exact != "" && exactShowsSecrets(req):
-		prompt = fmt.Sprintf("Approve for %s? [y/N/d]  (d shows the exact scopes and secret paths) ", tenant)
+		prompt = askPrompt(tenant, "[y/N/d]", "(d shows the exact scopes and secret paths)")
 	case exact != "":
-		prompt = fmt.Sprintf("Approve for %s? [y/N/d]  (d shows the exact scopes) ", tenant)
+		prompt = askPrompt(tenant, "[y/N/d]", "(d shows the exact scopes)")
 	}
 
 	for {
