@@ -240,7 +240,11 @@ func (c *Consenter) confirm(req Request) (string, error) {
 	plain := fmt.Sprintf("Approve for %s? [y/N] ", tenant)
 
 	prompt := plain
-	if exact != "" {
+
+	switch {
+	case exact != "" && exactShowsSecrets(req):
+		prompt = fmt.Sprintf("Approve for %s? [y/N/d]  (d shows the exact scopes and secret paths) ", tenant)
+	case exact != "":
 		prompt = fmt.Sprintf("Approve for %s? [y/N/d]  (d shows the exact scopes) ", tenant)
 	}
 
