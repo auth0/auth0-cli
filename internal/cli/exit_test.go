@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/auth0/auth0-cli/internal/config"
 	"github.com/auth0/auth0-cli/internal/display"
@@ -229,6 +231,62 @@ func TestPluginExitCode(t *testing.T) {
 			assert.Zero(t, code)
 		}
 	})
+}
+
+// TestPluginErrorDetailsExitCode checks that a failure of a plugin run that was
+// started has the exit code of the process in the details of the JSON error
+// envelope: it is what finishWithError returns, so a script that reads the envelope
+// and one that reads the shell see the same code. A plugin that exited by itself
+// keeps its own code, and the other reasons exit with the generic code of the CLI.
+// An interrupt by Ctrl-C ends the process with 130 before an envelope is written,
+// see Execute, so the only interrupt that has an envelope is the one by a signal
+// that is not Ctrl-C, which exits with the generic code.
+func TestPluginErrorDetailsExitCode(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		reason   string
+		wantExit int
+	}{
+		{"the plugin exited", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 7}, "plugin_exit", 7},
+		{"the plugin exited with the highest code", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 255}, "plugin_exit", 255},
+		{"the plugin ran out of time", pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, "plugin_timeout", exitGeneric},
+		{"the plugin was interrupted", pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"}, "plugin_interrupted", exitGeneric},
+		{"the plugin could not be started", pluginError{err: errors.New("no such file"), reason: "plugin_start_failed"}, "plugin_start_failed", exitGeneric},
+		{"the plugin ran out of time, wrapped", fmt.Errorf("wrap: %w", pluginError{err: errors.New("slow"), reason: "plugin_timeout"}), "plugin_timeout", exitGeneric},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			defer func(previous func(error) bool) { reportException = previous }(reportException)
+			reportException = func(error) bool { return true }
+
+			var messages strings.Builder
+
+			c := &cli{
+				renderer: &display.Renderer{MessageWriter: &messages, ResultWriter: &strings.Builder{}},
+				json:     true,
+			}
+
+			exit := finishWithError(c, test.err)
+
+			var envelope struct {
+				Error struct {
+					Reason  string `json:"reason"`
+					Details struct {
+						ExitCode *int `json:"exitCode"`
+					} `json:"details"`
+				} `json:"error"`
+			}
+
+			require.NoError(t, json.Unmarshal([]byte(messages.String()), &envelope), messages.String())
+			assert.Equal(t, test.reason, envelope.Error.Reason)
+			assert.Equal(t, test.wantExit, exit, "the code the process exits with")
+			require.NotNil(t, envelope.Error.Details.ExitCode, "the code is always in the details")
+			assert.Equal(t, exit, *envelope.Error.Details.ExitCode, "the details have the code of the process")
+			assert.NotZero(t, *envelope.Error.Details.ExitCode)
+		})
+	}
 }
 
 // TestAgentModeHelpMatchesExitCodes guards the help text against re-introducing
