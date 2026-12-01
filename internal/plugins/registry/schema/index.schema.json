@@ -358,7 +358,7 @@
           }
         },
         "secrets": {
-          "description": "Experimental. The union of the response fields that commands of the plugin ask to keep, each a secret path with a reason, sorted by path and then reason. Left out when no command asks for a secret. The proxy keeps a path only for a run of a command that declares it in its installed plugin.json. A catalog must review a record that carries secrets before it signs it.",
+          "description": "Experimental. The union of the response fields that commands of the plugin ask to keep, each a secret path with a reason, sorted by path and then reason. The names of a path hold only ASCII letters, digits, underscores and hyphens, as in plugin.json. Left out when no command asks for a secret. The proxy keeps a path only for a run of a command that declares it in its installed plugin.json. A catalog must review a record that carries secrets before it signs it.",
           "type": "array",
           "maxItems": 500,
           "items": {
@@ -369,7 +369,7 @@
               "path": {
                 "type": "string",
                 "maxLength": 300,
-                "pattern": "^\\$(\\.[^.\\[\\]$\\s](.*[^.\\[\\]$\\s])?|\\[\\*\\].*[^.\\[\\]$\\s])$"
+                "pattern": "^\\$(\\[\\*\\])*\\.[A-Za-z0-9_-]+((\\[\\*\\])*\\.\\.?[A-Za-z0-9_-]+)*$"
               },
               "reason": {
                 "description": "Why the plugin needs the value of the field, up to 200 characters.",
