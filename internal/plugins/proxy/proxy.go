@@ -734,7 +734,7 @@ func (p *Proxy) inspect(response upstreamResponse) ([]byte, []string, *rejection
 		return nil, nil, unsupportedResponse()
 	}
 
-	cleaned, removed, err := stripSecrets(response.body, p.policy.isSecret)
+	cleaned, removed, err := stripSecrets(response.body, p.policy)
 	if err != nil {
 		return nil, nil, unsupportedResponse()
 	}

@@ -219,28 +219,95 @@ func compileSecretPath(pattern string) (secretPath, error) {
 	for _, segment := range segments {
 		if segment == registry.AnySecretItem {
 			compiled = append(compiled, pathStep{item: true})
-		} else {
-			compiled = append(compiled, pathStep{name: segment})
+
+			continue
 		}
+
+		name, descend := registry.CutDescendant(segment)
+		compiled = append(compiled, pathStep{name: name, descend: descend})
 	}
 
 	return compiled, nil
 }
 
+// The places of a pattern that the steps of a path have reached are a set of
+// bits of a uint32: bit n is set when the first n steps of the pattern match the
+// steps that were read, so a pattern needs one bit more than it has steps. A
+// pattern that the registry package accepted has at most
+// registry.MaxSecretPathSegment steps, and this fails to compile if that would
+// not fit, so a larger limit cannot silently stop patterns from matching.
+const _ = uint(31 - registry.MaxSecretPathSegment)
+
+// startOfPath is the set of places that a pattern has reached before any step of
+// a path was read.
+const startOfPath = uint32(1)
+
+// advance returns the places that the pattern has reached after one more step of
+// the path, given the places that it had reached before it. The work is bound by
+// the length of the pattern, so a caller that keeps the set of a path and
+// advances it by the steps below, one at a time, does work in proportion to the
+// steps and not to the length of the path.
+func (s secretPath) advance(reached uint32, actual pathStep) uint32 {
+	var next uint32
+
+	for n, step := range s {
+		if reached&(1<<n) == 0 {
+			continue
+		}
+
+		// A descendant step may also be passed through.
+		if step.descend {
+			next |= 1 << n
+		}
+
+		if step.matches(actual) {
+			next |= 1 << (n + 1)
+		}
+	}
+
+	return next
+}
+
+// complete reports whether the places that the pattern has reached include the
+// end of it, which is the case when the path read so far is a member that the
+// pattern points at.
+func (s secretPath) complete(reached uint32) bool {
+	return reached&(1<<len(s)) != 0
+}
+
 // matches reports whether the path leads to the member that the pattern points
-// at: every step has to match, and there can be no more and no fewer steps.
+// at: every step has to match, and there can be no more and no fewer steps. A
+// descendant step matches one or more steps of the path, the last of which is the
+// member it names, so the same path can match a pattern in more than one way.
+//
+// It follows the pattern with the set of the places in it that the steps so far
+// can have reached, so the work is bound by the length of the path times the
+// length of the pattern, and a body nested deeply cannot make it explode. It is
+// the same as registry.MatchSecretPath, which the contract vectors check, and
+// the stripper does the same one step at a time with advance.
 func (s secretPath) matches(path []pathStep) bool {
-	if len(s) != len(path) {
+	// The pattern ends in a name, so the member must be called that. This keeps
+	// most of the members from reaching the loop below.
+	if len(path) == 0 || !s[len(s)-1].matches(path[len(path)-1]) {
 		return false
 	}
 
-	for n, step := range s {
-		if step.item != path[n].item || (!step.item && !strings.EqualFold(step.name, path[n].name)) {
+	reached := startOfPath
+
+	for _, actual := range path {
+		if reached = s.advance(reached, actual); reached == 0 {
 			return false
 		}
 	}
 
-	return true
+	return s.complete(reached)
+}
+
+// matches reports whether one step of a path is the step of a pattern: an item
+// for an item, and a member of the same name, without regard to case, for a
+// member.
+func (p pathStep) matches(actual pathStep) bool {
+	return p.item == actual.item && (p.item || strings.EqualFold(p.name, actual.name))
 }
 
 // isSecret reports whether the member at the path is one that responses must not

@@ -370,7 +370,7 @@ func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
 			require.True(t, strings.EqualFold(test.key, "client_secret") || strings.EqualFold(test.key, "signing_keys") || strings.EqualFold(test.key, "private_key"))
 			assert.True(t, policy.isSecret(memberPath(test.key)))
 
-			got, _, err := stripSecrets([]byte(`{"`+test.key+`":"s","ok":1}`), policy.isSecret)
+			got, _, err := stripSecrets([]byte(`{"`+test.key+`":"s","ok":1}`), policy)
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"ok":1}`, string(got))
 		})
@@ -382,4 +382,124 @@ func TestPolicy_isSecretFollowsEqualFold(t *testing.T) {
 		// The long s is a case variant of s.
 		assert.True(t, policy.isSecret(memberPath("option\u017f", "bindPassword")))
 	})
+}
+
+// descendantPolicy returns the policy of the paths of a flow, whose actions hold
+// actions in params.then and params.else.
+func descendantPolicy(t *testing.T) *Policy {
+	t.Helper()
+
+	return policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: []string{"$.actions[*]..params.token", "$.actions[*]..params.basic.password"}})
+}
+
+func TestNewPolicy_CompilesDescendantSteps(t *testing.T) {
+	policy := policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: []string{"$.actions[*]..params.basic.password", "$.a..client_secret"}})
+
+	assert.Equal(t, []secretPath{
+		{{name: "actions"}, {item: true}, {name: "params", descend: true}, {name: "basic"}, {name: "password"}},
+		{{name: "a"}, {name: "client_secret", descend: true}},
+	}, policy.secretPaths)
+
+	_, err := NewPolicy(indexWithFields([]registry.ScopeRule{{Method: "GET", Path: "/api/v2/clients", AnyOf: []string{"read:clients"}}}, registry.SecretFields{FormatVersion: 2, Paths: []string{"$.actions[*]..token"}}))
+	require.ErrorIs(t, err, registry.ErrInvalidIndex)
+	assert.ErrorContains(t, err, "right after a descendant step")
+}
+
+func TestPolicy_isSecretByDescendantStep(t *testing.T) {
+	policy := descendantPolicy(t)
+
+	tests := []struct {
+		name string
+		path []string
+		want bool
+	}{
+		{name: "the password of an action", path: []string{"actions", "[*]", "params", "basic", "password"}, want: true},
+		{name: "the token of an action", path: []string{"actions", "[*]", "params", "token"}, want: true},
+		{name: "the password of an action nested once", path: []string{"actions", "[*]", "params", "else", "[*]", "params", "basic", "password"}, want: true},
+		{name: "the token of an action nested three times", path: []string{"actions", "[*]", "params", "else", "[*]", "params", "then", "[*]", "params", "else", "[*]", "params", "token"}, want: true},
+		{name: "in another case", path: []string{"Actions", "[*]", "PARAMS", "else", "[*]", "Params", "Basic", "PASSWORD"}, want: true},
+		{name: "the password of the authentication methods", path: []string{"options", "authentication_methods", "password"}, want: false},
+		{name: "the password without the actions", path: []string{"params", "basic", "password"}, want: false},
+		{name: "the password of the actions without an item", path: []string{"actions", "params", "basic", "password"}, want: false},
+		{name: "the token of an action that is not below params", path: []string{"actions", "[*]", "else", "[*]", "token"}, want: false},
+		{name: "a member below the password", path: []string{"actions", "[*]", "params", "basic", "password", "x"}, want: false},
+		{name: "the item of the actions", path: []string{"actions", "[*]"}, want: false},
+		{name: "no path", path: nil, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, policy.isSecret(memberPath(test.path...)))
+		})
+	}
+
+	t.Run("a member called like an item is not an item", func(t *testing.T) {
+		assert.False(t, policy.isSecret([]pathStep{{name: "actions"}, {name: "[*]"}, {name: "params"}, {name: "token"}}))
+	})
+}
+
+func TestSecretPath_matchesDescendantStepsOnADeepPath(t *testing.T) {
+	// A path as deep as the body parser reads, against patterns that make a
+	// matcher that tries every way of placing the descendant steps explode. How
+	// the work grows with the depth is checked by the stripper test of the same
+	// kind.
+	const steps = 10000
+
+	path := make([]pathStep, steps)
+	for n := range path {
+		path[n] = pathStep{name: "a"}
+	}
+
+	tests := []struct {
+		name    string
+		pattern string
+		path    []pathStep
+		want    bool
+	}{
+		{name: "two descendant steps that match", pattern: "$.a..a..a.a", path: path, want: true},
+		{name: "two descendant steps that do not match", pattern: "$.a..a..a.b", path: append(append([]pathStep{}, path...), pathStep{name: "c"}), want: false},
+		{name: "two descendant steps that match the last step only", pattern: "$.a..a..a.b", path: append(append([]pathStep{}, path...), pathStep{name: "b"}), want: true},
+		{name: "two descendant steps and an item that never comes", pattern: "$.a..a[*]..a.a", path: path, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			compiled, err := compileSecretPath(test.pattern)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, compiled.matches(test.path))
+		})
+	}
+}
+
+// TestSecretPath_matchesTheContractVectors runs the vectors that the registry
+// package runs on registry.MatchSecretPath on the matcher of the proxy, so the
+// two cannot differ.
+func TestSecretPath_matchesTheContractVectors(t *testing.T) {
+	content, err := os.ReadFile("../registry/testdata/secret-fields-contract-vectors.json")
+	require.NoError(t, err)
+
+	var vectors struct {
+		Match []struct {
+			Name    string   `json:"name"`
+			Pattern string   `json:"pattern"`
+			Path    []string `json:"path"`
+			Matches bool     `json:"matches"`
+		} `json:"match"`
+	}
+	require.NoError(t, json.Unmarshal(content, &vectors))
+	require.NotEmpty(t, vectors.Match)
+
+	for _, vector := range vectors.Match {
+		t.Run(vector.Name, func(t *testing.T) {
+			compiled, err := compileSecretPath(vector.Pattern)
+			require.NoError(t, err)
+
+			assert.Equal(t, vector.Matches, compiled.matches(memberPath(vector.Path...)))
+
+			// The member is secret for a policy with only this path.
+			policy := policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: []string{vector.Pattern}})
+			assert.Equal(t, vector.Matches, policy.isSecret(memberPath(vector.Path...)))
+		})
+	}
 }

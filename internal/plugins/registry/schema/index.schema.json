@@ -191,7 +191,7 @@
       }
     },
     "secretFields": {
-      "description": "The fields that the plugin proxy removes from every response, without regard to case. The names in anywhere are removed at any depth, and the paths are removed only where they match the full path from the root of the response ($ is the root, .name a member and [*] an array item, for example $[*].options.bindPassword). Unknown fields are rejected, as this is security data. The format version and the exact rules for the names and paths are checked in Go, so that an unsupported version gets a clear error.",
+      "description": "The fields that the plugin proxy removes from every response, without regard to case. The names in anywhere are removed at any depth, and the paths are removed only where they match the full path from the root of the response ($ is the root, .name a member, ..name a member called name at any depth below the step before it and [*] an array item, for example $[*].options.bindPassword or $.actions[*]..params.basic.password). Unknown fields are rejected, as this is security data. The format version and the exact rules for the names and paths are checked in Go, so that an unsupported version gets a clear error.",
       "type": "object",
       "additionalProperties": false,
       "required": ["formatVersion"],

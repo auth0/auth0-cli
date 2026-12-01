@@ -154,3 +154,41 @@ func TestSecretFields_ContractVectors(t *testing.T) {
 		})
 	}
 }
+
+func TestSecretFields_ContractMatchVectors(t *testing.T) {
+	content, err := os.ReadFile("testdata/secret-fields-contract-vectors.json")
+	require.NoError(t, err)
+
+	var vectors struct {
+		Match []struct {
+			Name    string   `json:"name"`
+			Pattern string   `json:"pattern"`
+			Path    []string `json:"path"`
+			Matches bool     `json:"matches"`
+		} `json:"match"`
+	}
+	require.NoError(t, json.Unmarshal(content, &vectors))
+	require.NotEmpty(t, vectors.Match)
+
+	var matching, notMatching int
+
+	for _, vector := range vectors.Match {
+		if vector.Matches {
+			matching++
+		} else {
+			notMatching++
+		}
+
+		t.Run(vector.Name, func(t *testing.T) {
+			require.NotEmpty(t, vector.Pattern)
+
+			pattern, err := registry.ParseSecretPath(vector.Pattern)
+			require.NoError(t, err)
+
+			assert.Equal(t, vector.Matches, registry.MatchSecretPath(pattern, vector.Path))
+		})
+	}
+
+	assert.NotZero(t, matching, "vectors that match")
+	assert.NotZero(t, notMatching, "vectors that do not match")
+}

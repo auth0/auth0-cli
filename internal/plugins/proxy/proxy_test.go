@@ -2181,6 +2181,56 @@ func TestProxy_ClassifiesWhatAuth0Refuses(t *testing.T) {
 	}
 }
 
+func TestProxy_StripsWhatNestedActionsHold(t *testing.T) {
+	reply := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	withPolicy := func(c *Config) { c.Policy = descendantPolicy(t) }
+
+	t.Run("every level of a flow loses its token and password", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, reply(flowBody), withPolicy)
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+
+		for _, secret := range []string{"t1", "t2", "t3", "t4", "tb", "p1", "p2", "p3", "p4", "pb"} {
+			assert.NotContains(t, string(content), secret)
+		}
+
+		var flow struct {
+			Options struct {
+				AuthenticationMethods map[string]any `json:"authentication_methods"`
+			} `json:"options"`
+			Other []struct {
+				Params map[string]any `json:"params"`
+			} `json:"other"`
+		}
+		require.NoError(t, json.Unmarshal(content, &flow))
+
+		assert.Equal(t, map[string]any{"password": false, "token": true}, flow.Options.AuthenticationMethods, "the flags stay")
+		require.Len(t, flow.Other, 1)
+		assert.Equal(t, "to1", flow.Other[0].Params["token"], "what no path covers stays")
+		assert.Contains(t, string(content), `"po2"`, "what no path covers stays, nested")
+		assert.Equal(t, []string{"password,token"}, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+
+	t.Run("a body that no path covers is not changed", func(t *testing.T) {
+		const body = `{"other":[{"params":{"token":"a","basic":{"password":"b"},"else":[{"params":{"token":"c"}}]}}]}`
+
+		e := startProxy(t, []string{"read:clients"}, reply(body), withPolicy)
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, 200, resp.StatusCode)
+		assert.JSONEq(t, body, string(content))
+		assert.Empty(t, resp.Header.Values("X-Auth0-CLI-Stripped"))
+	})
+}
+
 func TestProxy_ADeniedCallIsAScopeProblemAndAnAnswerOfAuth0IsNot(t *testing.T) {
 	e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
