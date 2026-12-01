@@ -196,8 +196,7 @@ func TestAskAnswers(t *testing.T) {
 			"Approve for acme.us.auth0.com? [y/N] ",
 		}, prompter.prompts)
 		assert.Equal(t, 1, strings.Count(out.String(), "This plugin asks to use your Auth0 tenant"), "the screen is printed once")
-		assert.True(t, strings.HasSuffix(out.String(), "\n  Exact scopes read:clients, read:connections, read:tenant_settings,\n"+
-			"               update:clients, update:connections (optional)\n\n"))
+		assert.True(t, strings.HasSuffix(out.String(), "\nExact scopes\n  read:clients\n  read:connections\n  read:tenant_settings\n  update:clients\n  update:connections  (optional)\n\n"))
 	})
 }
 
@@ -400,7 +399,7 @@ func TestConsentFunc(t *testing.T) {
 		require.NoError(t, c.ConsentFunc()(t.Context(), update))
 
 		assert.Contains(t, out.String(), "auth0/checkmate 1.0.0 asks for different permissions on tenant acme.us.auth0.com")
-		assert.Contains(t, out.String(), "Added        scope update:connections    Fix the connections (used if available)")
+		assert.Contains(t, out.String(), updateItem("Added", "scope", "update:connections", "(used if available)", "Fix the connections"))
 		assert.NotContains(t, out.String(), "api.github.com")
 	})
 
@@ -418,8 +417,8 @@ func TestConsenterFieldScopes(t *testing.T) {
 	change := store.Change{ID: id, NewVersion: "1.0.0", New: permissions, NewCommands: commands}
 
 	const (
-		groupedByConsenter = "  More fields  update:connections    Fix the connections (used if available)\n"
-		groupedByRequest   = "  More fields  read:clients    List the clients\n"
+		groupedByConsenter = "More fields\n  update:connections  (used if available)\n      Fix the connections\n"
+		groupedByRequest   = "More fields\n  read:clients\n      List the clients\n"
 	)
 
 	t.Run("ConsentFunc copies the field scopes of the consenter into the screen", func(t *testing.T) {
@@ -428,7 +427,7 @@ func TestConsenterFieldScopes(t *testing.T) {
 
 		require.NoError(t, c.ConsentFunc()(t.Context(), change))
 		assert.Contains(t, out.String(), groupedByConsenter)
-		assert.Contains(t, out.String(), "               update:clients          Fix the clients\n"+groupedByConsenter, "the field scope leaves the API block")
+		assert.Contains(t, out.String(), "  update:clients\n      Fix the clients\n\n"+groupedByConsenter, "the field scope leaves the API block")
 	})
 
 	t.Run("Ask uses the field scopes of the consenter when the request has none", func(t *testing.T) {
@@ -451,7 +450,7 @@ func TestConsenterFieldScopes(t *testing.T) {
 
 		require.NoError(t, c.Ask(t.Context(), req))
 		assert.Contains(t, out.String(), groupedByRequest)
-		assert.NotContains(t, out.String(), "More fields  update:connections")
+		assert.NotContains(t, out.String(), "More fields\n  update:connections")
 	})
 
 	t.Run("no field scopes anywhere show no field row", func(t *testing.T) {
@@ -475,7 +474,7 @@ func TestAskWithSecretFieldsApprovesTheHashThatCoversThem(t *testing.T) {
 		require.NoError(t, c.Ask(t.Context(), withSecrets))
 
 		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
-		assert.Contains(t, out.String(), "  Secret paths $.token_encryption.encryption_key\n")
+		assert.Contains(t, out.String(), "Secret paths\n  $.token_encryption.encryption_key\n")
 		assert.True(t, approved(t, c, secretHash))
 		assert.False(t, approved(t, c, consentHash), "the hash without the secret fields is not approved")
 	})
