@@ -357,6 +357,7 @@ func checkVersions(path string, versions []VersionRecord) plugins.ProblemList {
 		checkNormalized(&found, permissionsPath+".hosts", record.Permissions.Hosts, normalized.Hosts)
 		checkNormalized(&found, permissionsPath+".files", record.Permissions.Files, normalized.Files)
 		checkNormalized(&found, permissionsPath+".env", record.Permissions.Env, normalized.Env)
+		checkNormalized(&found, permissionsPath+".secrets", record.Permissions.Secrets, normalized.Secrets)
 
 		if want := plugins.ConsentHash(record.Permissions, record.Commands); record.PermissionsHash != want {
 			found.Addf("%s.permissionsHash: %q does not match %q, the hash of permissions and commands", recordPath, record.PermissionsHash, want)

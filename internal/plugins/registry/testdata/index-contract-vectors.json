@@ -485,6 +485,78 @@
           }
         ]
       }
+    },
+    {
+      "name": "a version that asks to keep secret fields",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:1a3030012ba2be96c6ec87186920476a90ecbb537a45b926842e57dfe3764314",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    },
+                    {
+                      "path": "$.token_encryption.encryption_key",
+                      "reason": "Reads the key to check the encryption."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -1016,6 +1088,150 @@
                   "hosts": [],
                   "files": [],
                   "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a secret path that is a bare name",
+      "reason": "invalid-secret-path",
+      "names": "plugins[0].versions[0].permissions.secrets[0].path",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:0feebd944b479bbcbfa095758baddc94055b0d880ab461f2f28fd4d89db29e77",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "secrets that are not sorted",
+      "reason": "unsorted-permissions",
+      "names": "plugins[0].versions[0].permissions.secrets",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:7f2fd1c6117b957a02275e56315e7a0932b2b190752a9516f2200e1c22ccdc0c",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.token_encryption.encryption_key",
+                      "reason": "Reads the key to check the encryption."
+                    },
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
                 },
                 "commands": [
                   {
