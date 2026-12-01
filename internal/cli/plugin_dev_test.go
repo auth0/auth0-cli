@@ -736,6 +736,24 @@ func TestUnlinkPluginCmd(t *testing.T) {
 		assert.FileExists(t, filepath.Join(build.Dir, devlink.ManifestName))
 	})
 
+	t.Run("prints the result as JSON", func(t *testing.T) {
+		e, _ := newEnv(t)
+
+		require.NoError(t, e.run("plugin", "dev", "unlink", "checkmate", "--json-compact"))
+
+		assert.JSONEq(t, `{"id":"auth0/checkmate","unlinked":true}`, e.stdout.String())
+		assert.Contains(t, e.stderr.String(), "Unlinked auth0/checkmate.")
+		assert.NotContains(t, e.links(), pluginTestID)
+	})
+
+	t.Run("prints nothing on stdout for a person", func(t *testing.T) {
+		e, _ := newEnv(t)
+
+		require.NoError(t, e.run("plugin", "dev", "unlink", "checkmate"))
+
+		assert.Empty(t, e.stdout.String())
+	})
+
 	t.Run("by ID", func(t *testing.T) {
 		e, _ := newEnv(t)
 
@@ -1076,6 +1094,25 @@ func TestRecordPluginCmd(t *testing.T) {
 	}
 }
 
+func TestRecordPluginCmd_Secrets(t *testing.T) {
+	e := newDevEnv(t)
+
+	build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+	build.Manifest.Commands[0].Permissions.Secrets = []plugins.SecretPermission{
+		{Path: "$.clients[*].client_secret", Reason: "Compares the secret."},
+	}
+	build.save(t)
+
+	require.NoError(t, e.run("plugin", "dev", "record", build.Dir))
+
+	var record registry.VersionRecord
+	require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &record), e.stdout.String())
+
+	assert.Equal(t, []plugins.SecretPermission{{Path: "$.clients[*].client_secret", Reason: "Compares the secret."}}, record.Permissions.Secrets)
+	assert.Equal(t, build.Manifest.PermissionsHash(), record.PermissionsHash)
+	assert.Contains(t, e.stdout.String(), `"secrets"`)
+}
+
 func TestRecordPluginCmd_Normalized(t *testing.T) {
 	e := newDevEnv(t)
 	build := writeDevBuild(t, "1.0.0", recordCommands(), stubExecutable)
@@ -1303,6 +1340,164 @@ func TestValidatePluginCmd_DevPolicy(t *testing.T) {
 
 		assert.Contains(t, paths, "dev-policy.json")
 	})
+}
+
+func TestValidatePluginCmd_Secrets(t *testing.T) {
+	const (
+		experimental = "checkmate: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields."
+		noEffect     = "is not removed by the secret fields that apply, so keeping it has no effect. The registry may remove other fields than the dev policy."
+	)
+
+	policyWith := func(fields string) string {
+		return `{"rules":[
+			{"method":"GET","path":"/api/v2/clients","anyOf":["read:clients"]},
+			{"method":"GET","path":"/api/v2/users","anyOf":["read:users"]}
+		],"secretFields":` + fields + `}`
+	}
+
+	tests := []struct {
+		name     string
+		policy   string   // Empty for no file.
+		paths    []string // Of the first command.
+		more     []string // Of the second command.
+		problems []display.PluginProblem
+		warnings []string
+	}{
+		{name: "no secrets, nothing to say"},
+		{
+			// The schema of the manifest refuses it before the grammar of the registry is asked.
+			name:     "a path that ends in an item",
+			paths:    []string{"$.a[*]"},
+			problems: []display.PluginProblem{{Path: "commands[0].permissions.secrets[0].path", Message: "does not match pattern"}},
+		},
+		{
+			name:     "a descendant step that ends in an ambiguous name",
+			paths:    []string{"$.clients..password"},
+			problems: []display.PluginProblem{{Path: "commands[0].permissions.secrets[0].path", Message: "$.clients..password"}},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "three descendant steps",
+			paths:    []string{"$.clients[*].client_secret", "$.a..b..c..d"},
+			problems: []display.PluginProblem{{Path: "commands[0].permissions.secrets[1].path", Message: "more than 2 descendant steps"}},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a path in the second command",
+			more:     []string{"$.a..b..c..d"},
+			problems: []display.PluginProblem{{Path: "commands[1].permissions.secrets[0].path", Message: "more than 2 descendant steps"}},
+			warnings: []string{"scan: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields."},
+		},
+		{
+			name:     "a path that nothing removes anyway, with no dev policy",
+			paths:    []string{"$.clients[*].api_key"},
+			warnings: []string{experimental, "commands[0].permissions.secrets[0].path: $.clients[*].api_key " + noEffect},
+		},
+		{
+			name:     "a path that nothing removes anyway, with a dev policy that lists other fields",
+			policy:   policyWith(`["other_field"]`),
+			paths:    []string{"$.clients[*].api_key"},
+			warnings: []string{experimental, "commands[0].permissions.secrets[0].path: $.clients[*].api_key " + noEffect},
+		},
+		{
+			name:     "a name that the dev policy removes at any depth",
+			policy:   policyWith(`["API_KEY"]`),
+			paths:    []string{"$.clients[*].api_key"},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a name that the object form of the dev policy removes at any depth",
+			policy:   policyWith(`{"anywhere":["api_key"]}`),
+			paths:    []string{"$.clients[*].api_key"},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a path that the dev policy lists, without regard to case",
+			policy:   policyWith(`{"paths":["$.clients[*].options.bindPassword"]}`),
+			paths:    []string{"$.clients[*].options.bindpassword"},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a path that the dev policy lists for another member",
+			policy:   policyWith(`{"paths":["$.clients[*].options.bindPassword"]}`),
+			paths:    []string{"$.clients[*].options.other"},
+			warnings: []string{experimental, "commands[0].permissions.secrets[0].path: $.clients[*].options.other " + noEffect},
+		},
+		{
+			name:     "a default name",
+			paths:    []string{"$.token_encryption.encryption_key"},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a default name in a descendant step",
+			paths:    []string{"$.clients..client_secret"},
+			warnings: []string{experimental},
+		},
+		{
+			name:     "a dev policy that cannot be used leaves the default names",
+			policy:   `{"rules":`,
+			paths:    []string{"$.clients[*].api_key", "$.clients[*].client_secret"},
+			problems: []display.PluginProblem{{Path: "dev-policy.json", Message: "the dev policy is not valid"}},
+			warnings: []string{experimental, "commands[0].permissions.secrets[0].path: $.clients[*].api_key " + noEffect},
+		},
+		{
+			name:     "one experimental warning for each command that declares secrets",
+			paths:    []string{"$.clients[*].client_secret"},
+			more:     []string{"$.clients[*].client_secret"},
+			warnings: []string{experimental, "scan: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields."},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := newDevEnv(t)
+			build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
+
+			secrets := func(paths []string) []plugins.SecretPermission {
+				var list []plugins.SecretPermission
+				for _, path := range paths {
+					list = append(list, plugins.SecretPermission{Path: path, Reason: "Compares the secret."})
+				}
+
+				return list
+			}
+
+			build.Manifest.Commands[0].Permissions.Secrets = secrets(test.paths)
+			build.Manifest.Commands[1].Permissions.Secrets = secrets(test.more)
+			build.save(t)
+
+			if test.policy != "" {
+				build.writePolicy(t, test.policy)
+			}
+
+			err := e.run("plugin", "dev", "validate", build.Dir, "--json-compact")
+
+			var got display.PluginValidation
+			require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &got), e.stdout.String())
+
+			if len(test.problems) == 0 {
+				require.NoError(t, err)
+				assert.True(t, got.Valid)
+			} else {
+				require.Error(t, err)
+				assertValidationError(t, err, "plugin_manifest_invalid")
+				assert.False(t, got.Valid)
+			}
+
+			require.Len(t, got.Problems, len(test.problems))
+
+			for n, want := range test.problems {
+				assert.Equal(t, want.Path, got.Problems[n].Path)
+				assert.Contains(t, got.Problems[n].Message, want.Message)
+			}
+
+			assert.Equal(t, append([]string{}, test.warnings...), got.Warnings, "the warnings are the same as on stderr, in the same order")
+
+			for _, want := range test.warnings {
+				assert.Contains(t, e.stderr.String(), want)
+			}
+		})
+	}
 }
 
 func TestValidatePluginCmd_DevPolicyOptionalScope(t *testing.T) {

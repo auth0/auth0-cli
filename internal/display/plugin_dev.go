@@ -42,6 +42,12 @@ type PluginLinkResult struct {
 	ReplacesInstalled bool `json:"replacesInstalled"`
 }
 
+// PluginUnlinkResult is the result of unlinking a plugin.
+type PluginUnlinkResult struct {
+	ID       string `json:"id"`
+	Unlinked bool   `json:"unlinked"`
+}
+
 // PluginPolicyGenerated is the result of writing a dev policy: where it is, how
 // many rules it has, and the warnings about scopes that allow no call. Warnings is
 // empty, and not null, when there are none.
@@ -109,6 +115,18 @@ func (r *Renderer) PluginValidation(result PluginValidation) {
 // PluginLinked prints the result of linking a plugin as JSON. In the other formats
 // it prints nothing, because the command already told the person what it did.
 func (r *Renderer) PluginLinked(result PluginLinkResult) {
+	switch r.Format {
+	case OutputFormatJSON:
+		r.JSONResult(result)
+	case OutputFormatJSONCompact:
+		r.JSONCompactResult(result)
+	}
+}
+
+// PluginUnlinked prints the result of unlinking a plugin as JSON. In the other
+// formats it prints nothing, because the command already told the person what it
+// did.
+func (r *Renderer) PluginUnlinked(result PluginUnlinkResult) {
 	switch r.Format {
 	case OutputFormatJSON:
 		r.JSONResult(result)
