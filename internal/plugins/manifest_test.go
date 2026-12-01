@@ -342,6 +342,31 @@ func TestParseManifest_Valid(t *testing.T) {
 		{name: "accepts a compound timeout", mutate: setCommand("1h30m", "timeout")},
 		{name: "accepts the csv output mode", mutate: setCommand(map[string]any{"csv": true}, "output")},
 		{name: "accepts empty permissions", mutate: setCommand(map[string]any{}, "permissions")},
+		{name: "accepts a shortest secret path", mutate: setCommand([]any{secretEntry("$.a")}, "permissions", "secrets")},
+		{name: "accepts a secret path under an array", mutate: setCommand([]any{secretEntry("$[*].options.bindPassword")}, "permissions", "secrets")},
+		{name: "accepts a secret path with a deep match", mutate: setCommand([]any{secretEntry("$.actions[*]..params.basic.password")}, "permissions", "secrets")},
+		{name: "accepts a secret path with a nested member", mutate: setCommand([]any{secretEntry("$.token_encryption.encryption_key")}, "permissions", "secrets")},
+		{name: "accepts ten secrets", mutate: setCommand(secretEntries(10), "permissions", "secrets")},
+		{name: "accepts no secrets", mutate: setCommand([]any{}, "permissions", "secrets")},
+		{
+			name: "accepts a secret reason of 200 characters",
+			mutate: setCommand([]any{
+				map[string]any{"path": "$.a", "reason": strings.Repeat("a", 200)},
+			}, "permissions", "secrets"),
+		},
+		{
+			name: "accepts the same secret path on two different commands",
+			mutate: setValue([]any{
+				map[string]any{
+					"name": "one", "description": "One",
+					"permissions": map[string]any{"secrets": []any{map[string]any{"path": "$.a", "reason": "First reason"}}},
+				},
+				map[string]any{
+					"name": "two", "description": "Two",
+					"permissions": map[string]any{"secrets": []any{map[string]any{"path": "$.a", "reason": "Second reason"}}},
+				},
+			}, "commands"),
+		},
 		{
 			name: "accepts the same scope name on two different commands",
 			mutate: setValue([]any{
@@ -726,6 +751,66 @@ func TestParseManifest_Invalid(t *testing.T) {
 				map[string]any{"name": "read:clients", "reason": "Second reason", "optional": true},
 			}, "permissions", "scopes"),
 			wantErrs: []string{`commands[0].permissions.scopes[1].name: duplicate scope name "read:clients", already used by commands[0].permissions.scopes[0]`},
+		},
+		{name: "rejects the secret path client_secret", mutate: setCommand([]any{secretEntry("client_secret")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $", mutate: setCommand([]any{secretEntry("$")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $.", mutate: setCommand([]any{secretEntry("$.")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $[*]", mutate: setCommand([]any{secretEntry("$[*]")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $..encryption_key", mutate: setCommand([]any{secretEntry("$..encryption_key")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $.a.", mutate: setCommand([]any{secretEntry("$.a.")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $.a[*]", mutate: setCommand([]any{secretEntry("$.a[*]")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{name: "rejects the secret path $. a", mutate: setCommand([]any{secretEntry("$. a")}, "permissions", "secrets"), wantErrs: []string{"commands[0].permissions.secrets[0].path:"}},
+		{
+			name:     "rejects a secret path longer than 300 characters",
+			mutate:   setCommand([]any{secretEntry("$." + strings.Repeat("a", 299))}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].path:"},
+		},
+		{
+			name:     "rejects eleven secrets in one command",
+			mutate:   setCommand(secretEntries(11), "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets:"},
+		},
+		{
+			name:     "rejects a secret without a reason",
+			mutate:   setCommand([]any{map[string]any{"path": "$.a"}}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].reason: required field is missing"},
+		},
+		{
+			name:     "rejects a secret without a path",
+			mutate:   setCommand([]any{map[string]any{"reason": "Needed"}}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].path: required field is missing"},
+		},
+		{
+			name:     "rejects a secret reason of 201 characters",
+			mutate:   setCommand([]any{map[string]any{"path": "$.a", "reason": strings.Repeat("a", 201)}}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].reason:"},
+		},
+		{
+			name:     "rejects a secret reason with a newline",
+			mutate:   setCommand([]any{map[string]any{"path": "$.a", "reason": "First\nSecond"}}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].reason:"},
+		},
+		{
+			name:     "rejects an unknown key inside a secret",
+			mutate:   setCommand([]any{map[string]any{"path": "$.a", "reason": "Needed", "optional": true}}, "permissions", "secrets"),
+			wantErrs: []string{"commands[0].permissions.secrets[0].optional: unknown field"},
+		},
+		{
+			name: "rejects the same secret path twice in one command",
+			mutate: setCommand([]any{
+				map[string]any{"path": "$.token", "reason": "First reason"},
+				map[string]any{"path": "$.token", "reason": "Second reason"},
+			}, "permissions", "secrets"),
+			wantErrs: []string{`commands[0].permissions.secrets[1].path: duplicate secret path "$.token", already used by commands[0].permissions.secrets[0]`},
+		},
+		{
+			name: "rejects secret paths that differ only in letter case",
+			mutate: setCommand([]any{
+				map[string]any{"path": "$.token", "reason": "First reason"},
+				map[string]any{"path": "$.other", "reason": "Other reason"},
+				map[string]any{"path": "$.Token", "reason": "Second reason"},
+			}, "permissions", "secrets"),
+			wantErrs: []string{`commands[0].permissions.secrets[2].path: duplicate secret path "$.Token", already used by commands[0].permissions.secrets[0]`},
 		},
 		{
 			name: "rejects a host with an empty reason",

@@ -134,10 +134,11 @@ func unknownKeys(path string, object map[string]any, known map[string]bool) []st
 func unknownPermissionFields(root map[string]any) []string {
 	permissionFields := jsonFieldNames(reflect.TypeFor[Permissions]())
 	entryFields := map[string]map[string]bool{
-		"scopes": jsonFieldNames(reflect.TypeFor[ScopePermission]()),
-		"hosts":  jsonFieldNames(reflect.TypeFor[HostPermission]()),
-		"files":  jsonFieldNames(reflect.TypeFor[FilePermission]()),
-		"env":    jsonFieldNames(reflect.TypeFor[EnvPermission]()),
+		"scopes":  jsonFieldNames(reflect.TypeFor[ScopePermission]()),
+		"hosts":   jsonFieldNames(reflect.TypeFor[HostPermission]()),
+		"files":   jsonFieldNames(reflect.TypeFor[FilePermission]()),
+		"env":     jsonFieldNames(reflect.TypeFor[EnvPermission]()),
+		"secrets": jsonFieldNames(reflect.TypeFor[SecretPermission]()),
 	}
 
 	var problems []string

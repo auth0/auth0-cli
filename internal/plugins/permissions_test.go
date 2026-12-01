@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,22 @@ func scopeEntry(name string) map[string]any {
 	return map[string]any{"name": name, "reason": "Needed for " + name}
 }
 
+// secretEntry returns a secret as it appears in a manifest, with a reason that
+// depends on the path.
+func secretEntry(path string) map[string]any {
+	return map[string]any{"path": path, "reason": "Needed for " + path}
+}
+
+// secretEntries returns count secrets with different paths.
+func secretEntries(count int) []any {
+	entries := make([]any, 0, count)
+	for i := range count {
+		entries = append(entries, secretEntry("$.field"+strconv.Itoa(i)))
+	}
+
+	return entries
+}
+
 // scopeOf returns the ScopePermission that scopeEntry describes.
 func scopeOf(name string) ScopePermission {
 	return ScopePermission{Name: name, Reason: "Needed for " + name}
@@ -55,6 +72,41 @@ func TestManifest_Permissions(t *testing.T) {
 		assert.Empty(t, got.Hosts)
 		assert.Empty(t, got.Files)
 		assert.Empty(t, got.Env)
+	})
+
+	t.Run("keeps secrets nil when no command asks for a secret", func(t *testing.T) {
+		assert.Nil(t, parseMutated(t, removeCommand("permissions")).Permissions().Secrets)
+		assert.Nil(t, parseMutated(t, setCommand([]any{}, "permissions", "secrets")).Permissions().Secrets)
+		assert.Nil(t, parseMutated(t, func(map[string]any) {}).Permissions().Secrets)
+	})
+
+	t.Run("merges, sorts and dedupes secrets across commands", func(t *testing.T) {
+		manifest := parseMutated(t, setValue([]any{
+			map[string]any{
+				"name":        "one",
+				"description": "One",
+				"permissions": map[string]any{"secrets": []any{
+					secretEntry("$.zeta"),
+					secretEntry("$.alpha"),
+				}},
+			},
+			map[string]any{
+				"name":        "two",
+				"description": "Two",
+				"permissions": map[string]any{"secrets": []any{
+					secretEntry("$.zeta"),
+					map[string]any{"path": "$.alpha", "reason": "Z reason"},
+					secretEntry("$[*].beta"),
+				}},
+			},
+		}, "commands"))
+
+		assert.Equal(t, []SecretPermission{
+			{Path: "$.alpha", Reason: "Needed for $.alpha"},
+			{Path: "$.alpha", Reason: "Z reason"},
+			{Path: "$.zeta", Reason: "Needed for $.zeta"},
+			{Path: "$[*].beta", Reason: "Needed for $[*].beta"},
+		}, manifest.Permissions().Secrets)
 	})
 
 	t.Run("merges, sorts and dedupes permissions across commands", func(t *testing.T) {
@@ -404,6 +456,73 @@ func TestManifest_PermissionsHash(t *testing.T) {
 		manifest := parseMutated(t, combine(setValue("9.9.9", "version"), setValue([]any{commandA(), commandB()}, "commands")))
 
 		assert.Equal(t, baseHash, manifest.PermissionsHash())
+	})
+
+	t.Run("secrets", func(t *testing.T) {
+		withSecrets := func(secrets ...any) string {
+			return hashOf(t, withPermissions(commandA(), "secrets", secrets), commandB())
+		}
+
+		oneSecret := withSecrets(secretEntry("$.token_encryption.encryption_key"))
+
+		t.Run("changes when a secret is added", func(t *testing.T) {
+			assert.NotEqual(t, baseHash, oneSecret)
+		})
+
+		t.Run("changes when only the reason of a secret changes", func(t *testing.T) {
+			got := withSecrets(map[string]any{"path": "$.token_encryption.encryption_key", "reason": "Another reason"})
+
+			assert.NotEqual(t, oneSecret, got)
+		})
+
+		t.Run("changes when only the path of a secret changes", func(t *testing.T) {
+			got := withSecrets(map[string]any{"path": "$.token_encryption.other_key", "reason": "Needed for $.token_encryption.encryption_key"})
+
+			assert.NotEqual(t, oneSecret, got)
+		})
+
+		t.Run("changes when a second secret is added", func(t *testing.T) {
+			got := withSecrets(secretEntry("$.token_encryption.encryption_key"), secretEntry("$.other"))
+
+			assert.NotEqual(t, oneSecret, got)
+		})
+
+		t.Run("is stable when the secrets of a command are listed in another order", func(t *testing.T) {
+			first := withSecrets(secretEntry("$.other"), secretEntry("$.token_encryption.encryption_key"))
+			second := withSecrets(secretEntry("$.token_encryption.encryption_key"), secretEntry("$.other"))
+
+			assert.Equal(t, first, second)
+		})
+
+		t.Run("is stable when commands with secrets are reordered or repeat a secret", func(t *testing.T) {
+			first := withPermissions(commandA(), "secrets", []any{secretEntry("$.shared"), secretEntry("$.a")})
+			second := withPermissions(commandB(), "secrets", []any{secretEntry("$.shared")})
+			third := withPermissions(commandB(), "secrets", []any{secretEntry("$.a"), secretEntry("$.shared")})
+
+			assert.Equal(t, hashOf(t, first, second), hashOf(t, second, first))
+			assert.Equal(t, hashOf(t, first, second), hashOf(t, commandA(), third))
+		})
+
+		t.Run("writes the secrets between env and commands", func(t *testing.T) {
+			manifest := &Manifest{Commands: []Command{{
+				Name: "alpha",
+				Permissions: &Permissions{Secrets: []SecretPermission{
+					{Path: "$.b", Reason: "B"},
+					{Path: "$.a", Reason: "A"},
+				}},
+			}}}
+
+			want := sha256.Sum256([]byte(`{"scopes":[],"hosts":[],"files":[],"env":[],` +
+				`"secrets":[{"path":"$.a","reason":"A"},{"path":"$.b","reason":"B"}],` +
+				`"commands":[{"name":"alpha","interactive":false}]}`))
+			assert.Equal(t, hashPrefix+hex.EncodeToString(want[:]), manifest.PermissionsHash())
+		})
+
+		t.Run("keeps the golden hash when the secrets list is empty", func(t *testing.T) {
+			manifest := parseMutated(t, setCommand([]any{}, "permissions", "secrets"))
+
+			assert.Equal(t, goldenPermissionsHash, manifest.PermissionsHash())
+		})
 	})
 
 	t.Run("hashes only the command entries when there are no permissions", func(t *testing.T) {

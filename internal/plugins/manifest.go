@@ -441,6 +441,19 @@ func (m *Manifest) semanticErrors() []string {
 			found.checkUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
 		}
 
+		secretPaths := make(map[string]string, len(command.Permissions.Secrets))
+
+		for j, secret := range command.Permissions.Secrets {
+			secretPath := itemPath(commandPath+".permissions", "secrets", j)
+
+			if first, duplicate := secretPaths[strings.ToLower(secret.Path)]; duplicate {
+				found.addf("%s.path: duplicate secret path %q, already used by %s", secretPath, secret.Path, first)
+				continue
+			}
+
+			secretPaths[strings.ToLower(secret.Path)] = secretPath
+		}
+
 		for j, env := range command.Permissions.Env {
 			reserved := slices.ContainsFunc(reservedEnvPrefixes, func(prefix string) bool {
 				return strings.HasPrefix(env.Name, prefix)
