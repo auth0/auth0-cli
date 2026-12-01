@@ -530,7 +530,7 @@ func TestProxy_DeniesAnAmbiguousCall(t *testing.T) {
 	assert.Equal(t, "bad_request", errorBody(t, content)["errorCode"])
 	assert.Contains(t, errorBody(t, content)["message"], "ambiguous")
 	assert.Empty(t, e.upstream.requests())
-	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was denied (GET /api/v2/organizations/NAME/members). Review permissions.scopes in plugin.json.",
+	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was denied:\n  GET /api/v2/organizations/NAME/members\nReview permissions.scopes in plugin.json.",
 		e.proxy.Summary())
 
 	resp, _ = e.do(http.MethodGet, "/api/v2/organizations/org_ABC/members", nil)
@@ -843,7 +843,12 @@ func TestProxy_Summary(t *testing.T) {
 	resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "Auth0 refused and the proxy passes that on")
 
-	assert.Equal(t, "Plugin auth0/checkmate: 3 API calls were denied (read:users for GET /api/v2/users, GET /oauth/token) and Auth0 refused 1 call because your session lacks a scope. Review permissions.scopes in plugin.json.",
+	assert.Equal(t, lines(
+		"Plugin auth0/checkmate: 3 API calls were denied:",
+		"  read:users for GET /api/v2/users",
+		"  GET /oauth/token",
+		"Auth0 also refused 1 call because your session lacks a scope.",
+		"Review permissions.scopes in plugin.json."),
 		e.proxy.Summary())
 }
 
@@ -887,7 +892,7 @@ func TestProxy_SummarySuggestsTheAlternativeNotTheFieldScope(t *testing.T) {
 	resp, _ = e.do(http.MethodGet, "/api/v2/connections/con_123", nil)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was denied (read:connections for GET /api/v2/connections). Review permissions.scopes in plugin.json.",
+	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was denied:\n  read:connections for GET /api/v2/connections\nReview permissions.scopes in plugin.json.",
 		e.proxy.Summary())
 }
 
@@ -2106,6 +2111,67 @@ func TestProxy_AnswersAResponseThatCannotBeReadWithUpstreamFailed(t *testing.T) 
 	assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
 }
 
+func TestProxy_OnlyA403IsARefusalAndOtherAnswersAreNormal(t *testing.T) {
+	const body = `{"errorCode":"some_code","message":"The plugin handles this itself."}`
+
+	tests := []struct {
+		name        string
+		status      int
+		wantRecords bool
+	}{
+		{name: "a 400", status: http.StatusBadRequest},
+		{name: "a 404", status: http.StatusNotFound},
+		{name: "a 409", status: http.StatusConflict},
+		{name: "a 422", status: http.StatusUnprocessableEntity},
+		{name: "a 429", status: http.StatusTooManyRequests},
+		{name: "a 403", status: http.StatusForbidden, wantRecords: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, body)
+			})
+
+			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+			assert.Equal(t, test.status, resp.StatusCode, "the plugin gets the answer as it is")
+			assert.Equal(t, body, string(content))
+
+			if test.wantRecords {
+				assert.NotEmpty(t, e.proxy.Summary())
+				assert.Len(t, e.proxy.DeniedCalls(), 1)
+
+				return
+			}
+
+			assert.Empty(t, e.proxy.Summary())
+			assert.NotNil(t, e.proxy.DeniedCalls())
+			assert.Empty(t, e.proxy.DeniedCalls())
+		})
+	}
+}
+
+func TestProxy_SummaryAtWrapsLongLines(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"errorCode":"hooks_not_allowed","message":"Hooks are not allowed for this tenant, please use Actions instead."}`)
+	})
+
+	e.do(http.MethodGet, "/api/v2/clients", nil)
+
+	assert.Equal(t, e.proxy.Summary(), e.proxy.SummaryAt(0), "no width means no wrapping")
+	assert.Equal(t, lines(
+		"Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope",
+		"problem:",
+		"  GET /api/v2/clients: 403 hooks_not_allowed, \"Hooks are not allowed for",
+		"  this tenant, please use Actions instead.\""),
+		e.proxy.SummaryAt(72))
+}
+
 func TestProxy_ClassifiesWhatAuth0Refuses(t *testing.T) {
 	const (
 		hooks = `{"statusCode":403,"error":"Forbidden","message":"Hooks are not allowed for this tenant, please use Actions instead.","errorCode":"hooks_not_allowed"}`
@@ -2125,11 +2191,11 @@ func TestProxy_ClassifiesWhatAuth0Refuses(t *testing.T) {
 	}{
 		{
 			name: "a tenant feature that is not allowed", status: 403, contentType: "application/json", body: hooks, target: "/api/v2/clients",
-			want: `Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead.").`,
+			want: lines("Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem:", `  GET /api/v2/clients: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead."`),
 		},
 		{
 			name: "a code that nobody knows", status: 403, contentType: "application/json", body: `{"errorCode":"some_future_code","message":"x"}`, target: "/api/v2/clients",
-			want: `Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403 some_future_code, "x").`,
+			want: lines("Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem:", `  GET /api/v2/clients: 403 some_future_code, "x"`),
 		},
 		{
 			name: "insufficient scope", status: 403, contentType: "application/json", body: scope, target: "/api/v2/clients",
@@ -2137,17 +2203,13 @@ func TestProxy_ClassifiesWhatAuth0Refuses(t *testing.T) {
 			wantAdvice: true,
 		},
 		{
-			name: "a 404", status: 404, contentType: "application/json", body: `{"statusCode":404,"error":"Not Found","message":"The client does not exist.","errorCode":"inexistent_client"}`, target: "/api/v2/clients",
-			want: `Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 404 inexistent_client, "The client does not exist.").`,
-		},
-		{
 			name: "an answer that is not JSON", status: 403, contentType: "text/plain", body: "forbidden", target: "/api/v2/clients",
-			want: "Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403).",
+			want: lines("Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem:", "  GET /api/v2/clients: 403"),
 		},
 		{
 			name: "a message with control characters and too long", status: 403, contentType: "application/json", target: "/api/v2/clients",
 			body: `{"errorCode":"c","message":"a\n\u001b[31m` + long + `"}`,
-			want: "Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403 c, \"a\xef\xbf\xbd\xef\xbf\xbd[31m" + strings.Repeat("x", 193) + "\").",
+			want: lines("Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem:", "  GET /api/v2/clients: 403 c, \"a\xef\xbf\xbd\xef\xbf\xbd[31m"+strings.Repeat("x", 193)+"\""),
 		},
 	}
 
@@ -2241,7 +2303,12 @@ func TestProxy_ADeniedCallIsAScopeProblemAndAnAnswerOfAuth0IsNot(t *testing.T) {
 	e.do(http.MethodGet, "/api/v2/users", nil)
 	e.do(http.MethodGet, "/api/v2/clients", nil)
 
-	assert.Equal(t, `Plugin auth0/checkmate: 1 API call was denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json. 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients: 403 hooks_not_allowed, "no").`,
+	assert.Equal(t, lines(
+		"Plugin auth0/checkmate: 1 API call was denied:",
+		"  read:users for GET /api/v2/users",
+		"Review permissions.scopes in plugin.json.",
+		"1 API call was refused by Auth0, not a scope problem:",
+		`  GET /api/v2/clients: 403 hooks_not_allowed, "no"`),
 		e.proxy.Summary())
 }
 

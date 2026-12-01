@@ -269,11 +269,20 @@ func (p *Proxy) Env() []string {
 	}
 }
 
-// Summary returns one line that says which calls were denied, or an empty string
-// when none was. It counts the calls the proxy denied and, apart from them, the
-// calls that Auth0 refused, which says apart the ones that lack a scope.
+// Summary returns what was denied, or an empty string when nothing was: a first
+// line and then one indented line for each call. It counts the calls the proxy
+// denied and, apart from them, the calls that Auth0 refused with a 401 or a 403,
+// which says apart the ones that lack a scope. No line is wrapped.
 func (p *Proxy) Summary() string {
-	return p.denials.summary(p.pluginID)
+	return p.denials.summaryAt(p.pluginID, 0)
+}
+
+// SummaryAt is Summary with the lines wrapped to width cells, a call keeping its
+// indent. The caller passes the width that is left after any prefix that it writes
+// before the text, and indents the lines after the first by the width of that
+// prefix. A width of 0 or less means no wrapping.
+func (p *Proxy) SummaryAt(width int) string {
+	return p.denials.summaryAt(p.pluginID, width)
 }
 
 // DeniedCalls returns the different calls that the proxy denied, in the order
@@ -485,7 +494,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 
-	if response.status >= 400 && response.status < 500 {
+	// Only a 401 or a 403 is a refusal. Any other 4xx answer, such as a 404 for a
+	// resource that does not exist, is a normal answer that the plugin handles.
+	// The call above already turns a 401 into an expired session, so the 401 here
+	// is kept only in case that changes.
+	if response.status == http.StatusUnauthorized || response.status == http.StatusForbidden {
 		path, _, _ := strings.Cut(r.RequestURI, "?")
 		code, message := upstreamError(response)
 		p.denials.refuse(r.Method, path, response.status, code, message)
