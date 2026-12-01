@@ -3975,6 +3975,23 @@ func TestPluginRun_Linked(t *testing.T) {
 		assert.NotContains(t, r.stdout.String(), "shh")
 	})
 
+	t.Run("keeps the secret that its command asked for and removes it for another command", func(t *testing.T) {
+		r := newRunEnv(t, keptSecretCommands("$.clients[*].client_secret"))
+		build := r.linkFixture("2.0.0", keptSecretCommands("$.clients[*].client_secret"))
+		build.writePolicy(t, `{"rules":[{"method":"GET","path":"/api/v2/clients","anyOf":["read:clients"]}]}`)
+		r.approveBuild(build)
+
+		require.NoError(t, r.exec("checkmate", "--mode=call", "--path=/api/v2/clients"))
+
+		assert.Contains(t, r.stdout.String(), `"client_secret":"shh"`, "the value is kept for the command that asked")
+
+		require.NoError(t, r.exec("checkmate", "other", "--mode=call", "--path=/api/v2/clients"))
+
+		assert.Contains(t, r.stdout.String(), `"name":"app"`)
+		assert.NotContains(t, r.stdout.String(), "shh", "another command of the plugin does not get it")
+		assert.NotContains(t, r.stdout.String(), "client_secret")
+	})
+
 	t.Run("an installed plugin keeps the approval hash of its manifest", func(t *testing.T) {
 		r := newRunEnv(t, fixtureCommands())
 		r.approve()

@@ -361,10 +361,15 @@ func unlinkPluginCmd(cli *cli) *cobra.Command {
 			}
 
 			cli.renderer.Infof("Unlinked %s.", ref.ID)
+			cli.renderer.PluginUnlinked(display.PluginUnlinkResult{ID: ref.ID, Unlinked: true})
 
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
+	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
+	cmd.MarkFlagsMutuallyExclusive("json", "json-compact")
 
 	return cmd
 }
@@ -415,6 +420,10 @@ func validatePluginCmd(cli *cli) *cobra.Command {
 
 			problems = append(problems, checkDevPolicyFile(manifestDir(path), manifest)...)
 
+			if manifest != nil {
+				problems = append(problems, secretPathProblems(manifest)...)
+			}
+
 			// A placeholder reason is a warning, not a problem: the manifest is still valid.
 			// The warnings go to stderr, and are also in the result for JSON.
 			warnings := []string{}
@@ -422,6 +431,7 @@ func validatePluginCmd(cli *cli) *cobra.Command {
 			if manifest != nil {
 				warnings = append(warnings, placeholderReasonWarnings(manifest)...)
 				warnings = append(warnings, scopeRouteWarnings(cmd, cli, manifestDir(path), manifest)...)
+				warnings = append(warnings, secretWarnings(manifestDir(path), manifest)...)
 
 				for _, warning := range warnings {
 					cli.renderer.Warnf("%s", warning)
@@ -620,6 +630,86 @@ func scopeRouteWarnings(cmd *cobra.Command, cli *cli, dir string, manifest *plug
 	}
 
 	return noRouteWarnings(scopeNames(manifest.Permissions().Scopes), table)
+}
+
+// secretPathProblems returns a problem for each secret path of a command that the
+// registry would refuse, with the JSON path of the entry, because a run of the
+// plugin fails when it cannot keep the path.
+func secretPathProblems(manifest *plugins.Manifest) []display.PluginProblem {
+	var problems []display.PluginProblem
+
+	for i, command := range manifest.Commands {
+		if command.Permissions == nil {
+			continue
+		}
+
+		for j, secret := range command.Permissions.Secrets {
+			if _, err := registry.ParseSecretPath(secret.Path); err != nil {
+				problems = append(problems, display.PluginProblem{
+					Path:    fmt.Sprintf("commands[%d].permissions.secrets[%d].path", i, j),
+					Message: err.Error(),
+				})
+			}
+		}
+	}
+
+	return problems
+}
+
+// secretWarnings returns the warnings about the secret paths of the commands. A
+// command that declares any gets one warning that the feature is experimental, and
+// each path that the secret fields that apply would remove anyway gets one more,
+// because keeping it has no effect. The secret fields are those of the dev policy
+// next to the manifest when it can be used, and the default names of the dev policy
+// otherwise. The check is deliberately simple: a path is removed anyway when its
+// last name is one of the names that are removed at any depth, or when it is one of
+// the paths of the policy, without regard to case. The registry may remove other
+// fields than the dev policy does, so the warning is advice. A link made with
+// another dev policy file is checked against the one next to the manifest, like
+// the scope checks of validate, and a policy path that covers a longer secret path
+// is not seen as covering it. A path that cannot be parsed is a problem, see
+// secretPathProblems, and gets no warning.
+func secretWarnings(dir string, manifest *plugins.Manifest) []string {
+	names := slices.Clone(devpolicy.DefaultSecretFields)
+
+	var paths []string
+
+	if file, err := devpolicy.Load(devpolicy.PathFor(dir, "")); err == nil {
+		if _, err := file.Index(); err == nil {
+			names = slices.Concat(names, file.SecretFields.Anywhere)
+			paths = file.SecretFields.Paths
+		}
+	}
+
+	var warnings []string
+
+	for i, command := range manifest.Commands {
+		if command.Permissions == nil || len(command.Permissions.Secrets) == 0 {
+			continue
+		}
+
+		warnings = append(warnings, fmt.Sprintf("%s: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields.", plugins.SafeText(command.Name)))
+
+		for j, secret := range command.Permissions.Secrets {
+			segments, err := registry.ParseSecretPath(secret.Path)
+			if err != nil {
+				continue
+			}
+
+			last, _ := registry.CutDescendant(segments[len(segments)-1])
+
+			removed := slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, last) }) ||
+				slices.ContainsFunc(paths, func(path string) bool { return strings.EqualFold(path, secret.Path) })
+			if removed {
+				continue
+			}
+
+			warnings = append(warnings, fmt.Sprintf("commands[%d].permissions.secrets[%d].path: %s is not removed by the secret fields that apply, so keeping it has no effect. The registry may remove other fields than the dev policy.",
+				i, j, plugins.SafeText(secret.Path)))
+		}
+	}
+
+	return warnings
 }
 
 // placeholderReasonWarnings returns one warning for each scope of the manifest
