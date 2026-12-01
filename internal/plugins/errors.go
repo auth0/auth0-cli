@@ -49,6 +49,15 @@ func (p *ProblemList) CheckUnique(seen map[string]string, value, path, field, wh
 	seen[value] = path
 }
 
+// CheckID adds a problem when value is not a plugin ID that ValidateID accepts.
+// The schemas check the form of an ID and run first, so what this adds is what
+// they cannot express, which is the names that Windows reserves.
+func (p *ProblemList) CheckID(value, path string) {
+	if err := ValidateID(value); err != nil {
+		p.Addf("%s: %v", path, err)
+	}
+}
+
 // CheckTimeout reports why value is not a timeout, which is a Go duration
 // greater than zero such as "30s" or "10m". It returns nil for a timeout.
 func CheckTimeout(value string) error {

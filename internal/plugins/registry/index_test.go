@@ -339,6 +339,23 @@ func TestParseIndex_Invalid(t *testing.T) {
 	}{
 		{name: "a plugin without an id", mutate: removeValue("plugins", 0, "id"), wantErrs: []string{"plugins[0].id: required field is missing"}},
 		{name: "a plugin id without a registry", mutate: setValue("checkmate", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:"}},
+		{name: "a plugin id that is a device name on Windows", mutate: setValue("auth0/con", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:", "device name on Windows"}},
+		{name: "a plugin registry that is a device name on Windows", mutate: setValue("nul/checkmate", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:", "device name on Windows"}},
+		{
+			name:     "a revocation of a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": "auth0/lpt1", "version": "1.0.0", "reason": "Bad"}}, "revoked"),
+			wantErrs: []string{"revoked[0].id:", "device name on Windows"},
+		},
+		{
+			name:     "a deprecation of a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": "auth0/com9", "message": "Old"}}, "deprecated"),
+			wantErrs: []string{"deprecated[0].id:", "device name on Windows"},
+		},
+		{
+			name:     "a replacement that is a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": testPluginID, "message": "Old", "replacement": "auth0/aux"}}, "deprecated"),
+			wantErrs: []string{"deprecated[0].replacement:", "device name on Windows"},
+		},
 		{name: "a version that is not semver", mutate: setValue("1.0", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a prerelease version", mutate: setValue("1.0.0-beta.1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a version with build metadata", mutate: setValue("1.0.0+abc", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
@@ -1510,6 +1527,7 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"unsafe-text":               {"does not match pattern", "maxLength"},
 		"text-too-long":             {"maxLength: got 201, want 200"},
 		"optional-mark-in-reason":   {"'not' failed"},
+		"windows-device-name":       {"device name on Windows"},
 	}
 
 	for _, vector := range vectors.Invalid {

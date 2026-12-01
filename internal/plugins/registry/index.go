@@ -445,6 +445,7 @@ func (i *Index) semanticErrors() plugins.ProblemList {
 		path := fmt.Sprintf("plugins[%d]", n)
 
 		found.CheckUnique(pluginPaths, plugin.ID, path, "id", "plugin id")
+		found.CheckID(plugin.ID, path+".id")
 
 		// The versions of a plugin with a ref are checked once they are fetched.
 		if plugin.Ref != nil {
@@ -455,6 +456,20 @@ func (i *Index) semanticErrors() plugins.ProblemList {
 
 		if _, ok := plugin.Version(plugin.Latest); !ok {
 			found.Addf("%s.latest: version %q is not listed in versions", path, plugin.Latest)
+		}
+	}
+
+	for n, revocation := range i.Revocations {
+		found.CheckID(revocation.ID, fmt.Sprintf("revoked[%d].id", n))
+	}
+
+	for n, deprecation := range i.Deprecations {
+		path := fmt.Sprintf("deprecated[%d]", n)
+
+		found.CheckID(deprecation.ID, path+".id")
+
+		if deprecation.Replacement != "" {
+			found.CheckID(deprecation.Replacement, path+".replacement")
 		}
 	}
 

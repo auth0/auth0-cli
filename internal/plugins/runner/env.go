@@ -24,9 +24,21 @@ var baseNames = []string{
 }
 
 // windowsNames are added to the base list on Windows, which a plugin needs to
-// find its way around the system.
+// find its way around the system: where Windows and its programs are, the
+// profile and home of the user, and the machine architecture. None of them holds
+// a secret.
+//
+// BaseEnv takes the system name as an argument, so TestBaseEnv checks that each
+// of these names passes on the Windows list, and that none passes elsewhere, on
+// every system the tests run on. What no test covers is a plugin that runs on a
+// Windows machine and needs one of them, because this package has not run there:
+// the list follows what Windows programs commonly read.
 var windowsNames = []string{
-	"SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "ComSpec",
+	"SystemRoot", "SystemDrive", "windir", "TEMP", "TMP",
+	"USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH",
+	"APPDATA", "LOCALAPPDATA", "ProgramData", "ALLUSERSPROFILE",
+	"ProgramFiles", "ProgramFiles(x86)", "PROCESSOR_ARCHITECTURE",
+	"PATHEXT", "ComSpec",
 }
 
 // BaseEnv returns the allowlisted variables that lookup has a value for, as
