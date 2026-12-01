@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	// PluginRootAnnotation marks the command of a plugin whose manifest has a root
-	// command, so that its usage shows that the plugin can run without a
-	// subcommand.
+	// PluginRootAnnotation marks a command of a plugin that runs and has
+	// subcommands, the command of a plugin whose manifest has a root command or one
+	// such as scan with scan secrets below it, so that its usage shows that it can
+	// run without a subcommand.
 	pluginRootAnnotation = "pluginRoot"
 
 	// PluginCommandAnnotation marks the commands that installed plugins add.
@@ -168,7 +169,8 @@ type pluginCommand struct {
 }
 
 // newPluginCommand returns the command of a plugin, with a subcommand for each
-// command of the manifest that is not the root command.
+// command of the manifest that is not the root command. A name of more than one
+// word is a command below the command of its first words, see addCommands.
 //
 // Cobra does not read the flags of these commands. Everything after the name of
 // the command goes to the pre-run hook, which takes out the flags of the CLI and
@@ -204,26 +206,101 @@ func newPluginCommand(cli *cli, rootCmd *cobra.Command, id string, manifest *plu
 
 	top.Long = pluginLong(id, manifest, rootSpec)
 
+	p.addCommands(top, rootCmd, manifest, rootSpec)
+
+	return top
+}
+
+// addCommands adds the commands of the manifest to the top command of the plugin
+// as a tree, built from the words of their names: "scan secrets" is the command
+// secrets of the command scan. A command can have commands below it and still
+// run, and a name that no command of the manifest has but that is the start of the
+// name of another one, such as "report" for "report show", becomes a command that
+// only shows its help. Every command that runs has its own flags and scopes: the
+// ones of a command are never the ones of the commands below it, or above it.
+func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugins.Manifest, rootSpec *plugins.Command) {
+	// The commands are keyed by their full name, and the top command by an empty
+	// one. The commands of the manifest are all built before any is added, so that
+	// a command that comes after the commands below it is found and not replaced
+	// by a command that only shows its help.
+	tree := map[string]*cobra.Command{"": top}
+	declared := map[string]bool{}
+
+	var specs []plugins.Command
+
 	for _, spec := range manifest.Commands {
 		if rootSpec != nil && spec.Name == rootSpec.Name {
 			continue
 		}
 
+		words := strings.Fields(spec.Name)
+		if len(words) == 0 {
+			continue
+		}
+
 		sub := &cobra.Command{
-			Use:                spec.Name,
+			Use:                words[len(words)-1],
 			Short:              plugins.SafeText(spec.Description),
-			Long:               pluginLong(id, manifest, &spec),
+			Long:               pluginLong(p.id, manifest, &spec),
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
 			Annotations:        pluginAnnotations(),
-			RunE:               func(cmd *cobra.Command, _ []string) error { return p.run(cmd, spec, []string{spec.Name}) },
+			// The plugin gets every word of the name of the command, as it would if
+			// they were typed after the name of the plugin.
+			RunE: func(cmd *cobra.Command, _ []string) error { return p.run(cmd, spec, words) },
 		}
 
-		addPluginFlags(sub, cli, rootCmd, spec)
-		top.AddCommand(sub)
+		addPluginFlags(sub, p.cli, rootCmd, spec)
+
+		key := strings.Join(words, " ")
+		tree[key] = sub
+		declared[key] = true
+
+		specs = append(specs, spec)
 	}
 
-	return top
+	// Parent returns the command that the words belong under, and makes it when
+	// the manifest has none for them.
+	var parent func(words []string) *cobra.Command
+
+	parent = func(words []string) *cobra.Command {
+		key := strings.Join(words, " ")
+		if found, ok := tree[key]; ok {
+			return found
+		}
+
+		group := &cobra.Command{
+			Use:                words[len(words)-1],
+			Short:              "Commands of " + key,
+			Long:               "This command only groups the commands below it. Run one of them.",
+			Args:               cobra.ArbitraryArgs,
+			DisableFlagParsing: true,
+			Annotations:        pluginAnnotations(),
+			RunE:               func(cmd *cobra.Command, _ []string) error { return p.namespace(cmd) },
+		}
+
+		addPluginFlags(group, p.cli, rootCmd, plugins.Command{})
+
+		tree[key] = group
+		parent(words[:len(words)-1]).AddCommand(group)
+
+		return group
+	}
+
+	for _, spec := range specs {
+		words := strings.Fields(spec.Name)
+		above := words[:len(words)-1]
+
+		owner := parent(above)
+
+		// A command that runs and has commands below it shows that it can run
+		// without one, like the top command of a plugin that has a root command.
+		if owner != top && declared[strings.Join(above, " ")] {
+			owner.Annotations[pluginRootAnnotation] = "true"
+		}
+
+		owner.AddCommand(tree[spec.Name])
+	}
 }
 
 // pluginAnnotations returns the annotations of a plugin command: it is a plugin
@@ -336,7 +413,8 @@ func pluginLong(id string, manifest *plugins.Manifest, command *plugins.Command)
 	text.WriteString("\n\nThe CLI reads its own flags (--tenant, --debug, --no-input, --no-color, --agent-mode, --json, --json-compact, --csv and --help) wherever they are, " +
 		"and passes every other argument to the plugin as it was typed, without checking the flags of the plugin. " +
 		"Everything after a bare `--` goes to the plugin untouched. " +
-		"Type the name of a subcommand first, directly after the name of the plugin. When a flag comes first, the CLI may not find the subcommand. A call of the command that has the name of the plugin with the name of a subcommand among its arguments is then refused, and so is any call of a plugin that has no such command.")
+		"Type the name of a subcommand first, directly after the name of the plugin. When a flag comes first, the CLI may not find the subcommand. A call of the command that has the name of the plugin with the name of a subcommand among its arguments is then refused, and so is any call of a plugin that has no such command. " +
+		"A command of several words is typed word by word, as in `scan secrets`, and a command that has commands below it is refused in the same way.")
 
 	return text.String()
 }
@@ -440,13 +518,16 @@ func (p *pluginCommand) preRun(cmd *cobra.Command, args []string) error {
 	return cmd.Root().PersistentPreRunE(cmd, args)
 }
 
-// checkSubcommandOrder refuses a call of the root command of a plugin that has
-// the name of one of its subcommands among its arguments before a bare double
-// dash. Cobra looks for the subcommand after the flags it knows. An unknown flag
-// takes the next word as its value, so in "--flag scan" the word "scan" is not
-// found as a subcommand and the root command runs with it, and a plugin could
-// then run its scan command with the scopes of the root command. The call is
-// refused, as it is not clear which command was meant.
+// checkSubcommandOrder refuses a call of a command that runs and has commands
+// below it, the root command of a plugin or a command such as scan that has scan
+// secrets below it, when it has the name of one of those commands among its
+// arguments before a bare double dash. Cobra looks for the subcommand after the
+// flags it knows. An unknown flag takes the next word as its value, so in
+// "--flag scan" the word "scan" is not found as a subcommand and the root command
+// runs with it, and a plugin could then run its scan command with the scopes of
+// the root command. The call is refused, as it is not clear which command was
+// meant. Only the commands directly below count, as the ones deeper down have a
+// command between them and this one that the words would have to name first.
 func (p *pluginCommand) checkSubcommandOrder(cmd *cobra.Command) error {
 	for _, token := range p.scanned.Rest {
 		if token == "--" {
@@ -468,8 +549,10 @@ func (p *pluginCommand) checkSubcommandOrder(cmd *cobra.Command) error {
 	return nil
 }
 
-// namespace is what the top command of a plugin without a root command does: it
-// shows its help, or rejects an argument the way a group of core commands does.
+// namespace is what a command of a plugin that only groups other commands does,
+// the top command of a plugin without a root command or a name such as report for
+// "report show": it shows its help, or rejects an argument the way a group of
+// core commands does. It runs nothing, so it needs no approval.
 func (p *pluginCommand) namespace(cmd *cobra.Command) error {
 	if p.scanned.Help || len(p.scanned.Rest) == 0 {
 		return cmd.Help()
@@ -479,6 +562,12 @@ func (p *pluginCommand) namespace(cmd *cobra.Command) error {
 
 	if strings.HasPrefix(token, "-") {
 		return usageError{err: fmt.Errorf("unknown flag %q for %q", token, cmd.CommandPath())}
+	}
+
+	// A person gets the commands to choose from. The JSON error of a machine has
+	// the suggestions, and text before it would not be JSON any more.
+	if !p.cli.wantsJSONError() {
+		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
 	}
 
 	return unknownCommandError{token: token, parent: cmd.CommandPath(), suggestions: commandSuggestions(cmd, p.scanned.Rest)}
@@ -508,7 +597,9 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		return cmd.Help()
 	}
 
-	if lead == nil {
+	// A command that has commands below it can be mixed up with them. A command
+	// that has none has nothing to check.
+	if cmd.HasSubCommands() {
 		if err := p.checkSubcommandOrder(cmd); err != nil {
 			return err
 		}
