@@ -24,8 +24,10 @@ const (
 )
 
 // The kinds of denial. A call is a scope problem when the proxy denied it or
-// when Auth0 said that the session lacks a scope. Any other 4xx answer of Auth0
-// is a refusal, which the user cannot fix by declaring a scope.
+// when Auth0 said that the session lacks a scope. Any other 401 or 403 answer of
+// Auth0 is a refusal, which the user cannot fix by declaring a scope. The other
+// 4xx answers are normal answers that the plugin handles itself, so they are not
+// recorded.
 const (
 	KindScope   = "scope"
 	KindRefused = "refused"
@@ -215,9 +217,9 @@ func (l *denialLog) listed() []denial {
 	return scoped[:min(len(scoped), maxListedDenials)]
 }
 
-// refuse records a call that Auth0 refused with a 4xx status. The error code and
-// the message are those of the JSON body of the answer, or empty. The call is a
-// scope problem only when Auth0 said so with the code insufficient_scope.
+// refuse records a call that Auth0 refused with the status 401 or 403. The error
+// code and the message are those of the JSON body of the answer, or empty. The
+// call is a scope problem only when Auth0 said so with the code insufficient_scope.
 func (l *denialLog) refuse(method, path string, status int, errorCode, message string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -367,72 +369,81 @@ func cleanText(s string, limit int) string {
 	return plugins.SafeText(s)
 }
 
-// summary returns what was denied, or an empty string when nothing was. A scope
-// problem is followed by what to review. A refusal that is not a scope problem
-// is not, because declaring a scope does not change it.
+// summary returns what was denied, or an empty string when nothing was, with no
+// line wrapped. See summaryAt.
 func (l *denialLog) summary(pluginID string) string {
+	return l.summaryAt(pluginID, 0)
+}
+
+// summaryAt returns what was denied, or an empty string when nothing was. It is a
+// first line and then one indented line for each call, for the denials and for
+// the refusals, so that it reads well on a terminal. A scope problem is followed
+// by what to review. A refusal that is not a scope problem is not, because
+// declaring a scope does not change it. A line that is longer than width cells
+// is wrapped, and a call that is wrapped keeps its indent. A width of 0 or less
+// means no wrapping, which is what a script that reads the output wants.
+func (l *denialLog) summaryAt(pluginID string, width int) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	var parts []string
+	var lines []string
+
+	// The first line of the summary says which plugin it is about.
+	prefix := "Plugin " + safeText(pluginID) + ": "
+
+	line := func(text string) {
+		lines = append(lines, plugins.Hang(prefix+text, width, 0))
+		prefix = ""
+	}
+
+	call := func(text string) {
+		lines = append(lines, "  "+plugins.Hang(text, width, 2))
+	}
 
 	if l.total > 0 {
 		listed := l.listed()
 		covered := 0
 
-		names := make([]string, 0, len(listed)+1)
+		line(plural(l.total, "API call was", "API calls were") + " denied:")
+
 		for _, d := range listed {
-			names = append(names, d.what)
+			call(d.what)
+
 			covered += d.count
 		}
 
 		if other := l.total - covered; other > 0 {
-			names = append(names, fmt.Sprintf("%d other", other))
+			call(fmt.Sprintf("%d other", other))
 		}
 
-		parts = append(parts, fmt.Sprintf("%s denied (%s)", plural(l.total, "API call was", "API calls were"), strings.Join(names, ", ")))
-	}
+		if l.scopeRefused > 0 {
+			line(fmt.Sprintf("Auth0 also refused %s because your session lacks a scope.", plural(l.scopeRefused, "call", "calls")))
+		}
 
-	if l.scopeRefused > 0 {
-		parts = append(parts, fmt.Sprintf("Auth0 refused %s because your session lacks a scope", plural(l.scopeRefused, "call", "calls")))
-	}
-
-	var sentences []string
-
-	if len(parts) > 0 {
-		sentences = append(sentences, strings.Join(parts, " and ")+". Review permissions.scopes in plugin.json.")
+		line("Review permissions.scopes in plugin.json.")
+	} else if l.scopeRefused > 0 {
+		line(fmt.Sprintf("Auth0 refused %s because your session lacks a scope. Review permissions.scopes in plugin.json.",
+			plural(l.scopeRefused, "call", "calls")))
 	}
 
 	if l.otherRefused > 0 {
-		sentences = append(sentences, l.refusalSentence())
+		line(plural(l.otherRefused, "API call was", "API calls were") + " refused by Auth0, not a scope problem:")
+
+		listed := l.listedRefusals()
+		covered := 0
+
+		for _, d := range listed {
+			call(d.refusalText())
+
+			covered += d.count
+		}
+
+		if other := l.otherRefused - covered; other > 0 {
+			call(fmt.Sprintf("%d other", other))
+		}
 	}
 
-	if len(sentences) == 0 {
-		return ""
-	}
-
-	return fmt.Sprintf("Plugin %s: %s", safeText(pluginID), strings.Join(sentences, " "))
-}
-
-// refusalSentence says which calls Auth0 refused for a reason that is not a
-// scope. The caller holds the lock.
-func (l *denialLog) refusalSentence() string {
-	listed := l.listedRefusals()
-	covered := 0
-
-	names := make([]string, 0, len(listed)+1)
-
-	for _, d := range listed {
-		names = append(names, d.refusalText())
-		covered += d.count
-	}
-
-	if other := l.otherRefused - covered; other > 0 {
-		names = append(names, fmt.Sprintf("%d other", other))
-	}
-
-	return fmt.Sprintf("%s refused by Auth0, not a scope problem (%s).",
-		plural(l.otherRefused, "API call was", "API calls were"), strings.Join(names, "; "))
+	return strings.Join(lines, "\n")
 }
 
 // refusalText is a refused call with the status, the error code and the message
