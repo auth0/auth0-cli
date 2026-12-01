@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/plugin.v1.schema.json",
+  "title": "Auth0 CLI plugin manifest",
+  "description": "The plugin.json manifest that every Auth0 CLI plugin ships with.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "apiVersion", "description", "owner", "platforms", "commands"],
+  "properties": {
+    "$schema": {
+      "description": "URL or path of the schema the manifest was written against, up to 2048 characters.",
+      "$ref": "#/$defs/text",
+      "maxLength": 2048
+    },
+    "id": {
+      "description": "Plugin identifier in the form registry/name.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+    },
+    "version": {
+      "description": "Plugin version as strict semver, without a leading v.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\\+([0-9a-zA-Z-]+(\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "apiVersion": {
+      "description": "Version of the plugin API contract the plugin targets.",
+      "type": "integer",
+      "const": 1
+    },
+    "description": {
+      "description": "One line summary of the plugin, up to 120 characters.",
+      "$ref": "#/$defs/text",
+      "maxLength": 120
+    },
+    "homepage": {
+      "description": "HTTPS URL of the plugin home page.",
+      "$ref": "#/$defs/httpsURL"
+    },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["team", "bugs"],
+      "properties": {
+        "team": {
+          "description": "Team that owns the plugin, up to 100 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 100
+        },
+        "bugs": {
+          "description": "HTTPS URL where users can report problems.",
+          "$ref": "#/$defs/httpsURL"
+        }
+      }
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auth0-cli"],
+      "properties": {
+        "auth0-cli": {
+          "description": "Version constraint on the Auth0 CLI that can run the plugin. One or more space separated comparators that must all match, such as >=1.39.0 <2.0.0. Each comparator is one of >=, <=, >, < or = followed by MAJOR.MINOR.PATCH and an optional prerelease such as -beta.3. A comparator without a prerelease, such as >=1.41.0, compares only MAJOR.MINOR.PATCH, so a beta build of 1.41.0 satisfies it. A comparator with a prerelease, such as >=1.41.0-beta.3, compares the full version including the prerelease. Build metadata is not allowed.",
+          "type": "string",
+          "pattern": "^(>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?( (>=|<=|>|<|=)(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?)*$"
+        }
+      }
+    },
+    "platforms": {
+      "description": "Platforms the plugin ships binaries for.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "darwin-arm64",
+          "darwin-x64",
+          "linux-x64",
+          "linux-arm64",
+          "linux-x64-musl",
+          "linux-arm64-musl",
+          "windows-x64"
+        ]
+      }
+    },
+    "commands": {
+      "description": "Commands the plugin adds to the CLI.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/command" }
+    }
+  },
+  "$defs": {
+    "httpsURL": {
+      "description": "HTTPS URL of up to 2048 characters that is written in printable ASCII only, so it cannot carry control characters, bidirectional controls, zero width characters or other hidden text. The host needs at least one character other than /, ? and #. A host with non-ASCII letters must be written in punycode.",
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https://[\\x21\\x22\\x24-\\x2e\\x30-\\x3e\\x40-\\x7e]+([/?#][\\x21-\\x7e]*)?$"
+    },
+    "text": {
+      "description": "Free text that the CLI shows to the user and that can feed the consent hash. It needs at least one character that is not a space separator (Unicode category Z), so text made only of spaces, no-break spaces or other separators is rejected. It cannot contain control characters (Unicode category Cc, which includes tab, newline and U+0085), format characters (Cf, which includes bidirectional controls, zero width characters and U+FEFF) or the line and paragraph separators U+2028 and U+2029 (Zl and Zp). These are the characters the CLI replaces before printing text from a plugin, so they are rejected when the plugin is published, and every JSON encoder writes the text the same way.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[^\\p{Cc}\\p{Cf}\\p{Z}][^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "commandName": {
+      "description": "Name of a command, made of 1 to 3 words separated by exactly one space, for example scan or scan secrets. Each word is a lowercase letter followed by lowercase letters, digits or hyphens. The command list is flat, so scan and scan secrets are two separate entries and neither needs the other. The root command, whose name equals the plugin name, is a single word.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*){0,2}$"
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description"],
+      "properties": {
+        "name": { "$ref": "#/$defs/commandName" },
+        "description": {
+          "description": "One line summary of the command, up to 200 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
+        },
+        "flags": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/flag" }
+        },
+        "exitCodes": {
+          "description": "Exit codes the command can return, for documentation. The CLI shows them and does not use them to decide anything. Each code can appear once per command.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "meaning"],
+            "properties": {
+              "code": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 255
+              },
+              "meaning": {
+                "description": "What the exit code means, up to 200 characters.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        "interactive": {
+          "type": "boolean",
+          "default": false
+        },
+        "timeout": {
+          "description": "Go duration string such as 30s or 10m. Must be greater than zero.",
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "json": { "type": "boolean" },
+            "csv": { "type": "boolean" },
+            "agentMode": { "type": "boolean" }
+          }
+        },
+        "permissions": { "$ref": "#/$defs/permissions" }
+      }
+    },
+    "flag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "description"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "shorthand": {
+          "description": "Single letter short form of the flag, used as -x.",
+          "type": "string",
+          "pattern": "^[a-zA-Z]$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["string", "bool", "int", "float", "stringArray"]
+        },
+        "description": {
+          "description": "One line summary of the flag, up to 200 characters.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
+        },
+        "default": {
+          "description": "Default value of the flag, written as text. The CLI shows it and does not apply it. A bool is true or false, and an int or float is a decimal number such as 10, -3, 0.5 or 1e3, without a plus sign, leading zeros or digit separators. A required flag and a stringArray flag cannot have one.",
+          "$ref": "#/$defs/text",
+          "maxLength": 200
+        },
+        "enum": {
+          "description": "Values the flag allows, written as text. The CLI shows them and does not enforce them. For a stringArray flag each element must be one of them. A bool flag cannot have an enum.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/text", "maxLength": 200 }
+        },
+        "required": {
+          "description": "True when the user must pass the flag. The CLI shows it and does not enforce it. A bool flag cannot be required.",
+          "type": "boolean"
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scopes": {
+          "description": "Management API scopes the plugin needs. Each scope name can appear once per command.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reason"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z]+:[a-z0-9_]+$"
+              },
+              "reason": {
+                "description": "Why the plugin needs the scope, up to 200 characters, so the whole reason fits on the consent screen. It cannot contain the phrase (used if available), in any letter case and with any spaces, because the consent screen appends that phrase to the reason of an optional scope and a reason that contained it could fake the mark.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200,
+                "not": {
+                  "pattern": "(?i)\\([\\s\\p{Z}]*used[\\s\\p{Z}]+if[\\s\\p{Z}]+available[\\s\\p{Z}]*\\)"
+                }
+              },
+              "optional": {
+                "description": "True when the plugin still works, with reduced results, if the scope is not granted.",
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "hosts": {
+          "description": "Hosts the plugin may contact.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "reason"],
+            "properties": {
+              "host": {
+                "description": "Lowercase hostname without scheme, port or path. A single leading *. wildcard is allowed when followed by at least two labels, such as *.amazonaws.com.",
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*|\\*\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)$"
+              },
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
+            }
+          }
+        },
+        "files": {
+          "description": "File system locations the plugin may access.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "access", "reason"],
+            "properties": {
+              "path": { "$ref": "#/$defs/text", "maxLength": 1024 },
+              "access": {
+                "type": "string",
+                "enum": ["read", "write"]
+              },
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
+            }
+          }
+        },
+        "env": {
+          "description": "Environment variables the plugin may read.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reason"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Z_][A-Z0-9_]*$"
+              },
+              "reason": { "$ref": "#/$defs/text", "maxLength": 200 }
+            }
+          }
+        },
+        "secrets": {
+          "description": "Experimental. Response fields that the plugin proxy removes as secret and that this command asks to keep for its own runs. Each path is a secret path pattern ($ is the root, .name a member, [*] an array item and ..name a member at any depth below the step before it, for example $.token_encryption.encryption_key). A path must start with $. or $[*] and end in a name, so a bare name or a pattern that starts with .. is refused, and names hold only ASCII letters, digits, underscores and hyphens, so that no path on the consent screen can look like another one. The full grammar of the path is checked by plugin dev validate and the registry. Up to 10 per command, and each path once per command without regard to case. The consent screen shows every path with its reason in its own section.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "reason"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^\\$(\\[\\*\\])*\\.[A-Za-z0-9_-]+((\\[\\*\\])*\\.\\.?[A-Za-z0-9_-]+)*$"
+              },
+              "reason": {
+                "description": "Why the plugin needs the value of the field, up to 200 characters, shown on the consent screen.",
+                "$ref": "#/$defs/text",
+                "maxLength": 200
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
