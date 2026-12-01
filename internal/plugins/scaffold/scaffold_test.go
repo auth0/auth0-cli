@@ -1351,7 +1351,6 @@ func TestCreate_ExampleCode(t *testing.T) {
 
 			for path, content := range project {
 				assert.NotContains(t, strings.ToLower(content), "replace this with the reason", path)
-				assert.NotContains(t, content, "AUTH0_PLUGIN_GRANTED_SCOPES", path)
 			}
 
 			for _, scope := range append(manifest.Commands[0].Permissions.Scopes, manifest.Commands[1].Permissions.Scopes...) {
@@ -1361,7 +1360,7 @@ func TestCreate_ExampleCode(t *testing.T) {
 			readme := project["README.md"]
 
 			for _, piece := range []string{
-				"X-Auth0-CLI-Stripped", "exitCodes", "report show", "`reason`", "`default`", "`enum`", "`required`",
+				"X-Auth0-CLI-Stripped", "AUTH0_PLUGIN_GRANTED_SCOPES", "exitCodes", "report show", "`reason`", "`default`", "`enum`", "`required`",
 				"passes the exit code of the plugin through", "auth0 plugin dev validate", "auth0 plugin dev link", "auth0 plugin dev record",
 			} {
 				assert.Contains(t, readme, piece)
