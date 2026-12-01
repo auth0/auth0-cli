@@ -120,8 +120,16 @@ func registerPluginCommands(rootCmd *cobra.Command, cli *cli, version string, tr
 		manifests = installed
 	}
 
-	// A file of links that cannot be read registers no link.
-	links, _ := devLinks(installedStore.Dir)
+	// A file of links that cannot be read registers no link. The run of a plugin
+	// says so, see warnDamagedLinks.
+	links, linksErr := devLinks(installedStore.Dir)
+
+	cli.shadowedLinks = nil
+	cli.devLinksPath, cli.devLinksErr = "", nil
+
+	if linksErr != nil {
+		cli.devLinksPath, cli.devLinksErr = filepath.Join(installedStore.Dir, devlink.FileName), linksErr
+	}
 
 	if len(manifests) == 0 && len(links) == 0 {
 		return
@@ -145,7 +153,17 @@ func registerPluginCommands(rootCmd *cobra.Command, cli *cli, version string, tr
 	for _, id := range slices.Sorted(maps.Keys(links)) {
 		name := plugins.NameOf(id)
 
-		if core[name] || slices.ContainsFunc(rootCmd.Commands(), func(c *cobra.Command) bool { return c.Name() == name }) {
+		if core[name] {
+			if cli.shadowedLinks == nil {
+				cli.shadowedLinks = map[string]string{}
+			}
+
+			cli.shadowedLinks[name] = id
+
+			continue
+		}
+
+		if slices.ContainsFunc(rootCmd.Commands(), func(c *cobra.Command) bool { return c.Name() == name }) {
 			continue
 		}
 
@@ -203,7 +221,7 @@ func newLinkedCommand(cli *cli, rootCmd *cobra.Command, id string, link devlink.
 			Short:              "(Linked, cannot be used) " + plugins.SafeText(link.Path),
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
-			Annotations:        pluginAnnotations(id, "", nil),
+			Annotations:        pluginAnnotations(id, "", nil, true),
 			PersistentPreRunE:  p.preRun,
 			RunE:               func(*cobra.Command, []string) error { return unusableLink(id, link, err) },
 		}
@@ -279,11 +297,11 @@ func (c *cli) pluginStore() *store.Store {
 }
 
 // warnShadowedPlugin warns when the command that runs is a core command that an
-// installed plugin has the name of, and says how to remove the plugin. It is
-// silent in agent mode and for every other command. The name that counts is the
+// installed plugin or a linked one has the name of, and says how to remove the
+// plugin or the link. It is silent in agent mode and for every other command. The name that counts is the
 // one that was typed, so an alias of a core command is covered.
 func (c *cli) warnShadowedPlugin(cmd *cobra.Command) {
-	if len(c.shadowedPlugins) == 0 {
+	if len(c.shadowedPlugins) == 0 && len(c.shadowedLinks) == 0 {
 		return
 	}
 
@@ -294,12 +312,30 @@ func (c *cli) warnShadowedPlugin(cmd *cobra.Command) {
 
 	typed := top.CalledAs()
 
-	id, shadowed := c.shadowedPlugins[typed]
-	if !shadowed {
+	if id, shadowed := c.shadowedPlugins[typed]; shadowed {
+		c.renderer.Warnf("The installed plugin %s has the name of the core command %q, so the core command runs and the plugin is not available. Remove the plugin with: auth0 plugin uninstall %s", id, typed, typed)
+	}
+
+	// A linked plugin is shadowed the same way, which can happen after an update of
+	// the CLI that adds a core command with the name of the build.
+	if id, shadowed := c.shadowedLinks[typed]; shadowed {
+		c.renderer.Warnf("The linked plugin %s has the name of the core command %q, so the core command runs and the linked build is not available. Remove the link with: auth0 plugin dev unlink %s", id, typed, typed)
+	}
+}
+
+// warnDamagedLinks warns, when a plugin runs in dev mode, that the file of the
+// links could not be read. No link is registered then, so the plugin that runs is
+// the installed one, and the author, who may have meant a linked build, would not
+// see why. It is silent when the file is fine and when dev mode is off, as the file
+// is not read then. A command for a machine gets no text on stderr, like the
+// banner of a linked build.
+func (c *cli) warnDamagedLinks(p *pluginCommand) {
+	if c.devLinksErr == nil || c.wantsJSONError() {
 		return
 	}
 
-	c.renderer.Warnf("The installed plugin %s has the name of the core command %q, so the core command runs and the plugin is not available. Remove the plugin with: auth0 plugin uninstall %s", id, typed, typed)
+	c.renderer.Warnf("%s cannot be used, so the linked builds are being ignored and the installed plugin %s runs. %s Repair the file, or delete it to start again with no links.",
+		plugins.SafeText(c.devLinksPath), plugins.SafeText(p.id), plugins.SafeText(c.devLinksErr.Error()))
 }
 
 // pluginCommand is an installed plugin as the command tree sees it, or a plugin
@@ -344,7 +380,7 @@ func buildPluginCommand(rootCmd *cobra.Command, p *pluginCommand, manifest *plug
 		Short:              plugins.SafeText(manifest.Description),
 		Args:               cobra.ArbitraryArgs,
 		DisableFlagParsing: true,
-		Annotations:        pluginAnnotations(id, manifest.Version, nil),
+		Annotations:        pluginAnnotations(id, manifest.Version, nil, p.link != nil),
 		ValidArgsFunction:  completePluginFlags,
 		PersistentPreRunE:  p.preRun,
 	}
@@ -353,7 +389,7 @@ func buildPluginCommand(rootCmd *cobra.Command, p *pluginCommand, manifest *plug
 
 	if rootSpec != nil {
 		top.Short = plugins.SafeText(rootSpec.Description)
-		top.Annotations = pluginAnnotations(id, manifest.Version, rootSpec)
+		top.Annotations = pluginAnnotations(id, manifest.Version, rootSpec, p.link != nil)
 		top.Annotations[pluginRootAnnotation] = "true"
 		top.RunE = func(cmd *cobra.Command, _ []string) error { return p.run(cmd, *rootSpec, nil) }
 
@@ -405,7 +441,7 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			Long:               pluginLong(p.id, manifest, &spec),
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
-			Annotations:        pluginAnnotations(p.id, p.version, &spec),
+			Annotations:        pluginAnnotations(p.id, p.version, &spec, p.link != nil),
 			ValidArgsFunction:  completePluginFlags,
 			// The plugin gets every word of the name of the command, as it would if
 			// they were typed after the name of the plugin.
@@ -439,7 +475,7 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			Long:               "This command only groups the commands below it. Run one of them.",
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
-			Annotations:        pluginAnnotations(p.id, p.version, nil),
+			Annotations:        pluginAnnotations(p.id, p.version, nil, p.link != nil),
 			ValidArgsFunction:  completePluginFlags,
 			RunE:               func(cmd *cobra.Command, _ []string) error { return p.namespace(cmd) },
 		}
@@ -476,15 +512,16 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 // command, it stays out of the generated docs while the feature is gated, the root
 // pre-run hook does not log in for it, and the list of commands finds out about
 // the plugin from pluginInfo. The spec is nil for the top command of a plugin that
-// has no root command, which only groups the others.
-func pluginAnnotations(id, version string, spec *plugins.Command) map[string]string {
+// has no root command, which only groups the others. Linked is true for a command
+// of a plugin that an author linked, and the list of commands says so.
+func pluginAnnotations(id, version string, spec *plugins.Command, linked bool) map[string]string {
 	annotations := map[string]string{
 		pluginCommandAnnotation: "true",
 		skipDocsAnnotation:      "true",
 		skipAuthAnnotation:      "true",
 	}
 
-	info := pluginInfo{ID: id, Version: version}
+	info := pluginInfo{ID: id, Version: version, Linked: linked}
 
 	if spec != nil {
 		info.Interactive = spec.Interactive
@@ -533,6 +570,7 @@ func exitCodesOf(declared []plugins.ExitCode) []commandExitCode {
 type pluginInfo struct {
 	ID          string         `json:"id"`
 	Version     string         `json:"version"`
+	Linked      bool           `json:"linked,omitempty"`
 	Scopes      []string       `json:"scopes,omitempty"`
 	Interactive bool           `json:"interactive,omitempty"`
 	Output      *commandOutput `json:"output,omitempty"`
@@ -1235,6 +1273,8 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	if err := checkPluginTenantFlag(cmd, c); err != nil {
 		return err
 	}
+
+	c.warnDamagedLinks(p)
 
 	svc, err := c.getPlugins()
 	if err != nil {

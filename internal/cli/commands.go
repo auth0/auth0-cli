@@ -49,6 +49,7 @@ type commandNode struct {
 	Source         string         `json:"source,omitempty"`
 	PluginID       string         `json:"pluginId,omitempty"`
 	PluginVersion  string         `json:"pluginVersion,omitempty"`
+	Linked         bool           `json:"linked,omitempty"` // True for a plugin that an author linked, and left out otherwise.
 	RequiredScopes []string       `json:"requiredScopes,omitempty"`
 	Interactive    bool           `json:"interactive,omitempty"`
 	Output         *commandOutput `json:"output,omitempty"`
@@ -216,6 +217,7 @@ func buildNode(cmd *cobra.Command, level, maxDepth int, detailed bool) commandNo
 		node.Source = "plugin"
 		node.PluginID = info.ID
 		node.PluginVersion = info.Version
+		node.Linked = info.Linked
 		node.RequiredScopes = info.Scopes
 		node.Interactive = info.Interactive
 		node.Output = info.Output
