@@ -2,6 +2,7 @@ package display
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -210,8 +211,31 @@ func (v *pluginChangeView) Object() any {
 	return &v.PluginChangeResult
 }
 
+// pluginInfoView is the text of plugin info. The width is the number of cells that
+// a line may take, or 0 when the lines are not wrapped.
 type pluginInfoView struct {
 	PluginDetails
+
+	width int
+}
+
+const (
+	// The label gap is the number of cells that the table adds around the
+	// column of the labels and to the right of the column of the values: two before
+	// the labels, two between the columns and two of padding after the values. The
+	// padding counts, because a terminal wraps a line of spaces that is too long.
+	pluginInfoLabelGap = 6
+
+	// The minimum value width is the narrowest that a value is wrapped.
+	pluginInfoMinValueWidth = 20
+)
+
+// pluginInfoRow is a row of plugin info. Its value is made for the number of cells
+// that it may take, because the width of the labels is only known once every row
+// is known.
+type pluginInfoRow struct {
+	label string
+	value func(width int) string
 }
 
 func (v *pluginInfoView) AsTableHeader() []string {
@@ -220,6 +244,53 @@ func (v *pluginInfoView) AsTableHeader() []string {
 
 func (v *pluginInfoView) AsTableRow() []string {
 	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), plugins.SafeText(v.Description)}
+}
+
+// styled applies a style to text that is not a format string, as the functions of
+// the ansi package take it.
+func styled(style func(string) string, text string) string {
+	return style(strings.ReplaceAll(text, "%", "%%"))
+}
+
+// styledLines wraps text to width cells and styles each line, because a style does
+// not carry over to the next line of a table cell.
+func styledLines(style func(string) string, text string, width int) []string {
+	lines := plugins.Wrap(text, width)
+	for i, line := range lines {
+		lines[i] = styled(style, line)
+	}
+
+	return lines
+}
+
+// plainRow is a row whose value is plain text that is wrapped.
+func plainRow(label, text string) pluginInfoRow {
+	return pluginInfoRow{label, func(width int) string {
+		return strings.Join(plugins.Wrap(plugins.SafeText(text), width), "\n")
+	}}
+}
+
+// pluginInfoShortHash is the number of hex digits of a hash that are kept when the
+// hash does not fit on the line.
+const pluginInfoShortHash = 12
+
+// hashRow is a row whose value is a hash. A hash is one long word, so a hash that
+// does not fit on the line is cut short, as git does, instead of making every line
+// of the table wider than the terminal. The JSON keeps the whole hash.
+func hashRow(label, hash string) pluginInfoRow {
+	return pluginInfoRow{label, func(width int) string {
+		text := plugins.SafeText(hash)
+		if width <= 0 || plugins.Cells(text) <= width {
+			return text
+		}
+
+		algorithm, digest, found := strings.Cut(text, ":")
+		if !found || len(digest) <= pluginInfoShortHash {
+			return text
+		}
+
+		return algorithm + ":" + digest[:pluginInfoShortHash] + "... " + styled(ansi.Faint, "(whole hash with --json)")
+	}}
 }
 
 func (v *pluginInfoView) KeyValues() [][]string {
@@ -259,28 +330,30 @@ func (v *pluginInfoView) KeyValues() [][]string {
 		}
 	}
 
-	rows := [][]string{
-		{"ID", ansi.Faint(plugins.SafeText(v.ID))},
-		{"VERSION", v.Version},
-		{"DESCRIPTION", v.Description},
-		{"OWNER", v.Owner.Team + " " + v.Owner.Bugs},
+	rows := []pluginInfoRow{
+		{"ID", func(width int) string {
+			return strings.Join(styledLines(ansi.Cyan, plugins.SafeText(v.ID), width), "\n")
+		}},
+		plainRow("VERSION", v.Version),
+		plainRow("DESCRIPTION", v.Description),
+		plainRow("OWNER", v.Owner.Team+" "+v.Owner.Bugs),
 	}
 
 	if v.Homepage != "" {
-		rows = append(rows, []string{"HOMEPAGE", v.Homepage})
+		rows = append(rows, plainRow("HOMEPAGE", v.Homepage))
 	}
 
 	rows = append(rows,
-		[]string{"REQUIRES", requires},
-		[]string{"PLATFORMS", strings.Join(platforms, ", ")},
-		[]string{"PERMISSIONS", v.Permissions.text()},
-		[]string{"PERMISSIONS HASH", v.PermissionsHash},
-		[]string{"VERSIONS", strings.Join(versions, ", ")},
-		[]string{"INSTALLED", installed},
+		plainRow("REQUIRES", requires),
+		plainRow("PLATFORMS", strings.Join(platforms, ", ")),
+		plainRow("PERMISSIONS", v.Permissions.text()),
+		hashRow("PERMISSIONS HASH", v.PermissionsHash),
+		plainRow("VERSIONS", strings.Join(versions, ", ")),
+		plainRow("INSTALLED", installed),
 	)
 
 	if v.Deprecated != nil {
-		rows = append(rows, []string{"DEPRECATED", v.Deprecated.text()})
+		rows = append(rows, plainRow("DEPRECATED", v.Deprecated.text()))
 	}
 
 	approved := "none"
@@ -303,91 +376,119 @@ func (v *pluginInfoView) KeyValues() [][]string {
 		approved = strings.Join(tenants, ", ")
 	}
 
-	rows = append(rows, []string{"APPROVED TENANTS", approved})
+	rows = append(rows, plainRow("APPROVED TENANTS", approved))
+	rows = append(rows, v.detailRows()...)
 
-	// Everything the registry supplied is printed as plain text. The ID row is
-	// already plain, and its color is not text.
-	for _, row := range rows[1:] {
-		row[1] = plugins.SafeText(row[1])
-	}
+	// A value may take what is left of the line after the column of the labels.
+	// Everything the registry supplied is printed as plain text.
+	width := 0
 
-	// The rows below have several lines, so each piece of text is cleaned before
-	// it is put on a line.
-	return append(rows, v.detailRows()...)
-}
-
-// detailRows returns the rows for the secret fields, the fields that the
-// registry removes and the commands, for the parts that the version has.
-func (v *pluginInfoView) detailRows() [][]string {
-	var rows [][]string
-
-	if len(v.Secrets) > 0 {
-		// The secret fields are experimental, and the first line says what they are.
-		lines := make([]string, 0, len(v.Secrets)+1)
-		lines = append(lines, "Experimental. The plugin can read these fields, which the CLI otherwise removes:")
-
-		for _, secret := range v.Secrets {
-			lines = append(lines, plugins.SafeText(secret.Path)+": "+plugins.SafeText(secret.Reason))
+	if v.width > 0 {
+		widest := 0
+		for _, row := range rows {
+			widest = max(widest, plugins.Cells(row.label))
 		}
 
-		rows = append(rows, []string{"SECRET FIELDS", strings.Join(lines, "\n")})
+		width = max(v.width-widest-pluginInfoLabelGap, pluginInfoMinValueWidth)
 	}
 
-	var removed []string
-
-	if len(v.RemovedFields.Anywhere) > 0 {
-		removed = append(removed, safeList(v.RemovedFields.Anywhere)+" (at any depth)")
+	keyValues := make([][]string, 0, len(rows))
+	for _, row := range rows {
+		keyValues = append(keyValues, []string{styled(ansi.Bold, row.label), row.value(width)})
 	}
 
-	if len(v.RemovedFields.Paths) > 0 {
-		removed = append(removed, safeList(v.RemovedFields.Paths))
+	return keyValues
+}
+
+// detailRows returns the rows for the secret fields, the fields that the registry
+// removes and the commands, for the parts that the version has.
+func (v *pluginInfoView) detailRows() []pluginInfoRow {
+	var rows []pluginInfoRow
+
+	if len(v.Secrets) > 0 {
+		rows = append(rows, pluginInfoRow{"SECRET FIELDS", v.secretLines})
 	}
 
-	if len(removed) > 0 {
-		rows = append(rows, []string{"REMOVED FIELDS", strings.Join(removed, "\n")})
+	if len(v.RemovedFields.Anywhere) > 0 || len(v.RemovedFields.Paths) > 0 {
+		rows = append(rows, pluginInfoRow{"REMOVED FIELDS", v.removedLines})
 	}
 
 	if len(v.Commands) > 0 {
-		rows = append(rows, []string{"COMMANDS", v.commandLines()})
+		rows = append(rows, pluginInfoRow{"COMMANDS", v.commandLines})
 	}
 
 	return rows
 }
 
-// commandLines lists the commands with their exit codes, one line for each.
-func (v *pluginInfoView) commandLines() string {
+// secretLines lists the secret fields. The first line says that they are
+// experimental, then each field has its path on a line and its reason indented
+// below it.
+func (v *pluginInfoView) secretLines(width int) string {
+	lines := styledLines(ansi.Faint, "Experimental. The plugin can read these fields, which the CLI otherwise removes:", width)
+
+	for _, secret := range v.Secrets {
+		lines = append(lines, styled(ansi.Cyan, plugins.SafeText(secret.Path)))
+
+		if reason := plugins.SafeText(secret.Reason); reason != "" {
+			for _, line := range styledLines(ansi.Faint, reason, max(width-2, 0)) {
+				lines = append(lines, "  "+line)
+			}
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// removedLines counts the fields that the registry removes. The names and the
+// paths are in the JSON output, and would not fit on a line here.
+func (v *pluginInfoView) removedLines(width int) string {
+	var counts []string
+
+	if n := len(v.RemovedFields.Anywhere); n > 0 {
+		counts = append(counts, pluralize(n, "name", "names")+" at any depth")
+	}
+
+	if n := len(v.RemovedFields.Paths); n > 0 {
+		counts = append(counts, pluralize(n, "path", "paths"))
+	}
+
+	return strings.Join(plugins.Wrap(strings.Join(counts, ", ")+" (listed with --json)", width), "\n")
+}
+
+// commandLines lists the commands with their exit codes. An exit code is on a
+// line of its own, and the lines of what it means start under the first.
+func (v *pluginInfoView) commandLines(width int) string {
 	var lines []string
 
 	for _, command := range v.Commands {
-		name := plugins.SafeText(command.Name)
+		name := styled(ansi.Bold, plugins.SafeText(command.Name))
 		if command.Interactive {
-			name += " (interactive)"
+			name += " " + styled(ansi.Faint, "(interactive)")
 		}
 
 		lines = append(lines, name)
 
+		// The codes are padded to the longest one, so that the meanings line up.
+		digits := 0
 		for _, exitCode := range command.ExitCodes {
-			lines = append(lines, fmt.Sprintf("  %d  %s", exitCode.Code, plugins.SafeText(exitCode.Meaning)))
+			digits = max(digits, len(strconv.Itoa(exitCode.Code)))
+		}
+
+		for _, exitCode := range command.ExitCodes {
+			code := strconv.Itoa(exitCode.Code)
+			prefix := "  " + styled(ansi.Cyan, code) + strings.Repeat(" ", digits-len(code)) + "  "
+
+			lines = append(lines, prefix+plugins.Hang(plugins.SafeText(exitCode.Meaning), width, 4+digits))
 		}
 	}
 
 	// The exit codes are in the plugin.json of an installed copy, not in the
 	// registry, so the shown version has to be the one that is installed.
 	if v.Installed == nil || !v.Installed.Verified || v.Installed.Version != v.Version {
-		lines = append(lines, "Exit codes are shown once this version is installed.")
+		lines = append(lines, styledLines(ansi.Faint, "Exit codes are shown once this version is installed.", width)...)
 	}
 
 	return strings.Join(lines, "\n")
-}
-
-// safeList joins plain text names with commas.
-func safeList(items []string) string {
-	clean := make([]string, 0, len(items))
-	for _, item := range items {
-		clean = append(clean, plugins.SafeText(item))
-	}
-
-	return strings.Join(clean, ", ")
 }
 
 func (v *pluginInfoView) Object() any {
@@ -426,7 +527,7 @@ func (r *Renderer) PluginList(installed []PluginListEntry) {
 
 // PluginInfo prints the detail of one version of a plugin.
 func (r *Renderer) PluginInfo(details PluginDetails) {
-	r.Result(&pluginInfoView{details})
+	r.Result(&pluginInfoView{PluginDetails: details, width: plugins.TextWidth(r.ResultWriter)})
 }
 
 // PluginChange prints the result of an install or an update of one plugin as

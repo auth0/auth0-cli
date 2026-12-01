@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/auth0/auth0-cli/internal/ansi"
 	"github.com/auth0/auth0-cli/internal/buildinfo"
 	"github.com/auth0/auth0-cli/internal/config"
 	"github.com/auth0/auth0-cli/internal/display"
@@ -685,6 +686,10 @@ func approvePluginCmd(cli *cli) *cobra.Command {
 
 			cli.renderer.Infof("Approved %s %s for %s.", verified.ID, verified.Version, tenant)
 
+			// An install with --no-input, or with an installer, never showed which scopes
+			// to log in with, so the approval says it.
+			op.warnScopes(request.New.Scopes)
+
 			return nil
 		},
 	}
@@ -1077,18 +1082,92 @@ func (o *pluginOperation) warnScopes(scopes []plugins.ScopePermission) {
 
 		login := fmt.Sprintf("auth0 login --domain %s --scopes %q", o.tenant, strings.Join(request, ","))
 
-		switch {
-		case len(missing) == 0:
-			o.cli.renderer.Warnf("The plugin can use scopes that your login does not have: %s. They are optional and the plugin works without them. To add them, log in again with: %s",
-				strings.Join(missingOptional, ", "), login)
-		case len(missingOptional) == 0:
-			o.cli.renderer.Warnf("The plugin asks for scopes that your login does not have: %s. Its calls that need them are denied until you log in again with: %s",
-				strings.Join(missing, ", "), login)
-		default:
-			o.cli.renderer.Warnf("The plugin asks for scopes that your login does not have: %s. Its calls that need them are denied until you log in again with: %s\nThe scopes %s are optional, and the login line above asks for them too.",
-				strings.Join(missing, ", "), login, strings.Join(missingOptional, ", "))
+		if len(missing) == 0 {
+			o.cli.renderer.Warnf("%s", o.scopeWarning(
+				fmt.Sprintf("The plugin can use %s that your login lacks, and it works without %s:",
+					countScopes(len(missingOptional), "optional scope", "optional scopes"), pronoun(len(missingOptional))),
+				missingOptional, "To add "+pronoun(len(missingOptional))+", log in again with:", login, ""))
+
+			return
 		}
+
+		note := ""
+		if len(missingOptional) > 0 {
+			note = fmt.Sprintf("The login line also asks for the optional %s %s.",
+				pick(len(missingOptional), "scope", "scopes"), strings.Join(missingOptional, ", "))
+		}
+
+		o.cli.renderer.Warnf("%s", o.scopeWarning(
+			fmt.Sprintf("Your login lacks %s that the plugin asks for, so its calls that need them are denied:",
+				countScopes(len(missing), "scope", "scopes")),
+			missing, "Log in again with:", login, note))
 	}
+}
+
+// warnPrefixCells is the width of the prefix that Warnf writes before a message.
+const warnPrefixCells = 6
+
+// scopeWarning lays out a warning about the scopes that a login lacks: what is
+// missing, the scopes wrapped below it, and the login command on a line of its
+// own, which is never wrapped so that it can be copied whole. The lines after the
+// first are indented under the text of the first, because Warnf prefixes only the
+// first line. Nothing is wrapped when the messages do not go to a terminal.
+func (o *pluginOperation) scopeWarning(intro string, scopes []string, ask, login, note string) string {
+	width := plugins.TextWidth(o.cli.renderer.MessageWriter)
+	if width > 0 {
+		width = max(width-warnPrefixCells, 20)
+	}
+
+	lines := plugins.Wrap(intro, width)
+
+	for _, line := range plugins.Wrap(strings.Join(scopes, ", "), max(width-2, 0)) {
+		lines = append(lines, "  "+line)
+	}
+
+	lines = append(lines, plugins.Wrap(ask, width)...)
+	lines = append(lines, "", "  "+ansi.Bold(strings.ReplaceAll(login, "%", "%%")))
+
+	if note != "" {
+		lines = append(lines, "")
+		lines = append(lines, plugins.Wrap(note, width)...)
+	}
+
+	indent := strings.Repeat(" ", warnPrefixCells)
+
+	var text strings.Builder
+
+	for i, line := range lines {
+		if i > 0 {
+			text.WriteString("\n")
+
+			if line != "" {
+				text.WriteString(indent)
+			}
+		}
+
+		text.WriteString(line)
+	}
+
+	return text.String()
+}
+
+// pick returns the singular or the plural form for a count.
+func pick(count int, singular, many string) string {
+	if count == 1 {
+		return singular
+	}
+
+	return many
+}
+
+// countScopes returns the count with the singular or the plural form of a noun.
+func countScopes(count int, singular, many string) string {
+	return fmt.Sprintf("%d %s", count, pick(count, singular, many))
+}
+
+// pronoun returns the pronoun for one scope or for several.
+func pronoun(count int) string {
+	return pick(count, "it", "them")
 }
 
 // finish records the approval the person gave for what was installed, and works
