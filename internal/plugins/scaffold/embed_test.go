@@ -17,9 +17,12 @@ import (
 )
 
 // embeddedBudgetBytes is the most the embedded templates may add to the binary.
-// The templates were 100,431 bytes when it was set, plus about a quarter. Raise
-// it on purpose, with a reason, and never to make a test pass.
-const embeddedBudgetBytes = 125_000
+// The templates were 100,431 bytes when it was set, plus about a quarter. It was
+// raised to 175,000 when the starter projects gained a nested command, the
+// handling of the header of removed fields, exit codes and their tests: they were
+// 140,178 bytes then, plus about a quarter. Raise it on purpose, with a reason,
+// and never to make a test pass.
+const embeddedBudgetBytes = 175_000
 
 // A template tree never holds lock files, which belong to the project that is
 // created and not to the template, or the directories of installed dependencies.

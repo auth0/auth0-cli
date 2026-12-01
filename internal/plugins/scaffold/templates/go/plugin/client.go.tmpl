@@ -26,10 +26,20 @@ const (
 	EnvCACert = "AUTH0_PLUGIN_CA_CERT"
 )
 
+// API is the Management API client of this run, with the record of what the proxy
+// removed from its responses.
+type API struct {
+	*managementclient.Management
+
+	// Stripped lists the fields that the proxy removed from the responses so far.
+	// Check it before treating a missing field as a bug.
+	Stripped *Stripped
+}
+
 // NewClient returns the go-auth0 Management API client for this run. Every call
 // goes through the proxy of the CLI, which allows only the scopes that
 // plugin.json declares for the command.
-func NewClient() (*managementclient.Management, error) {
+func NewClient() (*API, error) {
 	domain, err := requireEnv(EnvDomain)
 	if err != nil {
 		return nil, err
@@ -45,16 +55,23 @@ func NewClient() (*managementclient.Management, error) {
 		return nil, err
 	}
 
-	httpClient, err := newHTTPClient(caCert)
+	stripped := &Stripped{}
+
+	httpClient, err := newHTTPClient(caCert, stripped)
 	if err != nil {
 		return nil, err
 	}
 
 	// The SDK builds https://<domain>/api/v2 from the domain, so host:port works.
-	return managementclient.New(domain,
+	management, err := managementclient.New(domain,
 		option.WithToken(token),
 		option.WithHTTPClient(httpClient),
 	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &API{Management: management, Stripped: stripped}, nil
 }
 
 // requireEnv returns a variable of the CLI, or an error that says what to do
@@ -72,7 +89,10 @@ func requireEnv(name string) (string, error) {
 //
 // The CLI also sets SSL_CERT_FILE, but Go ignores it on macOS and Windows, so
 // the plugin loads the certificate itself, next to the system certificates.
-func newHTTPClient(caCertPath string) (*http.Client, error) {
+//
+// The transport also records the X-Auth0-CLI-Stripped header of every response in
+// stripped.
+func newHTTPClient(caCertPath string, stripped *Stripped) (*http.Client, error) {
 	pem, err := os.ReadFile(caCertPath)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the proxy certificate: %w", err)
@@ -87,13 +107,13 @@ func newHTTPClient(caCertPath string) (*http.Client, error) {
 		return nil, fmt.Errorf("%s does not hold a PEM certificate", caCertPath)
 	}
 
-	return &http.Client{
-		Transport: &http.Transport{
-			// The only host this plugin calls is the proxy on the loopback
-			// address, so HTTP_PROXY must never apply. The CLI itself uses the
-			// proxy of the user when it forwards a call.
-			Proxy:           nil,
-			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-		},
-	}, nil
+	transport := &http.Transport{
+		// The only host this plugin calls is the proxy on the loopback
+		// address, so HTTP_PROXY must never apply. The CLI itself uses the
+		// proxy of the user when it forwards a call.
+		Proxy:           nil,
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	}
+
+	return &http.Client{Transport: strippedTransport{next: transport, stripped: stripped}}, nil
 }
