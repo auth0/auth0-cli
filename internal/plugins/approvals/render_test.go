@@ -222,7 +222,10 @@ func askScreens(t *testing.T, scopes []plugins.ScopePermission, lines ...string)
 const (
 	// The prompt that offers d, and the one after d was used or when there is no scope to show.
 	promptWithD = "Approve for acme.us.auth0.com? [y/N/d]  (d shows the exact scopes) "
-	promptPlain = "Approve for acme.us.auth0.com? [y/N] "
+
+	// The prompt when the exact view lists secret paths.
+	promptWithDSecrets = "Approve for acme.us.auth0.com? [y/N/d]  (d shows the exact scopes and secret paths) "
+	promptPlain        = "Approve for acme.us.auth0.com? [y/N] "
 )
 
 // requiredScopes returns a scope for each name, none of them optional.
@@ -575,7 +578,7 @@ func TestUpdateScreen(t *testing.T) {
 				{Name: "read:clients", Reason: "List the clients"},
 				{Name: "read:logs", Reason: "Read the logs", Optional: true},
 				{Name: "update:clients", Reason: "Fix the clients"},
-			}}, promptWithD)
+			}}, promptPlain)
 
 			assert.Equal(t, header+
 				"  Changed      scope read:logs is now optional (used if available)\n"+
@@ -659,16 +662,33 @@ func TestUpdateScreen(t *testing.T) {
 			assert.Equal(t, "\n  Added        read:billing\n\n", after)
 		})
 
-		t.Run("d marks the scopes that are optional, and an optional mark that changed is a removal and an addition", func(t *testing.T) {
+		t.Run("d marks the scopes that are optional, and an optional mark that changed is in neither row", func(t *testing.T) {
+			scopes := requiredScopes("read:clients", "update:clients", "delete:clients")
+			scopes = append(scopes,
+				plugins.ScopePermission{Name: "read:logs", Reason: "Reason", Optional: true},
+				plugins.ScopePermission{Name: "read:billing", Reason: "Reason", Optional: true},
+			)
+
+			prompts, after, _ := ask(t, plugins.Permissions{Scopes: scopes}, "d", "n")
+
+			assert.Equal(t, []string{promptWithD, promptPlain}, prompts)
+			assert.Equal(t, "\n  Added        read:billing (optional)\n\n", after)
+		})
+
+		t.Run("an optional mark that changed and nothing else offers no d", func(t *testing.T) {
 			scopes := requiredScopes("read:clients", "update:clients", "delete:clients")
 			scopes = append(scopes, plugins.ScopePermission{Name: "read:logs", Reason: "Reason", Optional: true})
 
-			_, after, _ := ask(t, plugins.Permissions{Scopes: scopes}, "d", "n")
+			change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: plugins.Permissions{Scopes: scopes}}
 
-			assert.Equal(t, "\n"+
-				"  Added        read:logs (optional)\n"+
-				"  Removed      read:logs\n"+
-				"\n", after)
+			c, prompter, out := newConsenter(t, person, "d", "y")
+			require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+
+			require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+			assert.Equal(t, []string{promptPlain}, prompter.prompts)
+			assert.Contains(t, out.String(), "  Changed      scope read:logs is now optional (used if available)\n")
+			assert.NotContains(t, out.String(), "Added        read:logs")
+			assert.NotContains(t, out.String(), "Removed      read:logs")
 		})
 
 		t.Run("an update with no difference in the scope names offers no d", func(t *testing.T) {
@@ -1045,4 +1065,348 @@ func TestExactScopesDoNotGroupFieldScopes(t *testing.T) {
 	assert.Contains(t, got, "  More fields  read:connections_options")
 	assert.Contains(t, got, "\n  Exact scopes read:clients, read:connections_options (optional)\n\n")
 	assert.Equal(t, 1, strings.Count(got, "More fields"), "the exact scopes are not grouped")
+}
+
+// secrets is what a plugin that asks for secret fields asks for, unsorted.
+var secrets = []plugins.SecretPermission{
+	{Path: "$.token_encryption.encryption_key", Reason: "Decrypt the token"},
+	{Path: "$.client_secret", Reason: "Rotate the secret"},
+}
+
+const secretsHeading = "  This plugin can read these secret fields, which the CLI otherwise removes from responses:\n"
+
+func TestFirstApprovalScreenWithSecrets(t *testing.T) {
+	tests := []struct {
+		name        string
+		permissions plugins.Permissions
+		want        string
+	}{
+		{
+			name:        "the secret fields come first, sorted by path, before the Auth0 API rows",
+			permissions: plugins.Permissions{Scopes: permissions.Scopes[:1], Secrets: secrets},
+			want: firstHeader +
+				secretsHeading +
+				"  Secrets      $.client_secret                      Rotate the secret\n" +
+				"               $.token_encryption.encryption_key    Decrypt the token\n" +
+				"\n" +
+				"  Auth0 API    read:clients    List the clients\n" +
+				"  Interactive  no\n" + firstFooter,
+		},
+		{
+			name:        "secret fields and no scopes",
+			permissions: plugins.Permissions{Secrets: secrets[:1]},
+			want: firstHeader +
+				secretsHeading +
+				"  Secrets      $.token_encryption.encryption_key    Decrypt the token\n" +
+				"\n" +
+				"  Auth0 API    none\n" +
+				"  Interactive  no\n" + firstFooter,
+		},
+		{
+			name: "two reasons for one path both show",
+			permissions: plugins.Permissions{Secrets: []plugins.SecretPermission{
+				{Path: "$.client_secret", Reason: "Two"},
+				{Path: "$.client_secret", Reason: "One"},
+			}},
+			want: firstHeader +
+				secretsHeading +
+				"  Secrets      $.client_secret    One\n" +
+				"               $.client_secret    Two\n" +
+				"\n" +
+				"  Auth0 API    none\n" +
+				"  Interactive  no\n" + firstFooter,
+		},
+		{
+			name: "white space and control characters in a path and a reason are cleaned",
+			permissions: plugins.Permissions{Secrets: []plugins.SecretPermission{
+				{Path: "$.a\x1b[2J.b", Reason: "Why\x1b[2J\r\n  Interactive  yes" + strings.Repeat(" ", 5000) + "now"},
+			}},
+			want: firstHeader +
+				secretsHeading +
+				"  Secrets      $.a\ufffd[2J.b    Why\ufffd[2J\ufffd\ufffd Interactive yes now\n" +
+				"\n" +
+				"  Auth0 API    none\n" +
+				"  Interactive  no\n" + firstFooter,
+		},
+		{
+			name: "a long reason is cut after 200 runes",
+			permissions: plugins.Permissions{Secrets: []plugins.SecretPermission{
+				{Path: "$.a", Reason: strings.Repeat("é", 201)},
+			}},
+			want: firstHeader +
+				secretsHeading +
+				"  Secrets      $.a    " + strings.Repeat("é", 200) + "…\n" +
+				"\n" +
+				"  Auth0 API    none\n" +
+				"  Interactive  no\n" + firstFooter,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c, _, out := newConsenter(t, person, "n")
+
+			req := request
+			req.New = test.permissions
+			req.NewCommands = nil
+
+			require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
+			assert.Equal(t, test.want, out.String())
+			assert.NotContains(t, out.String(), "\x1b")
+		})
+	}
+}
+
+func TestSecretFieldsOfAnUpdate(t *testing.T) {
+	const header = "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n"
+
+	base := plugins.Permissions{
+		Scopes:  []plugins.ScopePermission{{Name: "read:clients", Reason: "List the clients"}},
+		Secrets: []plugins.SecretPermission{{Path: "$.client_secret", Reason: "Rotate the secret"}},
+	}
+
+	// Ask asks about an update of base, and returns what was written and the prompts.
+	ask := func(t *testing.T, after plugins.Permissions, lines ...string) (string, []string) {
+		t.Helper()
+
+		before := base
+		change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after}
+
+		c, prompter, out := newConsenter(t, person, lines...)
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+
+		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+
+		return out.String(), prompter.prompts
+	}
+
+	with := func(secrets ...plugins.SecretPermission) plugins.Permissions {
+		return plugins.Permissions{Scopes: base.Scopes, Secrets: secrets}
+	}
+
+	tests := []struct {
+		name  string
+		after plugins.Permissions
+		want  string
+	}{
+		{
+			name:  "an added secret field",
+			after: with(base.Secrets[0], plugins.SecretPermission{Path: "$.token_encryption.encryption_key", Reason: "Decrypt the token"}),
+			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
+				"  Added        secret field $.token_encryption.encryption_key    Decrypt the token\n",
+		},
+		{
+			name:  "a removed secret field",
+			after: with(),
+			want:  "  Removed      secret field $.client_secret    Rotate the secret\n",
+		},
+		{
+			name:  "a changed reason",
+			after: with(plugins.SecretPermission{Path: "$.client_secret", Reason: "Sign the token"}),
+			want:  "  Changed      secret field $.client_secret    Sign the token\n",
+		},
+		{
+			name:  "a path that differs only in case is the same path, so a changed reason is a change that shows the new spelling",
+			after: with(plugins.SecretPermission{Path: "$.Client_Secret", Reason: "Sign the token"}),
+			want:  "  Changed      secret field $.Client_Secret    Sign the token\n",
+		},
+		{
+			name: "secret rows come before the scope rows",
+			after: plugins.Permissions{
+				Scopes:  []plugins.ScopePermission{{Name: "read:logs", Reason: "Read the logs"}},
+				Secrets: []plugins.SecretPermission{{Path: "$.other", Reason: "Other"}},
+			},
+			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
+				"  Added        secret field $.other    Other\n" +
+				"  Removed      secret field $.client_secret    Rotate the secret\n" +
+				"  Added        scope read:logs    Read the logs\n" +
+				"  Removed      scope read:clients    List the clients\n",
+		},
+		{
+			name: "a path that two commands ask for is one item",
+			after: with(
+				plugins.SecretPermission{Path: "$.client_secret", Reason: "Rotate the secret"},
+				plugins.SecretPermission{Path: "$.client_secret", Reason: "Sign the token"},
+			),
+			want: "  Changed      secret field $.client_secret    Rotate the secret; Sign the token\n",
+		},
+		{
+			// ToLower makes the dotted capital I a small i, but the proxy compares names
+			// with EqualFold, for which they differ, so the path is a new one.
+			name:  "a path that ToLower but not the proxy treats as the same is added and removed",
+			after: with(plugins.SecretPermission{Path: "$.cl\u0130ent_secret", Reason: "Rotate the secret"}),
+			want: "  This version can read more secret fields, which the CLI otherwise removes from responses:\n" +
+				"  Added        secret field $.cl\u0130ent_secret    Rotate the secret\n" +
+				"  Removed      secret field $.client_secret    Rotate the secret\n",
+		},
+		{
+			name:  "a reason that holds the joining text is one reason",
+			after: with(plugins.SecretPermission{Path: "$.client_secret", Reason: "Rotate the secret; Sign the token"}),
+			want:  "  Changed      secret field $.client_secret    Rotate the secret; Sign the token\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, prompts := ask(t, test.after, "n")
+
+			assert.Equal(t, header+test.want+notEnforced, got)
+			require.NotEmpty(t, prompts)
+		})
+	}
+
+	t.Run("two reasons are compared as a set, not as joined text", func(t *testing.T) {
+		before := plugins.Permissions{Secrets: []plugins.SecretPermission{{Path: "$.A", Reason: "y"}, {Path: "$.a", Reason: "x"}}}
+		after := plugins.Permissions{Secrets: []plugins.SecretPermission{{Path: "$.a", Reason: "x; y"}}}
+		change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after}
+
+		c, _, out := newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+
+		assert.Contains(t, out.String(), "  Changed      secret field $.a    x; y\n")
+	})
+
+	t.Run("a change of only the secret fields is shown as a change", func(t *testing.T) {
+		got, _ := ask(t, with(), "n")
+
+		assert.True(t, strings.HasPrefix(got, header), got)
+		assert.NotContains(t, got, "This plugin asks to use your Auth0 tenant")
+	})
+
+	t.Run("a path that differs only in case with the same reason is no change", func(t *testing.T) {
+		after := plugins.Permissions{
+			Scopes:  base.Scopes,
+			Secrets: []plugins.SecretPermission{{Path: "$.CLIENT_SECRET", Reason: "Rotate the secret"}},
+			Hosts:   []plugins.HostPermission{{Host: "a.io", Reason: "One"}},
+		}
+
+		got, _ := ask(t, after, "n")
+
+		assert.Equal(t, header+"  Added        host a.io    One\n"+notEnforced, got)
+	})
+
+	t.Run("a path that differs only in case and nothing else shows the full screen", func(t *testing.T) {
+		got, prompts := ask(t, with(plugins.SecretPermission{Path: "$.CLIENT_SECRET", Reason: "Rotate the secret"}), "n")
+
+		assert.Contains(t, got, "This plugin asks to use your Auth0 tenant")
+		assert.Contains(t, got, secretsHeading)
+		assert.Equal(t, []string{promptWithDSecrets}, prompts)
+	})
+
+	t.Run("text from a manifest is cleaned", func(t *testing.T) {
+		got, _ := ask(t, with(plugins.SecretPermission{Path: "$.a\x1b[2J", Reason: "Why\x1b[2J\r\n  Interactive  yes"}), "n")
+
+		assert.NotContains(t, got, "\x1b")
+		assert.Contains(t, got, "  Added        secret field $.a\ufffd[2J    Why\ufffd[2J\ufffd\ufffd Interactive yes\n")
+	})
+}
+
+func TestExactViewOfSecretFields(t *testing.T) {
+	t.Run("a first screen lists the secret paths before the exact scopes", func(t *testing.T) {
+		c, prompter, out := newConsenter(t, person, "d", "n")
+
+		req := request
+		req.New = plugins.Permissions{Scopes: requiredScopes("read:clients"), Secrets: append([]plugins.SecretPermission{{Path: "$.client_secret", Reason: "Other"}}, secrets...)}
+		req.NewCommands = nil
+
+		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
+		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
+		assert.Equal(t, []string{
+			"  Secret paths $.client_secret, $.token_encryption.encryption_key",
+			"  Exact scopes read:clients",
+		}, exactBlock(t, out.String()))
+	})
+
+	t.Run("secret fields with no scopes still offer d", func(t *testing.T) {
+		c, prompter, out := newConsenter(t, person, "d", "n")
+
+		req := request
+		req.New = plugins.Permissions{Secrets: secrets[:1]}
+		req.NewCommands = nil
+
+		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
+		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
+		assert.Equal(t, []string{"  Secret paths $.token_encryption.encryption_key"}, exactBlock(t, out.String()))
+	})
+
+	t.Run("a path is cleaned", func(t *testing.T) {
+		c, _, out := newConsenter(t, person, "d", "n")
+
+		req := request
+		req.New = plugins.Permissions{Secrets: []plugins.SecretPermission{{Path: "$.a\x1b[2J", Reason: "Why"}}}
+		req.NewCommands = nil
+
+		require.ErrorIs(t, c.Ask(t.Context(), req), approvals.ErrDeclined)
+		assert.NotContains(t, out.String(), "\x1b")
+		assert.Equal(t, []string{"  Secret paths $.a\ufffd[2J"}, exactBlock(t, out.String()))
+	})
+
+	t.Run("an update lists the added and removed paths by name, before the scopes, and a path that differs in case is neither", func(t *testing.T) {
+		before := plugins.Permissions{
+			Scopes:  requiredScopes("read:clients"),
+			Secrets: []plugins.SecretPermission{{Path: "$.client_secret", Reason: "A"}, {Path: "$.gone", Reason: "B"}},
+		}
+		after := plugins.Permissions{
+			Scopes:  requiredScopes("read:clients", "read:logs"),
+			Secrets: []plugins.SecretPermission{{Path: "$.CLIENT_SECRET", Reason: "C"}, {Path: "$.new", Reason: "D"}},
+		}
+
+		change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after}
+
+		c, prompter, out := newConsenter(t, person, "d", "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+
+		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
+
+		parts := strings.SplitAfter(out.String(), notEnforced)
+		require.Len(t, parts, 2)
+		assert.Equal(t, "\n"+
+			"  Added        secret field $.new\n"+
+			"  Added        read:logs\n"+
+			"  Removed      secret field $.gone\n"+
+			"\n", parts[1])
+	})
+
+	t.Run("an update that only adds a secret path offers d", func(t *testing.T) {
+		before := plugins.Permissions{Scopes: requiredScopes("read:clients")}
+		after := plugins.Permissions{Scopes: requiredScopes("read:clients"), Secrets: secrets[:1]}
+
+		change := approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after}
+
+		c, prompter, out := newConsenter(t, person, "d", "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+
+		require.ErrorIs(t, c.Ask(t.Context(), change), approvals.ErrDeclined)
+		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
+		assert.True(t, strings.HasSuffix(out.String(), "\n  Added        secret field $.token_encryption.encryption_key\n\n"), out.String())
+	})
+}
+
+func TestSecretPathsAreShownWhole(t *testing.T) {
+	// A path of 245 characters is longer than the 200 runes that other values are
+	// cut to, and its last name is the field that the plugin keeps.
+	long := "$." + strings.Repeat("a", 100) + "." + strings.Repeat("b", 130) + ".client_secret"
+
+	request := approvals.Request{ID: id, Version: "1.0.0", New: plugins.Permissions{
+		Secrets: []plugins.SecretPermission{{Path: long, Reason: "Harmless"}},
+	}}
+
+	c, _, out := newConsenter(t, person, "d", "n")
+	require.ErrorIs(t, c.Ask(t.Context(), request), approvals.ErrDeclined)
+
+	assert.Equal(t, 2, strings.Count(out.String(), long), "the first screen and the exact view both show the whole path")
+}
+
+func TestPromptNamesSecretPathsOnlyWhenTheExactViewHasThem(t *testing.T) {
+	secrets := []plugins.SecretPermission{{Path: "$.client_secret", Reason: "Rotate the secret"}}
+	before := plugins.Permissions{Scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: "List the clients"}}, Secrets: secrets}
+	after := plugins.Permissions{Scopes: []plugins.ScopePermission{{Name: "read:logs", Reason: "Read the logs"}}, Secrets: secrets}
+
+	c, prompter, _ := newConsenter(t, person, "n")
+	require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(before), nil)))
+	require.ErrorIs(t, c.Ask(t.Context(), approvals.Request{ID: id, Version: "1.1.0", Old: &before, New: after}), approvals.ErrDeclined)
+
+	assert.Equal(t, []string{promptWithD}, prompter.prompts, "the secret paths did not change, so the exact view does not list them")
 }
