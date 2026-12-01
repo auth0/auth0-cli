@@ -121,7 +121,10 @@ type SecretFields struct {
 	// case. A pattern is relative to the root of the response: $ is the root,
 	// .name is a member and [*] is any item of an array, as in
 	// $[*].options.bindPassword. A pattern matches the whole path of a member and
-	// nothing deeper or shallower.
+	// nothing deeper or shallower. A step ..name, in place of .name, is a
+	// descendant step: it is a member called name at any depth below the step
+	// before it, as in $.actions[*]..params.basic.password, for members that
+	// hold themselves, such as the nested actions of a flow.
 	Paths []string `json:"paths,omitempty"`
 }
 
@@ -136,11 +139,45 @@ const (
 	maxSecretPaths       = 500
 	maxSecretPathLength  = 300
 	maxSecretPathSegment = 12
+
+	// A path can have this many descendant steps at most.
+	maxSecretDescendants = 2
 )
+
+// MaxSecretPathSegment is how many segments a secret path can have at most.
+const MaxSecretPathSegment = maxSecretPathSegment
+
+// The places of a pattern that a path has reached are kept in the bits of a
+// uint32, one more than the segments, so a pattern can have 31 segments at most.
+// This fails to compile if the limit is raised beyond that.
+const _ = uint(31 - maxSecretPathSegment)
 
 // AnySecretItem is the segment of a secret path that stands for any item of an
 // array.
 const AnySecretItem = "[*]"
+
+// DescendantPrefix is what ParseSecretPath puts in front of the name of a
+// descendant segment, which is a member at any depth below the segment before
+// it. A plain name never starts with a dot, so a descendant segment is never
+// mistaken for one.
+const DescendantPrefix = ".."
+
+// IsDescendantSegment reports whether a segment that ParseSecretPath returned is
+// a descendant segment.
+func IsDescendantSegment(segment string) bool {
+	return strings.HasPrefix(segment, DescendantPrefix)
+}
+
+// CutDescendant returns the name of a descendant segment and true, or the
+// segment and false for any other segment.
+func CutDescendant(segment string) (string, bool) {
+	name, ok := strings.CutPrefix(segment, DescendantPrefix)
+	if !ok {
+		return segment, false
+	}
+
+	return name, true
+}
 
 // ambiguousSecretNames are names that mean something harmless in too many
 // places to be removed at any depth. They can still be part of a path.
@@ -564,7 +601,7 @@ func (f SecretFields) anywhereProblems() plugins.ProblemList {
 			continue
 		}
 
-		if slices.ContainsFunc(ambiguousSecretNames, func(ambiguous string) bool { return strings.EqualFold(ambiguous, name) }) {
+		if isAmbiguousSecretName(name) {
 			found.Addf("%s: name %q is too ambiguous to be removed at any depth, list the paths that hold it in secretFields.paths", namePath, name)
 		}
 
@@ -609,6 +646,12 @@ func (f SecretFields) pathProblems() plugins.ProblemList {
 	return found
 }
 
+// isAmbiguousSecretName reports whether a name is one of ambiguousSecretNames,
+// without regard to case.
+func isAmbiguousSecretName(name string) bool {
+	return slices.ContainsFunc(ambiguousSecretNames, func(ambiguous string) bool { return strings.EqualFold(ambiguous, name) })
+}
+
 // secretNameProblem returns what is wrong with a member name in secret fields,
 // or the empty string when it is fine. A name never holds what the syntax of a
 // path uses, so it cannot be mistaken for more than one member.
@@ -633,10 +676,19 @@ func secretNameProblem(name string) string {
 
 // ParseSecretPath parses a pattern of secretFields.paths into its segments, in
 // the order of the path from the root of the response. A segment is the name of
-// a member, as written, or AnySecretItem for any item of an array. A name never
-// equals AnySecretItem, because a name cannot hold brackets. The pattern is $
-// followed by one or more segments, each a dot and a name or [*], and it must end
-// in a name, because a pattern points at a member.
+// a member, as written, AnySecretItem for any item of an array, or the name of a
+// descendant step with DescendantPrefix in front of it. A name never equals
+// AnySecretItem, because a name cannot hold brackets. The pattern is $ followed
+// by one or more segments, each a dot and a name, [*], or two dots and a name,
+// and it must end in a name, because a pattern points at a member.
+//
+// A descendant step ..name takes the place of .name and matches a member called
+// name at any depth below the step before it, through any objects and arrays,
+// including a direct child. A pattern can have two of them at most, it cannot
+// start with one because the same is what anywhere is for, and what follows the
+// last one must not be a single ambiguous name, because that would remove every
+// such member below one place: it holds at least two names, or its last name is
+// not one of the ambiguous names.
 func ParseSecretPath(pattern string) ([]string, error) {
 	if len(pattern) > maxSecretPathLength {
 		return nil, fmt.Errorf("path is longer than %d characters", maxSecretPathLength)
@@ -647,7 +699,10 @@ func ParseSecretPath(pattern string) ([]string, error) {
 		return nil, fmt.Errorf("path %q must start with $", pattern)
 	}
 
-	var segments []string
+	var (
+		segments    []string
+		descendants int
+	)
 
 	for rest != "" {
 		if after, isItem := strings.CutPrefix(rest, AnySecretItem); isItem {
@@ -657,9 +712,29 @@ func ParseSecretPath(pattern string) ([]string, error) {
 			continue
 		}
 
-		after, isMember := strings.CutPrefix(rest, ".")
+		prefix := "."
+		isDescendant := strings.HasPrefix(rest, DescendantPrefix)
+
+		if isDescendant {
+			prefix = DescendantPrefix
+
+			switch {
+			case len(segments) == 0:
+				return nil, fmt.Errorf("path %q starts with a descendant step, use anywhere for a name at any depth", pattern)
+			case descendants == maxSecretDescendants:
+				return nil, fmt.Errorf("path %q has more than %d descendant steps, at most %d are allowed", pattern, maxSecretDescendants, maxSecretDescendants)
+			}
+
+			descendants++
+		}
+
+		after, isMember := strings.CutPrefix(rest, prefix)
 		if !isMember {
-			return nil, fmt.Errorf("path %q has an unexpected character at %q, a segment is .name or [*]", pattern, rest[:1])
+			return nil, fmt.Errorf("path %q has an unexpected character at %q, a segment is .name, ..name or [*]", pattern, rest[:1])
+		}
+
+		if isDescendant && (after == "" || after[0] == '.' || after[0] == '[') {
+			return nil, fmt.Errorf("path %q has a descendant step that is not followed by a name, it is ..name", pattern)
 		}
 
 		// The name ends where the next segment starts.
@@ -672,7 +747,12 @@ func ParseSecretPath(pattern string) ([]string, error) {
 			return nil, fmt.Errorf("path %q has a bad segment: %s", pattern, problem)
 		}
 
-		segments = append(segments, after[:end])
+		if isDescendant {
+			segments = append(segments, DescendantPrefix+after[:end])
+		} else {
+			segments = append(segments, after[:end])
+		}
+
 		rest = after[end:]
 	}
 
@@ -685,7 +765,98 @@ func ParseSecretPath(pattern string) ([]string, error) {
 		return nil, fmt.Errorf("path %q ends in [*], it must end in a member name", pattern)
 	}
 
+	if err := checkDescendantTail(pattern, segments); err != nil {
+		return nil, err
+	}
+
 	return segments, nil
+}
+
+// checkDescendantTail checks what follows the last descendant step of a path,
+// that step included: it holds at least two names, or its last name is not
+// ambiguous. The last segment of the path is a name.
+func checkDescendantTail(pattern string, segments []string) error {
+	last := -1
+
+	for n, segment := range segments {
+		if IsDescendantSegment(segment) {
+			last = n
+		}
+	}
+
+	if last < 0 {
+		return nil
+	}
+
+	names := 0
+
+	for _, segment := range segments[last:] {
+		if segment != AnySecretItem {
+			names++
+		}
+	}
+
+	name, _ := CutDescendant(segments[len(segments)-1])
+	if names < 2 && isAmbiguousSecretName(name) {
+		return fmt.Errorf("path %q ends in the ambiguous name %q right after a descendant step, add the member that holds it, as in ..params.%s, or use a name that is not ambiguous", pattern, name, name)
+	}
+
+	return nil
+}
+
+// MatchSecretPath reports whether a pattern, as ParseSecretPath returned it,
+// matches the path of a member. The path holds one string for every step from
+// the root of the response: the name of a member, as written, or AnySecretItem
+// for an array item. Names are compared without regard to case. A pattern
+// matches the whole path and nothing deeper or shallower, and a descendant
+// segment matches one or more steps of the path, the last of which is the
+// member it names.
+//
+// It follows the pattern with the set of the places in it that the steps so far
+// can have reached, so the work is bound by the length of the path times the
+// length of the pattern, whatever the number of descendant steps.
+//
+// The path holds strings, so a member that is called "[*]" cannot be told from
+// an array item. The proxy tells them apart, because it reads the body, so it
+// does not use this function.
+func MatchSecretPath(pattern, path []string) bool {
+	// A pattern that ParseSecretPath returned is never longer than this.
+	if len(pattern) > maxSecretPathSegment {
+		return false
+	}
+
+	// Bit n is set when the first n segments of the pattern match the steps that
+	// were read.
+	reached := uint32(1)
+
+	for _, step := range path {
+		var next uint32
+
+		for n, segment := range pattern {
+			if reached&(1<<n) == 0 {
+				continue
+			}
+
+			if name, isDescendant := CutDescendant(segment); isDescendant {
+				// A descendant step may also be passed through.
+				next |= 1 << n
+
+				if strings.EqualFold(name, step) {
+					next |= 1 << (n + 1)
+				}
+			} else if strings.EqualFold(segment, step) {
+				next |= 1 << (n + 1)
+			}
+		}
+
+		if next == 0 {
+			return false
+		}
+
+		reached = next
+	}
+
+	return reached&(1<<len(pattern)) != 0
 }
 
 // checkVersions runs the checks that JSON Schema cannot express on the version

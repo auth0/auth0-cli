@@ -28,12 +28,98 @@ type pathStep struct {
 
 	// An item is an item of an array, whatever its position.
 	item bool
+
+	// A descendant step only occurs in a pattern. It stands for any number of
+	// steps of a path, and then for the member that the name is.
+	descend bool
 }
 
-// secretMatcher reports whether the member at a path is one that responses must
-// not carry. The last step of the path is the member, which is always a name. It
-// must not keep the path, which stripSecrets reuses.
-type secretMatcher func(path []pathStep) bool
+// secretTracker follows where the secret paths of a policy are in the body that
+// stripSecrets reads. It keeps, for every object and array that the stripper is
+// inside of, the set of places that every pattern has reached by the steps that
+// lead to it, so a member is checked from the set of its parent in time in
+// proportion to the patterns, and not to the depth of the member.
+type secretTracker struct {
+	policy *Policy
+
+	// The own sets are those of the frames, in the order of the frames: one set
+	// for every pattern of the policy.
+	own []uint32
+
+	// The key sets are what the own set of a frame would be for the member that it
+	// is at, in the same layout. They are only valid for the member that was
+	// checked last and was not removed.
+	key []uint32
+
+	// The steps are how many times a pattern was advanced by a step.
+	steps int
+}
+
+// advance returns the set of the pattern after a step.
+func (t *secretTracker) advance(pattern int, reached uint32, actual pathStep) uint32 {
+	t.steps++
+
+	return t.policy.secretPaths[pattern].advance(reached, actual)
+}
+
+// enter adds the frame of an object or an array. The parent is the index of the
+// frame that holds it, or -1 for the root of the body, and it is an object or an
+// array according to parentObject.
+func (t *secretTracker) enter(parent int, parentObject bool) {
+	width := len(t.policy.secretPaths)
+	base := len(t.own)
+
+	t.own = append(t.own, make([]uint32, width)...)
+	t.key = append(t.key, make([]uint32, width)...)
+
+	own := t.own[base:]
+
+	switch {
+	case parent < 0:
+		for n := range own {
+			own[n] = startOfPath
+		}
+	case parentObject:
+		// The member that the object is the value of was checked just before.
+		copy(own, t.key[parent*width:(parent+1)*width])
+	default:
+		for n := range own {
+			own[n] = t.advance(n, t.own[parent*width+n], pathStep{item: true})
+		}
+	}
+}
+
+// leave drops the frame that enter added last.
+func (t *secretTracker) leave() {
+	width := len(t.policy.secretPaths)
+
+	t.own = t.own[:len(t.own)-width]
+	t.key = t.key[:len(t.key)-width]
+}
+
+// member reports whether the member of the object frame at the index, which has
+// the name, is one that responses must not carry. When it is not, the sets that
+// the members below it start from are kept.
+func (t *secretTracker) member(frame int, name string) bool {
+	if _, ok := t.policy.anywhere[foldName(name)]; ok {
+		return true
+	}
+
+	width := len(t.policy.secretPaths)
+	secret := false
+
+	for n, pattern := range t.policy.secretPaths {
+		reached := t.own[frame*width+n]
+		if reached != 0 {
+			reached = t.advance(n, reached, pathStep{name: name})
+		}
+
+		t.key[frame*width+n] = reached
+		secret = secret || pattern.complete(reached)
+	}
+
+	return secret
+}
 
 // jsonFrame is an object or an array that stripSecrets is inside of.
 type jsonFrame struct {
@@ -63,7 +149,8 @@ const (
 )
 
 // stripSecrets returns body, which must be one JSON value, without the object
-// members that isSecret matches by their path from the root of the body. The
+// members that the policy removes by their name or by their path from the root of
+// the body, as Policy.isSecret reports. The
 // member is removed with its value, not set to null. Numbers are written exactly
 // as they were read.
 //
@@ -76,7 +163,16 @@ const (
 // stack, and it gives up on a body nested more than maxJSONDepth levels deep. It
 // returns an error for anything that is not exactly one valid JSON value, because
 // a body that cannot be read cannot be checked.
-func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error) {
+func stripSecrets(body []byte, policy *Policy) ([]byte, []string, error) {
+	cleaned, names, _, err := stripSecretsCounting(body, policy)
+
+	return cleaned, names, err
+}
+
+// stripSecretsCounting is stripSecrets, and it also returns how many times it
+// advanced a pattern by a step, which tests use to check that the work does not
+// depend on the depth of the body.
+func stripSecretsCounting(body []byte, policy *Policy) ([]byte, []string, int, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 
@@ -85,10 +181,8 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 		frames []jsonFrame
 		done   bool
 
-		// The path holds the steps that lead to the innermost frame, which are
-		// the steps of the frames around it. The key being checked is added to it
-		// for the call to isSecret.
-		path []pathStep
+		// The tracker holds where the patterns of the policy are at every frame.
+		tracker = secretTracker{policy: policy}
 
 		// The removed names are the names of the members that were skipped.
 		removed = map[string]struct{}{}
@@ -120,7 +214,7 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 	for !done {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, nil, fmt.Errorf("not valid JSON: %w", err)
+			return nil, nil, 0, fmt.Errorf("not valid JSON: %w", err)
 		}
 
 		switch token := token.(type) {
@@ -128,19 +222,17 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 			if token == '}' || token == ']' {
 				out.WriteByte(byte(token))
 				frames = frames[:len(frames)-1]
-				path = path[:max(len(frames)-1, 0)]
+				tracker.leave()
 				closed()
 			} else {
 				if len(frames) >= maxJSONDepth {
-					return nil, nil, errTooDeep
+					return nil, nil, 0, errTooDeep
 				}
 
 				begin()
 				out.WriteByte(byte(token))
 
-				if n := len(frames); n > 0 {
-					path = append(path[:n-1], frames[n-1].step)
-				}
+				tracker.enter(len(frames)-1, len(frames) > 0 && frames[len(frames)-1].object)
 
 				frames = append(frames, jsonFrame{
 					object:    token == '{',
@@ -153,10 +245,9 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 				frame := &frames[n-1]
 
 				// The frame keeps waiting for a key while the secret is skipped.
-				path = append(path[:len(frames)-1], pathStep{name: token})
-				if isSecret(path) {
+				if tracker.member(n-1, token) {
 					if err := skipValue(decoder, len(frames)); err != nil {
-						return nil, nil, err
+						return nil, nil, 0, err
 					}
 
 					removed[token] = struct{}{}
@@ -191,7 +282,7 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 	}
 
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, nil, errors.New("not valid JSON: data after the first value")
+		return nil, nil, 0, errors.New("not valid JSON: data after the first value")
 	}
 
 	names := make([]string, 0, len(removed))
@@ -201,7 +292,7 @@ func stripSecrets(body []byte, isSecret secretMatcher) ([]byte, []string, error)
 
 	slices.Sort(names)
 
-	return out.Bytes(), names, nil
+	return out.Bytes(), names, tracker.steps, nil
 }
 
 // strippedValue returns the value of the stripped header for the names that

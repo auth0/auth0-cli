@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,7 +48,7 @@ func TestStripSecrets(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, string(got))
@@ -185,7 +188,7 @@ func TestStripSecrets_ByPath(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			policy := policyFor(t, test.fields)
 
-			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, string(got))
@@ -214,7 +217,7 @@ func TestStripSecrets_RejectsWhatItCannotRead(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, _, err := stripSecrets([]byte(test.body), policy.isSecret)
+			got, _, err := stripSecrets([]byte(test.body), policy)
 
 			require.Error(t, err)
 			assert.Nil(t, got)
@@ -235,15 +238,15 @@ func TestStripSecrets_DoesNotRecurse(t *testing.T) {
 	skipped := func(levels int) string { return `{"client_secret":` + deep(levels-1) + `,"a":1}` }
 
 	t.Run("the deepest body that is allowed", func(t *testing.T) {
-		got, _, err := stripSecrets([]byte(deep(depth)), policy.isSecret)
+		got, _, err := stripSecrets([]byte(deep(depth)), policy)
 		require.NoError(t, err)
 		assert.Equal(t, deep(depth), string(got))
 
-		got, _, err = stripSecrets([]byte(nested(depth)), policy.isSecret)
+		got, _, err = stripSecrets([]byte(nested(depth)), policy)
 		require.NoError(t, err)
 		assert.Equal(t, strings.Repeat(`{"a":`, depth-1)+`{}`+strings.Repeat("}", depth-1), string(got))
 
-		got, _, err = stripSecrets([]byte(skipped(depth)), policy.isSecret)
+		got, _, err = stripSecrets([]byte(skipped(depth)), policy)
 		require.NoError(t, err)
 		assert.Equal(t, `{"a":1}`, string(got))
 	})
@@ -251,7 +254,7 @@ func TestStripSecrets_DoesNotRecurse(t *testing.T) {
 	t.Run("a body that is deeper", func(t *testing.T) {
 		for _, levels := range []int{depth + 1, 100000} {
 			for name, body := range map[string]string{"arrays": deep(levels), "objects": nested(levels), "a skipped secret": skipped(levels)} {
-				got, _, err := stripSecrets([]byte(body), policy.isSecret)
+				got, _, err := stripSecrets([]byte(body), policy)
 
 				require.ErrorIs(t, err, errTooDeep, "%d levels of %s", levels, name)
 				assert.Nil(t, got)
@@ -279,7 +282,7 @@ func TestStripSecrets_NamesWhatItRemoved(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, got, err := stripSecrets([]byte(test.body), policy.isSecret)
+			_, got, err := stripSecrets([]byte(test.body), policy)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
@@ -287,7 +290,7 @@ func TestStripSecrets_NamesWhatItRemoved(t *testing.T) {
 	}
 
 	t.Run("no names for a body that cannot be read", func(t *testing.T) {
-		got, names, err := stripSecrets([]byte(`{"client_secret":"s"`), policy.isSecret)
+		got, names, err := stripSecrets([]byte(`{"client_secret":"s"`), policy)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -337,4 +340,262 @@ func TestStrippedValue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// flowBody is a response of the flows endpoint: actions that hold actions in
+// params.else and params.then, each with a token and a password, to three levels,
+// a flag that is named like a secret beside the authentication methods, and
+// the same shape below another member that no path covers.
+const flowBody = `{
+  "id": "flow_1",
+  "options": {"authentication_methods": {"password": false, "token": true}},
+  "actions": [
+    {"id": "a1", "type": "HTTP", "params": {"token": "t1", "basic": {"username": "u1", "password": "p1"}, "else": [
+      {"id": "a2", "params": {"token": "t2", "basic": {"username": "u2", "password": "p2"}, "then": [
+        {"id": "a3", "params": {"token": "t3", "basic": {"username": "u3", "password": "p3"}, "else": [
+          {"id": "a4", "params": {"token": "t4", "basic": {"username": "u4", "password": "p4"}}}
+        ]}}
+      ]}}
+    ]}},
+    {"id": "b1", "params": {"basic": {"username": "ub", "password": "pb"}, "then": [{"id": "b2", "params": {"token": "tb"}}]}}
+  ],
+  "other": [
+    {"id": "o1", "params": {"token": "to1", "basic": {"password": "po1"}, "else": [{"id": "o2", "params": {"token": "to2", "basic": {"password": "po2"}}}]}}
+  ]
+}`
+
+func TestStripSecrets_DescendantSteps(t *testing.T) {
+	policy := descendantPolicy(t)
+
+	got, names, err := stripSecrets([]byte(flowBody), policy)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+  "id": "flow_1",
+  "options": {"authentication_methods": {"password": false, "token": true}},
+  "actions": [
+    {"id": "a1", "type": "HTTP", "params": {"basic": {"username": "u1"}, "else": [
+      {"id": "a2", "params": {"basic": {"username": "u2"}, "then": [
+        {"id": "a3", "params": {"basic": {"username": "u3"}, "else": [
+          {"id": "a4", "params": {"basic": {"username": "u4"}}}
+        ]}}
+      ]}}
+    ]}},
+    {"id": "b1", "params": {"basic": {"username": "ub"}, "then": [{"id": "b2", "params": {}}]}}
+  ],
+  "other": [
+    {"id": "o1", "params": {"token": "to1", "basic": {"password": "po1"}, "else": [{"id": "o2", "params": {"token": "to2", "basic": {"password": "po2"}}}]}}
+  ]
+}`, string(got))
+	assert.Equal(t, []string{"password", "token"}, names)
+
+	for _, secret := range []string{"t1", "t2", "t3", "t4", "tb", "p1", "p2", "p3", "p4", "pb"} {
+		assert.NotContains(t, string(got), `"`+secret+`"`)
+	}
+}
+
+// stripPatternPolicy returns the policy of the patterns that make a matcher do
+// the most work on a body nested deeply.
+func stripPatternPolicy(t *testing.T, extra int) *Policy {
+	t.Helper()
+
+	paths := []string{"$.a..client_secret"}
+	for n := range extra {
+		paths = append(paths, fmt.Sprintf("$.a..b%d.client_secret", n))
+	}
+
+	return policyFor(t, registry.SecretFields{FormatVersion: 2, Paths: paths})
+}
+
+func TestStripSecrets_WorkDoesNotGrowWithTheDepth(t *testing.T) {
+	// A body as deep as the parser reads, with many members at the bottom that are
+	// called like the last name of the patterns. A stripper that matches every
+	// member from the root of the body again does work in proportion to the depth
+	// for each of them.
+	const (
+		levels   = 9990
+		secrets  = 20000
+		patterns = 21
+	)
+
+	body := strings.Repeat(`{"a":`, levels) + "{" + strings.TrimSuffix(strings.Repeat(`"client_secret":1,`, secrets), ",") + "}" + strings.Repeat("}", levels)
+	want := strings.Repeat(`{"a":`, levels) + "{}" + strings.Repeat("}", levels)
+	members := levels + secrets
+
+	policy := stripPatternPolicy(t, patterns-1)
+	require.Len(t, policy.secretPaths, patterns)
+
+	started := time.Now()
+	got, names, steps, err := stripSecretsCounting([]byte(body), policy)
+	elapsed := time.Since(started)
+
+	require.NoError(t, err)
+	assert.Equal(t, want, string(got))
+	assert.Equal(t, []string{"client_secret"}, names)
+
+	// Every member advances every pattern once at most, whatever its depth.
+	assert.LessOrEqual(t, steps, members*patterns)
+	assert.Positive(t, steps)
+
+	// The bound is far above what the work needs, and far below what it takes in
+	// proportion to the depth.
+	assert.Less(t, elapsed, 5*time.Second)
+}
+
+// TestStripSecrets_AgreesWithTheMatchOfAPath checks the stripper, which follows
+// the patterns one step at a time, against Policy.isSecret, which matches the
+// whole path of every member, on bodies that are made up.
+func TestStripSecrets_AgreesWithTheMatchOfAPath(t *testing.T) {
+	policy := policyFor(t, registry.SecretFields{
+		FormatVersion: 2,
+		Anywhere:      []string{"client_secret"},
+		Paths:         []string{"$.a..token2", "$.a[*]..b.c", "$[*].a.b2", "$.a..b..c.d", "$.a.b..c", "$.a..a.b"},
+	})
+
+	names := []string{"a", "b", "c", "d", "A", "B", "token2", "b2", "client_secret"}
+	random := rand.New(rand.NewPCG(1, 2))
+
+	type node struct {
+		keys     []string
+		children []*node
+		items    []*node
+		object   bool
+	}
+
+	var build func(depth int) *node
+
+	build = func(depth int) *node {
+		n := &node{object: random.IntN(3) > 0}
+		if depth == 0 {
+			return n
+		}
+
+		for range random.IntN(4) {
+			child := (*node)(nil)
+			if random.IntN(3) > 0 {
+				child = build(depth - 1)
+			}
+
+			if n.object {
+				name := names[random.IntN(len(names))]
+				if slices.Contains(n.keys, name) {
+					continue
+				}
+
+				n.keys = append(n.keys, name)
+				n.children = append(n.children, child)
+			} else {
+				n.items = append(n.items, child)
+			}
+		}
+
+		return n
+	}
+
+	// The reference writes a body the way stripSecrets does, deciding on the whole
+	// path of every member.
+	var render func(n *node, path []pathStep, out *strings.Builder)
+
+	render = func(n *node, path []pathStep, out *strings.Builder) {
+		if n == nil {
+			out.WriteString("1")
+
+			return
+		}
+
+		if !n.object {
+			out.WriteString("[")
+
+			for i, item := range n.items {
+				if i > 0 {
+					out.WriteString(",")
+				}
+
+				render(item, append(slices.Clone(path), pathStep{item: true}), out)
+			}
+
+			out.WriteString("]")
+
+			return
+		}
+
+		out.WriteString("{")
+
+		written := 0
+
+		for i, key := range n.keys {
+			next := append(slices.Clone(path), pathStep{name: key})
+			if policy.isSecret(next) {
+				continue
+			}
+
+			if written > 0 {
+				out.WriteString(",")
+			}
+
+			written++
+
+			out.WriteString(`"` + key + `":`)
+			render(n.children[i], next, out)
+		}
+
+		out.WriteString("}")
+	}
+
+	var removedSome int
+
+	for range 3000 {
+		root := build(6)
+
+		var full, want strings.Builder
+
+		render(root, nil, &want)
+
+		// The same body, written without removing anything.
+		var write func(n *node)
+
+		write = func(n *node) {
+			switch {
+			case n == nil:
+				full.WriteString("1")
+			case !n.object:
+				full.WriteString("[")
+
+				for i, item := range n.items {
+					if i > 0 {
+						full.WriteString(",")
+					}
+
+					write(item)
+				}
+
+				full.WriteString("]")
+			default:
+				full.WriteString("{")
+
+				for i, key := range n.keys {
+					if i > 0 {
+						full.WriteString(",")
+					}
+
+					full.WriteString(`"` + key + `":`)
+					write(n.children[i])
+				}
+
+				full.WriteString("}")
+			}
+		}
+
+		write(root)
+
+		got, _, err := stripSecrets([]byte(full.String()), policy)
+		require.NoError(t, err)
+		require.Equal(t, want.String(), string(got), "body %s", full.String())
+
+		if string(got) != full.String() {
+			removedSome++
+		}
+	}
+
+	assert.Greater(t, removedSome, 100, "the made up bodies must remove something often enough to check anything")
 }
