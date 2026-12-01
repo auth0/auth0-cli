@@ -94,7 +94,24 @@ func runPluginFixture(args []string) (code int, ok bool) {
 
 		return 0, true
 	case "call":
-		return fixtureCall(options["--path"]), true
+		call := fixtureCall(options["--path"])
+
+		// A plugin that was denied a call can still end with an error of its own.
+		if code, err := strconv.Atoi(options["--code"]); err == nil && call == 0 {
+			return code, true
+		}
+
+		return call, true
+	case "call-sleep":
+		if code := fixtureCall(options["--path"]); code != 0 {
+			return code, true
+		}
+
+		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
+
+		time.Sleep(time.Minute)
+
+		return 0, true
 	default:
 		return fixtureReport(args[1:]), true
 	}
@@ -1200,6 +1217,7 @@ func TestPluginRun_Refusals(t *testing.T) {
 		err := r.exec("checkmate")
 
 		assertRefused(t, r, err, "validation", "plugin_not_approved")
+		assert.NotContains(t, string(buildErrorEnvelope(err).Error.Details), "deniedCalls", "no proxy ran")
 		assert.Contains(t, err.Error(), "auth0 plugin approve auth0/checkmate --tenant "+pluginTestTenant)
 		assert.Zero(t, r.logins, "an unapproved plugin never starts a login")
 
@@ -1666,7 +1684,82 @@ func TestPluginRun_Results(t *testing.T) {
 
 		assert.Equal(t, "plugin", envelope.Error.Code)
 		assert.Equal(t, "plugin_exit", envelope.Error.Reason)
-		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7}`, string(envelope.Error.Details))
+		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7,"deniedCalls":[]}`, string(envelope.Error.Details))
+	})
+
+	t.Run("the envelope lists the calls that the proxy denied", func(t *testing.T) {
+		type deniedCall struct {
+			Kind   string `json:"kind"`
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Scope  string `json:"scope"`
+			Count  int    `json:"count"`
+		}
+
+		tests := []struct {
+			name   string
+			args   []string
+			reason string
+			code   int
+			denied []deniedCall
+		}{
+			{
+				"a plugin that exits after a denied call",
+				[]string{"checkmate", "--mode=call", "--path=/api/v2/users", "--code=3"},
+				"plugin_exit", 3,
+				[]deniedCall{{Kind: "scope", Method: "GET", Path: "/api/v2/users", Scope: "read:users", Count: 1}},
+			},
+			{
+				"a plugin that exits after an allowed call",
+				[]string{"checkmate", "--mode=call", "--path=/api/v2/clients", "--code=3"},
+				"plugin_exit", 3,
+				[]deniedCall{},
+			},
+			{
+				"a plugin that runs out of time after a denied call",
+				[]string{"checkmate", "scan", "--mode=call-sleep", "--path=/api/v2/clients"},
+				"plugin_timeout", 0,
+				[]deniedCall{{Kind: "scope", Method: "GET", Path: "/api/v2/clients", Scope: "read:clients", Count: 1}},
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				commands := fixtureCommands()
+				commands[1].Timeout = "4s"
+
+				r := newRunEnv(t, commands)
+				r.approve()
+
+				args := slices.Clone(test.args)
+
+				if test.reason == "plugin_timeout" {
+					args = append(args, "--marker="+filepath.Join(t.TempDir(), "pid"))
+				}
+
+				err := r.exec(args...)
+
+				require.Error(t, err)
+				assert.Equal(t, test.reason, errorReason(err))
+
+				envelope := buildErrorEnvelope(err)
+
+				var details struct {
+					PluginID    string       `json:"pluginId"`
+					Version     string       `json:"version"`
+					ExitCode    int          `json:"exitCode"`
+					DeniedCalls []deniedCall `json:"deniedCalls"`
+				}
+
+				require.NoError(t, json.Unmarshal(envelope.Error.Details, &details))
+				assert.Equal(t, pluginTestID, details.PluginID)
+				assert.Equal(t, "1.0.0", details.Version)
+				assert.Equal(t, test.code, details.ExitCode)
+				assert.Equal(t, test.denied, details.DeniedCalls)
+				assert.Contains(t, string(envelope.Error.Details), `"deniedCalls":[`, "the key is always a list")
+				assert.NotContains(t, string(envelope.Error.Details), `"deniedCalls":null`)
+			})
+		}
 	})
 
 	t.Run("the process exits with the code of the plugin", func(t *testing.T) {
@@ -1726,7 +1819,7 @@ func TestPluginRun_Results(t *testing.T) {
 				assert.Equal(t, "plugin", envelope.Error.Code)
 				assert.Equal(t, "plugin_exit", envelope.Error.Reason)
 				assert.Equal(t, "checkmate 1.0.0 exited with code "+test.code, envelope.Error.Message)
-				assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":`+test.code+`}`, string(envelope.Error.Details))
+				assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":`+test.code+`,"deniedCalls":[]}`, string(envelope.Error.Details))
 
 				// So does an agent.
 				messages.Reset()
@@ -1759,7 +1852,7 @@ func TestPluginRun_Results(t *testing.T) {
 		assert.Equal(t, "plugin_timeout", reason)
 		assert.Equal(t, "checkmate 1.0.0 did not finish within 4s and was stopped", err.Error())
 		assert.Less(t, time.Since(started), 30*time.Second)
-		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0"}`, string(buildErrorEnvelope(err).Error.Details))
+		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","deniedCalls":[]}`, string(buildErrorEnvelope(err).Error.Details))
 
 		if runtime.GOOS != "windows" {
 			assert.False(t, processAlive(waitForMarker(t, marker)), "the plugin must be gone")
@@ -2317,6 +2410,35 @@ func TestPluginError(t *testing.T) {
 
 	timeout := pluginError{err: errors.New("slow"), reason: "plugin_timeout", pluginID: pluginTestID, version: "1.0.0"}
 
+	t.Run("the denied calls are a list of the kinds of call", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			denied []proxy.DeniedCall
+			want   string
+		}{
+			{"no proxy ran", nil, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3}`},
+			{"nothing was denied", []proxy.DeniedCall{}, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3,"deniedCalls":[]}`},
+			{
+				"a scope was missing",
+				[]proxy.DeniedCall{{Kind: proxy.KindScope, Method: "GET", Path: "/api/v2/users", Scope: "read:users", Count: 2}},
+				`{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3,"deniedCalls":[{"kind":"scope","method":"GET","path":"/api/v2/users","scope":"read:users","count":2}]}`,
+			},
+			{
+				"Auth0 refused a call",
+				[]proxy.DeniedCall{{Kind: proxy.KindRefused, Method: "DELETE", Path: "/api/v2/clients/{id}", Status: 403, ErrorCode: "access_denied", Message: "Not allowed", Count: 1}},
+				`{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3,"deniedCalls":[{"kind":"refused","method":"DELETE","path":"/api/v2/clients/{id}","status":403,"errorCode":"access_denied","message":"Not allowed","count":1}]}`,
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				failed := pluginError{err: errors.New("it failed"), reason: "plugin_exit", pluginID: pluginTestID, version: "1.0.0", exitCode: 3, deniedCalls: test.denied}
+
+				assert.JSONEq(t, test.want, string(failed.ErrorDetails()))
+			})
+		}
+	})
+
 	assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0"}`, string(timeout.ErrorDetails()), "no exit code when the plugin did not exit")
 	assert.Equal(t, exitGeneric, exitCodeForError(timeout), "a failure of the CLI keeps the generic code")
 }
@@ -2338,11 +2460,13 @@ func TestPluginFailure(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := p.failure(test.err)
+			err := p.failure(test.err, nil)
 
 			var failed pluginError
 
 			require.ErrorAs(t, err, &failed)
+			assert.NotNil(t, failed.deniedCalls, "a run that was started always lists its denied calls")
+			assert.Empty(t, failed.deniedCalls)
 			assert.Equal(t, test.reason, failed.reason)
 			assert.Equal(t, test.code, failed.exitCode)
 			assert.Equal(t, pluginTestID, failed.pluginID)

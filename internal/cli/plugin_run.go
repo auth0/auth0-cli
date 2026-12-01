@@ -672,7 +672,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	}
 
 	if err != nil {
-		return p.failure(err)
+		return p.failure(err, gate.DeniedCalls())
 	}
 
 	return nil
@@ -864,10 +864,16 @@ func environment(cmd *cobra.Command, command plugins.Command, tenant string, pro
 }
 
 // failure turns how the plugin ended into the error of the command. The plugin
-// did not end well: err is not nil.
-func (p *pluginCommand) failure(err error) error {
+// did not end well: err is not nil. The denied calls are those of the proxy of the
+// run, which has ended, and go into the details of the error.
+func (p *pluginCommand) failure(err error, denied []proxy.DeniedCall) error {
 	name := plugins.NameOf(p.id)
-	failed := pluginError{err: err, pluginID: p.id, version: p.version}
+	failed := pluginError{err: err, pluginID: p.id, version: p.version, deniedCalls: denied}
+
+	// A run that was started always lists its denied calls, even none.
+	if failed.deniedCalls == nil {
+		failed.deniedCalls = []proxy.DeniedCall{}
+	}
 
 	if exit, ok := errors.AsType[*runner.ExitError](err); ok {
 		failed.reason, failed.exitCode = "plugin_exit", exit.Code
