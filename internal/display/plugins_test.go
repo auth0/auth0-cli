@@ -363,7 +363,64 @@ func TestPluginInfoView(t *testing.T) {
 		view := &pluginInfoView{PluginDetails{Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}}}
 
 		assert.JSONEq(t, `{"id":"","version":"","description":"","owner":{"team":"","bugs":""},"homepage":"","requires":"","platforms":null,
-			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[]}`, jsonOf(t, view))
+			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0,"secrets":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[],
+			"secrets":null,"removedFields":{"anywhere":null,"paths":null},"commands":null}`, jsonOf(t, view))
+	})
+
+	t.Run("the secret fields, the removed fields and the commands have rows", func(t *testing.T) {
+		details := full
+		details.Permissions = PluginPermissions{Scopes: 2, Hosts: 1, Secrets: 1}
+		details.Installed = &PluginInstalled{Version: "2.0.0", Verified: true}
+		details.Secrets = []plugins.SecretPermission{{Path: "$[*].options.bindPassword", Reason: "Binds to the directory."}}
+		details.RemovedFields = PluginRemovedFields{Anywhere: []string{"client_secret", "signing_key"}, Paths: []string{"$[*].options.bindPassword", "$.settings.token"}}
+		details.Commands = []PluginCommand{
+			{Name: "audit", ExitCodes: []plugins.ExitCode{{Code: 2, Meaning: "Nothing was found."}, {Code: 3, Meaning: "Findings were reported."}}},
+			{Name: "fix", Interactive: true, ExitCodes: []plugins.ExitCode{}},
+		}
+
+		rows := (&pluginInfoView{details}).KeyValues()
+
+		assert.Contains(t, rows, []string{"PERMISSIONS", "2 scopes, 1 host, 0 file paths, 0 environment variables, 1 secret field"})
+		assert.Contains(t, rows, []string{"SECRET FIELDS", "Experimental. The plugin can read these fields, which the CLI otherwise removes:\n$[*].options.bindPassword: Binds to the directory."})
+		assert.Contains(t, rows, []string{"REMOVED FIELDS", "client_secret, signing_key (at any depth)\n$[*].options.bindPassword, $.settings.token"})
+		assert.Contains(t, rows, []string{"COMMANDS", "audit\n  2  Nothing was found.\n  3  Findings were reported.\nfix (interactive)"})
+	})
+
+	t.Run("the commands say when the exit codes are not known", func(t *testing.T) {
+		const note = "Exit codes are shown once this version is installed."
+
+		details := full
+		details.Commands = []PluginCommand{{Name: "audit", ExitCodes: []plugins.ExitCode{}}}
+
+		// Installed at another version, not installed, and failed verification.
+		for _, installed := range []*PluginInstalled{full.Installed, nil, {Version: "2.0.0", Error: "changed"}} {
+			details.Installed = installed
+
+			assert.Contains(t, (&pluginInfoView{details}).KeyValues(), []string{"COMMANDS", "audit\n" + note})
+		}
+
+		details.Installed = &PluginInstalled{Version: "2.0.0", Verified: true}
+
+		assert.Contains(t, (&pluginInfoView{details}).KeyValues(), []string{"COMMANDS", "audit"})
+	})
+
+	t.Run("the text of the secret fields, the removed fields and the commands is cleaned", func(t *testing.T) {
+		details := full
+		details.Installed = &PluginInstalled{Version: "2.0.0", Verified: true}
+		details.Secrets = []plugins.SecretPermission{{Path: "$.a\x1b[31m", Reason: "Reads \x1b]0;title\x07it."}}
+		details.RemovedFields = PluginRemovedFields{Anywhere: []string{"name\x1b[2J"}, Paths: []string{"$.b\x1b[31m"}}
+		details.Commands = []PluginCommand{{Name: "run\x1b[31m", ExitCodes: []plugins.ExitCode{{Code: 2, Meaning: "Failed\x1b[0m."}}}}
+
+		for _, row := range (&pluginInfoView{details}).KeyValues() {
+			assert.NotContains(t, row[1], "\x1b", row[0])
+			assert.NotContains(t, row[1], "\x07", row[0])
+		}
+
+		r, stdout, _ := pluginRenderer("")
+		r.PluginInfo(details)
+
+		assert.NotContains(t, stdout.String(), "\x1b")
+		assert.Contains(t, stdout.String(), "Reads \xef\xbf\xbd]0;title\xef\xbf\xbdit.")
 	})
 
 	t.Run("the JSON object of an approval has its time", func(t *testing.T) {

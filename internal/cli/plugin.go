@@ -212,7 +212,9 @@ func infoPluginCmd(cli *cli) *cobra.Command {
 		Use:   "info <plugin>",
 		Args:  cobra.ExactArgs(1),
 		Short: "Show what a plugin is and what it asks to do",
-		Long: "Show the owner, requirements, platforms, permissions and versions of a plugin, whether it is installed, and the tenants where it is approved.\n\n" +
+		Long: "Show the owner, requirements, platforms, permissions and versions of a plugin, whether it is installed, and the tenants where it is approved. " +
+			"It also shows the secret fields that the plugin asks to read, the fields that the registry removes from responses, and the commands of the plugin.\n\n" +
+			"The exit codes of each command come from the plugin.json of the installed copy, so they are shown when the shown version is installed.\n\n" +
 			"The plugin can be given as `name`, `auth0/name` or `name@version`. Without a version, the latest one is shown.",
 		Example: `  auth0 plugin info checkmate
   auth0 plugin info auth0/checkmate
@@ -299,10 +301,17 @@ func buildPluginInfo(cmd *cobra.Command, cli *cli, svc *pluginService, index *re
 			Hosts:  len(record.Permissions.Hosts),
 			Files:  len(record.Permissions.Files),
 			Env:    len(record.Permissions.Env),
+
+			Secrets: len(record.Permissions.Secrets),
 		},
 		PermissionsHash: record.PermissionsHash,
 		Versions:        make([]display.PluginVersion, 0, len(records)),
 		ApprovedTenants: []display.PluginApproval{},
+		Secrets:         append([]plugins.SecretPermission{}, record.Permissions.Secrets...),
+		RemovedFields: display.PluginRemovedFields{
+			Anywhere: append([]string{}, index.SecretFields.Anywhere...),
+			Paths:    append([]string{}, index.SecretFields.Paths...),
+		},
 	}
 
 	if record.Engines != nil {
@@ -316,9 +325,13 @@ func buildPluginInfo(cmd *cobra.Command, cli *cli, svc *pluginService, index *re
 
 	view.Deprecated = pluginDeprecation(index, plugin.ID, record.Version)
 
-	if view.Installed, err = installedPluginView(cli, svc, plugin.ID); err != nil {
+	installed, err := installedPluginView(cli, svc, plugin.ID)
+	if err != nil {
 		return nil, err
 	}
+
+	view.Installed = installed.view
+	view.Commands = pluginCommandViews(record, installed.verified)
 
 	approved, err := svc.approvals.List(plugin.ID)
 	if err != nil {
@@ -336,18 +349,49 @@ func buildPluginInfo(cmd *cobra.Command, cli *cli, svc *pluginService, index *re
 	return view, nil
 }
 
-// installedPluginView describes the installed copy of a plugin, or returns nil
-// when it is not installed. A copy that fails verification is reported with the
-// reason and a warning, never hidden.
-func installedPluginView(cli *cli, svc *pluginService, id string) (*display.PluginInstalled, error) {
+// installedPlugin is the installed copy of a plugin as info shows it. The view is
+// nil when the plugin is not installed, and the verified copy is nil unless the
+// copy passed verification.
+type installedPlugin struct {
+	view     *display.PluginInstalled
+	verified *store.Verified
+}
+
+// pluginCommandViews lists the commands of a version. The exit codes are not in
+// the registry but in the plugin.json of an installed copy, so they are only
+// filled in when the verified copy is the shown version.
+func pluginCommandViews(record registry.VersionRecord, verified *store.Verified) []display.PluginCommand {
+	commands := make([]display.PluginCommand, 0, len(record.Commands))
+
+	for _, command := range record.Commands {
+		view := display.PluginCommand{Name: command.Name, Interactive: command.Interactive, ExitCodes: []plugins.ExitCode{}}
+
+		if verified != nil && verified.Version == record.Version && verified.Manifest != nil {
+			for _, declared := range verified.Manifest.Commands {
+				if declared.Name == command.Name {
+					view.ExitCodes = append(view.ExitCodes, declared.ExitCodes...)
+				}
+			}
+		}
+
+		commands = append(commands, view)
+	}
+
+	return commands
+}
+
+// installedPluginView describes the installed copy of a plugin, with an empty
+// view when it is not installed. A copy that fails verification is reported with
+// the reason and a warning, never hidden.
+func installedPluginView(cli *cli, svc *pluginService, id string) (installedPlugin, error) {
 	installed, err := svc.store.List()
 	if err != nil {
-		return nil, err
+		return installedPlugin{}, err
 	}
 
 	entry, ok := findInstalled(installed, id)
 	if !ok {
-		return nil, nil //nolint:nilnil // A plugin that is not installed has no installed copy to describe.
+		return installedPlugin{}, nil
 	}
 
 	verified, err := svc.store.Verify(id)
@@ -357,10 +401,13 @@ func installedPluginView(cli *cli, svc *pluginService, id string) (*display.Plug
 			cli.renderer.Warnf("Reinstall it with: auth0 plugin install %s", plugins.NameOf(id))
 		}
 
-		return &display.PluginInstalled{Version: entry.Active, Error: err.Error()}, nil
+		return installedPlugin{view: &display.PluginInstalled{Version: entry.Active, Error: err.Error()}}, nil
 	}
 
-	return &display.PluginInstalled{Version: verified.Version, Verified: true, PermissionsHash: verified.PermissionsHash}, nil
+	return installedPlugin{
+		view:     &display.PluginInstalled{Version: verified.Version, Verified: true, PermissionsHash: verified.PermissionsHash},
+		verified: &verified,
+	}, nil
 }
 
 // sortVersionRecords orders versions from the highest to the lowest.
@@ -625,7 +672,10 @@ func approvePluginCmd(cli *cli) *cobra.Command {
 
 			switch {
 			case errors.Is(err, approvals.ErrAgentMode), errors.Is(err, approvals.ErrNotInteractive):
-				return fmt.Errorf("only a person can approve a plugin. Run this in a terminal: %s", approveCommand(ref.ID, tenant))
+				return validationError{
+					err:    fmt.Errorf("only a person can approve a plugin. Run this in a terminal: %s", approveCommand(ref.ID, tenant)),
+					reason: "interactive_approval_required",
+				}
 			case errors.Is(err, approvals.ErrDeclined):
 				cli.renderer.Infof("%s was not approved for %s.", ref.ID, tenant)
 				return nil
