@@ -11,6 +11,8 @@ This page explains what a plugin can reach, what the CLI checks before every run
 
 The Auth0 CLI is the only supported way to start a plugin. It checks your approval and gives the plugin a proxy session. Running the plugin binary directly skips those checks and gives it no Auth0 access.
 
+Plugins are Experimental and ship in beta builds of the CLI, so the checks and file formats described here can change between releases.
+
 ## The short version
 
 - A plugin is a native program that runs as your user on your machine. The CLI controls which Auth0 calls it can make, but it does not run the plugin in a sandbox.
@@ -69,6 +71,7 @@ Nothing is unpacked or made executable until its SHA-256 hash matches the signed
 - Downloads come only from `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, over HTTPS on port 443. The CLI checks the host again on every redirect.
 - The download size is capped. The default cap is 256 MiB, and the index can set a different one.
 - An archive must hold exactly two files: the executable, named after the plugin (`checkmate`, or `checkmate.exe` on Windows), and `plugin.json`. Directories, links, duplicate names and names with path separators or `..` are refused.
+- A plugin name that Windows keeps for a device, such as `con`, `nul`, `com1` or `lpt1`, is refused on every system, because the name is also a directory name in the plugin store.
 - `plugins.lock.json` records the hash of the executable, the hash of `plugin.json`, the hash of the archive, the permissions hash, the active version and the pin. It is written with mode `0600`.
 - Before every run the CLI hashes the executable and `plugin.json`. It also refuses a file that is a symlink, a file with more than one hard link, or a directory on the path that anyone else can write to. On Windows the CLI skips the mode and link checks, because Windows uses access control lists instead.
 
@@ -78,9 +81,9 @@ If you see a message that the installed copy "no longer matches what was verifie
 
 Before a plugin first runs on a tenant, a person has to approve its permissions for that tenant. The approval is recorded in `approvals.json`, with mode `0600`.
 
-- An approval is keyed to the tenant, the plugin and a hash of the permissions: the scopes, hosts, files, environment variables, and each command's name and whether it is interactive. The version is not part of the key. A new release with the same permissions does not ask again.
+- An approval is keyed to the tenant, the plugin and a hash of the permissions: the scopes with their reasons and whether each is optional, the hosts, files and environment variables, and each command's name and whether it is interactive. The version is not part of the key. A new release with the same permissions does not ask again.
 - A release with different permissions asks again. The update screen shows only what changed, and the old version stays active until the person approves.
-- Only a person at a terminal can approve. Agent mode, `--no-input` and a session without a terminal all refuse to approve. `auth0 plugin approve` refuses in agent mode too.
+- Only a person at a terminal can approve, and the prompt is shown only there. Agent mode, `--no-input` and a session without a terminal all refuse to approve. `auth0 plugin approve` refuses in agent mode too.
 - CI can pin the permissions hash with `AUTH0_CLI_PLUGIN_APPROVALS`, for example `auth0/checkmate@sha256:<hash>`. A pin is read strictly and held in memory for the run. The CLI never writes a pin to disk.
 - Logging out of a tenant deletes that tenant's approvals before it removes the tenant. Uninstalling a plugin deletes its approvals on every tenant.
 
@@ -93,9 +96,9 @@ The proxy denies every call unless all of these hold:
 - The path is already in canonical form, which means one plain spelling of the path, and it starts with `/api/v2`. The proxy never repairs a path. A path with dot segments (`.` or `..` between slashes), encoded slashes (`%2F`), encoded dots (`%2E`) or other escapes is refused with `bad_request`. A canonical path outside `/api/v2` returns `forbidden_path`.
 - The method is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`. Any other method returns `method_not_allowed`.
 - The endpoint is in the scope table in the signed index. An endpoint that is not in the table returns `no_scope_rule`. For a linked build in dev mode, the table is the rules of its dev policy.
-- One of the scopes that allow the endpoint is among the scopes of the command you ran. If none is, the proxy returns a 403 with `insufficient_scope` and names the scope to add.
+- One of the scopes that allow the endpoint is among the scopes of the command you ran. A rule lists scopes in `anyOf`, and it can list field scopes, which allow only the endpoints that list them. If none is declared, the proxy returns a 403 with `insufficient_scope` and names the scope to add.
 
-The scopes come from the command that runs, not from the whole plugin. The consent screen shows the union of all commands, but a call to one command cannot use the scopes of another.
+The scopes come from the command that runs, not from the whole plugin. The consent screen shows the union of all commands, but a call to one command cannot use the scopes of another. An optional scope is declared like any other, so the proxy allows its calls. If the login does not have it, Auth0 refuses the call, see below.
 
 Other protections on the proxy:
 
@@ -104,17 +107,22 @@ Other protections on the proxy:
 - The proxy does not follow redirects. A redirect from the tenant returns `upstream_redirect`.
 - The proxy refreshes an expired token at most three times in one run.
 - A user login cannot be renewed silently. The proxy returns `session_expired` and tells the plugin, and you, to run `auth0 login`.
+- A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. Any other 4xx answer, including a 403 with another code and a 429, is passed through and is reported as a refusal that is not a scope problem. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
 
 ## Secret fields are removed
 
-Before a response reaches the plugin, the proxy removes every field whose name is in the secret list from the signed index. The match ignores case, and it works at any depth in the JSON. A client secret, for example, is removed even when the plugin asks for it by name. The list lives in the index, so it can grow without a CLI release. A linked build in dev mode uses the built-in names plus the ones in its dev policy.
+Before a response reaches the plugin, the proxy removes the members that the signed index lists as secret. The index lists them in two ways, in the `secretFields` of format version 2. `anywhere` holds names that are removed at any depth in the JSON, and the match ignores case. A client secret, for example, is removed even when the plugin asks for it by name. `paths` holds patterns that point at one place in the response, such as `$[*].options.bindPassword`, for names that are harmless in most places and secret in one. The lists live in the index, so they can grow without a CLI release.
+
+A member is removed with its value and is not set to `null`. The proxy tells the plugin which fields it removed in the response header `X-Auth0-CLI-Stripped`, as a sorted list of names without duplicates. The header holds names only, never values or paths, with at most 20 names, and the proxy never sends it to the tenant. A plugin can use it to tell a field that was removed on purpose from a field that is missing for another reason.
+
+A linked build in dev mode uses the built-in names plus the ones in its dev policy, in the same two forms.
 
 ## Dev mode and the dev policy
 
 A plugin that an author links with `auth0 plugin dev link` is a local build that is in no registry, so there is no signed scope table for it. In dev mode (`AUTH0_CLI_PLUGIN_DEV_MODE=true`), the CLI reads a local `dev-policy.json` instead. The file sits next to `plugin.json`, or it is the file that was given with `--policy`. It holds the rules that say which Management API calls each scope allows, and optional extra secret field names.
 
 - The plugin author writes the rules, so in dev mode the author defines what each declared scope allows. The file is not signed.
-- The proxy applies the rules in the same way as the rules of the registry. A call that no rule matches is denied, and the built-in secret fields (`client_secret`, `signing_keys`, `encryption_key` and `private_key`) are always removed. The file can add field names but cannot remove these.
+- The proxy applies the rules in the same way as the rules of the registry. A call that no rule matches is denied, and the built-in secret fields (`client_secret`, `signing_keys`, `encryption_key` and `private_key`) are always removed. The file can add names and paths but cannot remove these.
 - There is no permissive default. A linked build with no dev policy at the path its link uses, or with a file that cannot be used, does not run. When the link was made with `--policy <file>`, that file is the dev policy instead of `dev-policy.json`.
 - The approval of a linked build covers the exact bytes of the file as well as the permissions in `plugin.json`. A change to the file, including one that the plugin makes itself, stops the next run until a person approves it again. A valid edit gives `plugin_not_approved`, and an edit that makes the file unusable gives `plugin_dev_policy_invalid` first.
 - `auth0 plugin approve` prints every rule of the file before it asks, and warns about rules that match any resource and about rules that let read scopes make a write call. This is how the person who approves sees what the build can do.
@@ -143,7 +151,7 @@ Each command has a timeout. The default is 10 minutes, and the manifest can set 
 - An interactive command stays in the CLI's process group, so the terminal keeps working. On macOS and Linux a timeout then stops only the plugin process itself.
 - The proxy closes after every run, including a failed one, and its secret and certificate stop working at that point.
 
-A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`, and the CLI exits 1, or 130 when you pressed Ctrl-C.
+A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`. The CLI exits 1 after a timeout, and 130 when you pressed Ctrl-C. A second Ctrl-C does not wait for the 5 seconds. The CLI kills every running plugin and everything it started, and exits at once. A plugin that exits by itself with a non-zero code ends with `plugin_exit`, and the CLI exits with the same code.
 
 ## What a plugin cannot do
 

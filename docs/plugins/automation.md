@@ -80,13 +80,25 @@ For example, a command that does not declare agent mode fails like this:
 {"error":{"code":"usage","reason":"plugin_output_unsupported","message":"auth0 checkmate env does not support agent mode (turn it off with --agent-mode=false), because its manifest does not declare output.agentMode"}}
 ```
 
-When a plugin starts and then fails, the error has the code `plugin`, and `details` names the plugin and its version. If the plugin exited by itself, `details.exitCode` holds its exit code, and the reason is `plugin_exit`. A plugin that runs past its timeout is stopped along with its child processes, and it fails with `plugin_timeout`:
+When a plugin starts and then fails, the error has the code `plugin`, and `details` names the plugin and its version. If the plugin exited by itself, the reason is `plugin_exit` and `details.exitCode` holds its exit code. The CLI exits with that same code, see [Exit codes](#exit-codes):
 
 ```json
-{"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 5s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0"}}}
+{"error":{"code":"plugin","reason":"plugin_exit","message":"checkmate 1.0.0 exited with code 3","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":3,"deniedCalls":[]}}}
 ```
 
-In agent mode the CLI does not print the line about denied API calls. A failed run carries that line in `details.deniedCalls` instead.
+A plugin that runs past its timeout is stopped along with its child processes, and it fails with `plugin_timeout`. For a failure that is not an exit of the plugin, `details.exitCode` is the code that the CLI exits with:
+
+```json
+{"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 5s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}}}
+```
+
+In agent mode the CLI does not print the line about denied API calls. A failed run carries those calls in `details.deniedCalls` instead. Each entry has a `kind`, the `method` and `path` of the call, and a `count`. A `scope` entry is a call that the proxy denied, or that Auth0 refused because the login lacks a scope, and it names the `scope` that would have allowed it. A `refused` entry is any other 4xx answer of Auth0, with its `status`, `errorCode` and `message`, which declaring a scope does not fix. The list is empty when nothing was denied, and the key is missing when no proxy ran. This is what an agent needs to tell a missing scope from a refusal of Auth0:
+
+```json
+{"kind":"scope","method":"GET","path":"/api/v2/users","scope":"read:users","count":1}
+```
+
+See [Building a plugin](building.md#denied-calls) for every field.
 
 If you type the name of a plugin that is in the registry but not installed, the CLI returns the install command as data:
 
@@ -96,11 +108,11 @@ If you type the name of a plugin that is in the registry but not installed, the 
 
 ### Finding plugin commands
 
-`auth0 commands --json` lists plugin commands next to the core ones. A plugin command has `"source": "plugin"`, its `pluginId` and `pluginVersion`, the `requiredScopes` of the command, and an `output` object. The `output` object says which of `json`, `csv` and `agentMode` the command supports. An agent can pick a command and check which flags it may use without parsing the help text.
+`auth0 commands --json` lists plugin commands next to the core ones. A plugin command has `"source": "plugin"`, its `pluginId` and `pluginVersion`, the `requiredScopes` of the command, and an `output` object. The `output` object says which of `json`, `csv` and `agentMode` the command supports. A nested command such as `auth0 checkmate report show` is listed below its parent, and a parent that has no command of its own is listed without `runnable`. With `--detailed`, each command also lists its flags with their `type` and, when the manifest has them, their `default`, `enum` and `required` values. The CLI shows these values and does not check them before the plugin starts. An agent can pick a command and see which flags it may use without parsing the help text.
 
 ## Exit codes
 
-The exit code is `0` on success and `1` on any failure, so scripts that only test for zero keep working. The one exception is an interrupt. When you stop the CLI with Ctrl-C, it exits with `130`. The kind of failure is in the error object, not in the exit code. When a plugin fails, its own exit code is in `details.exitCode`, and the CLI still exits with `1`.
+The CLI exits with `0` on success. When a plugin exits with a non-zero code, `auth0` exits with the same code, so a script can tell the failures of a plugin apart. A code that cannot be used as an exit code, one above 255 or a negative one, is mapped into the range 1 to 255, so a failure never turns into `0`. Every other failure exits with `1`. The one exception is an interrupt. When you stop the CLI with Ctrl-C, it exits with `130`. The kind of failure is in the error object. A script that needs to tell a failure of the plugin from a failure of the CLI reads `code` and `reason`, and the exit code of the plugin is also in `details.exitCode`.
 
 ## Approve a plugin in CI
 

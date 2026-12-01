@@ -15,7 +15,7 @@ In a terminal, the CLI prints the message under a heading. With `--json`, `--jso
 {"error":{"code":"validation","reason":"plugin_registry_unavailable","message":"..."}}
 ```
 
-The exit code is `1` for every failure, except an interrupt, which exits with `130`. See [Agent mode and automation](automation.md) for the error object and its `details`.
+A plugin that fails by itself passes its own exit code on: when it exits with a code from 1 to 255, `auth0` exits with the same code. Every other failure exits with `1`, and an interrupt exits with `130`. See [Agent mode and automation](automation.md#exit-codes) for the error object and its `details`.
 
 Some errors have no reason. They show `"code":"unknown"` and `"reason":"unclassified"`, and the message names the cause. Those errors are listed under [Install and update](#install-and-update) and [Other messages](#other-messages).
 
@@ -164,9 +164,9 @@ When the plugin starts and then fails, the error has the code `plugin`. The reas
 
 | Reason | What it means | What to do |
 | --- | --- | --- |
-| `plugin_exit` | The plugin exited with a code other than zero. The message shows the code, and agents get it as `details.exitCode`. | Read what the plugin printed. The plugin's owner explains its exit codes. |
+| `plugin_exit` | The plugin exited with a code other than zero. The CLI exits with the same code. The message shows the code, and agents get it as `details.exitCode`. A code that is above 255 or negative is mapped into 1 to 255. | Read what the plugin printed. The plugin's owner explains its exit codes. |
 | `plugin_timeout` | The plugin ran longer than its timeout, and the CLI stopped it along with its child processes. | Run it again. If the task is long, ask the plugin's owner about the timeout. |
-| `plugin_interrupted` | You interrupted the run, for example with Ctrl-C. | None. |
+| `plugin_interrupted` | You interrupted the run, for example with Ctrl-C, and the CLI exits with `130`. A second Ctrl-C does not wait for the plugin to stop. It kills the plugin and everything it started. | None. |
 | `plugin_start_failed` | The CLI could not start the plugin. The message has the cause. | Reinstall the plugin. If it persists, report it with the full message. |
 
 If the CLI printed that the proxy denied API calls, the plugin asked for something that its manifest does not declare:
@@ -175,7 +175,19 @@ If the CLI printed that the proxy denied API calls, the plugin asked for somethi
  ▸    Plugin auth0/checkmate: 2 API calls were denied (read:users for GET /api/v2/users, GET /oauth/token). Review permissions.scopes in plugin.json.
 ```
 
-The plugin may still have finished. The line is written for the plugin's author, so pass it to the owner listed as `OWNER` in `auth0 plugin info`. The line can also say that Auth0 refused calls because your session lacks a scope. In that case, run the `auth0 login` command that the install warning gave you, with the scopes it lists.
+The plugin may still have finished. The line is written for the plugin's author, so pass it to the owner listed as `OWNER` in `auth0 plugin info`. In agent mode the line is not printed, and a failed run lists the same calls in `details.deniedCalls`. With `--json` the line is still printed, and `details.deniedCalls` has the same calls.
+
+The line can also say that Auth0 refused calls because your session lacks a scope. In that case, run the `auth0 login` command that the install warning gave you, with the scopes it lists.
+
+### Calls that Auth0 refused
+
+A call can also fail because Auth0 answered it with an error, and a scope does not fix that. The summary then has a second sentence, and the failed run lists the call with `kind` `refused` in `details.deniedCalls`:
+
+```text
+ ▸    Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients/abc: 404 <errorCode>, "<message>").
+```
+
+The proxy tells two kinds of 403 apart. A 403 with the error code `insufficient_scope` is about scopes. Either the proxy denied the call because the command did not declare the scope, or Auth0 refused it because your login does not have the scope. Any other 403, and a 401, reaches the plugin as it is and is listed in the summary as refused by Auth0, with the message of Auth0 that says what is wrong. Any other 4xx answer of Auth0, such as a 404 for something the tenant does not have or a 429 for too many requests, also reaches the plugin as it is, but it is a normal answer that the plugin handles and is not listed. Wait and run again for a 429. For a refusal, the plugin's owner can help.
 
 ## Author commands
 
@@ -187,7 +199,11 @@ These reasons come from the commands under `auth0 plugin dev`. All of them need 
 | `plugin_create_invalid` | `plugin dev create` was given a value it cannot use. The message names it. |
 | `plugin_link_invalid` | A link cannot be made, or the linked build cannot be used. The message says why, and names the `validate` and `unlink` commands. A dev policy that cannot be used, or a `--policy` file that is missing, gives this reason when you link. |
 | `plugin_not_linked` | `plugin dev unlink` named a plugin that is not linked. The message lists the linked plugins, or says that none are linked. |
-| `plugin_manifest_invalid` | `plugin dev validate` found problems in `plugin.json` or in `dev-policy.json`. The `details` object has a `problems` list, and each entry has the `path` of the field or file and a `message`. With `--json`, the command also prints the same list on stdout, next to `valid`. |
+| `plugin_manifest_invalid` | `plugin dev validate`, `plugin dev record` or `plugin dev policy generate` found problems in `plugin.json` or in `dev-policy.json`. The `details` object has a `problems` list, and each entry has the `path` of the field or file and a `message`. With `--json`, `validate` also prints the same list on stdout, next to `valid`. |
+| `plugin_scope_table_unavailable` | `plugin dev policy generate` has no copy of the scope table of the registry. It makes no network call, so refresh the index first with `auth0 plugin search`. A build that has no trusted registry root cannot do that, so write the file by hand. |
+| `plugin_policy_exists` | `plugin dev policy generate` found a `dev-policy.json` and did not replace it. Pass `--force` to replace it. |
+| `plugin_policy_empty` | None of the scopes that the plugin declares allows a call in the scope table, so there is nothing to write. Declare the scopes of the calls the plugin makes. |
+| `plugin_policy_invalid` | The rules that `plugin dev policy generate` built did not pass the checks that a link and a run make, so nothing was written. |
 
 ### A linked plugin and its dev policy
 
@@ -201,12 +217,12 @@ A linked build does not use the registry. It runs against the `dev-policy.json` 
  ▸    Checkmate 0.1.0 was not run, because its dev policy cannot be used: there is no dev policy at /home/you/checkmate/dev-policy.json. Create a dev-policy.json next to plugin.json, or give the file with: auth0 plugin dev link --policy <file>
 ```
 
-Create the file, or link again with `--policy <file>`. `auth0 plugin dev create` writes a starter file for a new project.
+Create the file, or link again with `--policy <file>`. `auth0 plugin dev create` writes a starter file for a new project, and `auth0 plugin dev policy generate` writes one from the scope table of the registry, see [Generate the dev policy](building.md#generate-the-dev-policy).
 
 **`plugin_dev_policy_invalid`.** The file exists, but the CLI refuses it. The message names the file and the cause. The file is read strictly, so check for these:
 
-- An unknown key, a repeated key, or a field name with the wrong case. The names are `rules`, `method`, `path`, `anyOf` and `secretFields`.
-- An empty or `null` `secretFields`. Leave the key out instead.
+- An unknown key, a repeated key, or a field name with the wrong case. The names of a rule are `method`, `path`, `anyOf` and `fieldScopes`, and the names of the file are `rules` and `secretFields`.
+- An empty or `null` `secretFields`. Leave the key out instead. When `secretFields` is an object, the only keys are `anywhere` and `paths`, and a path must follow the grammar in [Secret fields by path](building.md#secret-fields-by-path).
 - More than one JSON document in the file, or a file over 1 MiB, or a file that is not a regular file.
 - No rule at all. The file needs at least one rule.
 - A rule or a secret field name that the registry would refuse.
