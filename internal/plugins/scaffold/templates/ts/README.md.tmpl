@@ -38,7 +38,7 @@ auth0 __PLUGIN_NAME__ report show --client-id <id>
 
 - **Scopes.** Each scope under `permissions.scopes` is an object with a `name`, a `reason` and an optional `optional` flag, for example `{ "name": "read:clients", "reason": "Reads clients through the Management API to run the example check." }`. The reason is what a person reads when they approve the plugin, so say what the command does with the scope. A changed reason or `optional` value needs a new `auth0 plugin approve __PLUGIN_NAME__`. The CLI proxy refuses every call that needs a scope the command did not declare, and the plugin then says which scope is missing. The sample commands need `read:clients`.
 - **Flags.** A flag has a `name`, a `type` and a `description`, and may have a `default`, an `enum` of allowed values and `required`. A required flag has no default. The CLI shows them in its help, completion and agent schema, but it does not apply or check them: the plugin applies the default and rejects a value that is not allowed. The sample `--format` flag (default `table`, allowed `table` and `json`) and the required `--client-id` flag of `report show` do this.
-- **Exit codes.** `exitCodes` lists the codes a command can end with and what each means, such as 1 for a failed command, 2 for input that was not valid and 3 for a check that found a problem. It is documentation that shows in help and the agent schema, and it is not part of approval.
+- **Exit codes.** `exitCodes` lists the codes a command can end with and what each means, such as 1 for a failed command, 2 for input that was not valid and 3 for a check that found a problem. It is documentation. It shows in `auth0 plugin info` for the installed version, in the help of the command under "Exit codes:", and in `auth0 commands --json --detailed`. It is not part of approval.
 - **Nested commands.** A command name can have up to three words, such as `report show`, which runs as `auth0 __PLUGIN_NAME__ report show`. The list stays flat: every entry has its own flags, scopes and timeout. A name can be the start of another name, and a parent without an entry only lists its children in help. The plugin gets the words of the name as its first arguments.
 
 __DEV_POLICY_SECTION__
@@ -79,6 +79,7 @@ The CLI sets these for every run. Only `src/lib/env.ts` reads them.
 | `AUTH0_PLUGIN_MANAGEMENT_TOKEN` | A secret for this run that lets the plugin use the proxy |
 | `AUTH0_PLUGIN_JSON`, `AUTH0_PLUGIN_JSON_COMPACT` | `true` when the user asked for JSON output (agent mode turns it on) |
 | `AUTH0_PLUGIN_TENANT` | The tenant the run is for |
+| `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the command that the session has, separated by spaces. It is advice: unset when the CLI does not know them, and empty when the session has none of them. The starter does not read it |
 | `NODE_EXTRA_CA_CERTS` | The certificate of the proxy, which Bun trusts without code |
 
 ## Releasing

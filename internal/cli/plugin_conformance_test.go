@@ -191,7 +191,7 @@ func conformanceOutput() *plugins.Output {
 }
 
 // conformanceCommands returns a plugin whose root command reads clients and
-// that has a command that reads users.
+// documents its exit codes, and that has a command that reads users.
 func conformanceCommands() []plugins.Command {
 	return []plugins.Command{
 		{
@@ -199,6 +199,11 @@ func conformanceCommands() []plugins.Command {
 			Description: "Check a tenant",
 			Output:      conformanceOutput(),
 			Permissions: fixturePermissions([]string{"read:clients"}),
+			ExitCodes: []plugins.ExitCode{
+				{Code: 255, Meaning: "The plugin crashed."},
+				{Code: 1, Meaning: "The check failed."},
+				{Code: 3, Meaning: "The check found a problem."},
+			},
 		},
 		{
 			Name:        "scan",
@@ -377,6 +382,34 @@ func TestConformance(t *testing.T) {
 				assert.Equal(t, pluginTestID, details.PluginID)
 			})
 		}
+	})
+
+	t.Run("Declared exit codes show in help, sorted, and in commands --json --detailed, and a command without them shows none", func(t *testing.T) {
+		r, _ := newConformanceEnv(t, conformanceCommands(), nil)
+
+		require.NoError(t, r.exec(pluginTestBin, "--help"))
+
+		help := r.stdout.String()
+
+		assert.Contains(t, help, "Exit codes:\n  1    The check failed.\n  3    The check found a problem.\n  255  The plugin crashed.", help)
+		assert.False(t, r.started())
+
+		require.NoError(t, r.exec(pluginTestBin, "scan", "--help"))
+		assert.NotContains(t, r.stdout.String(), "Exit codes", "scan declares no exit codes")
+
+		nodes := r.commandNodes(t, true)
+
+		root, found := nodeAt(nodes, "auth0 "+pluginTestBin)
+		require.True(t, found)
+		assert.Equal(t, []commandExitCode{
+			{Code: 1, Meaning: "The check failed."},
+			{Code: 3, Meaning: "The check found a problem."},
+			{Code: 255, Meaning: "The plugin crashed."},
+		}, root.ExitCodes)
+
+		scan, found := nodeAt(nodes, "auth0 "+pluginTestBin+" scan")
+		require.True(t, found)
+		assert.Empty(t, scan.ExitCodes)
 	})
 
 	t.Run("Declared flag default and enum show in help, completion and agent schema; dev validate rejects a bad default or enum", func(t *testing.T) {
@@ -566,6 +599,7 @@ func TestConformance(t *testing.T) {
 			assert.Zero(t, logins, "installing does not open a session")
 			assert.Contains(t, out, "The plugin can use 1 optional scope that your login lacks, and it works without it:")
 			assert.NotContains(t, out, "The plugin asks for", "the missing scope is not a gap")
+			assert.NotContains(t, out, "Your login lacks", "the missing scope is not a gap")
 			assert.NotContains(t, out, "denied")
 		})
 
@@ -727,17 +761,95 @@ func TestConformance(t *testing.T) {
 	})
 
 	t.Run("Granted scopes reach the environment, and are absent when unknown", func(t *testing.T) {
-		r, _ := newConformanceEnv(t, conformanceCommands(), nil)
+		// The command declares two scopes in an order that is not sorted.
+		commands := []plugins.Command{{
+			Name:        pluginTestBin,
+			Description: "Check a tenant",
+			Permissions: fixturePermissions([]string{"read:users", "read:clients"}),
+		}}
 
-		require.NoError(t, r.exec(pluginTestBin))
+		tests := []struct {
+			name    string
+			token   string
+			want    string
+			present bool
+		}{
+			{"a token that is not a JWT leaves the variable unset", "session-token-1", "", false},
+			{"a token without a scope claim leaves the variable unset", syntheticToken(t, map[string]any{"sub": "user"}), "", false},
+			{"the sorted scopes that the command declared and the session has", syntheticToken(t, map[string]any{"scope": "read:logs read:users delete:clients read:clients"}), "read:clients read:users", true},
+			{"only the declared scope that the session has", syntheticToken(t, map[string]any{"scope": "read:logs read:users"}), "read:users", true},
+			{"known scopes with none of the declared ones give an empty variable", syntheticToken(t, map[string]any{"scope": "read:logs delete:clients"}), "", true},
+		}
 
-		env := r.report(t).Env
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				r, _ := newConformanceEnv(t, commands, nil)
+				r.Token = test.token
 
-		assert.NotContains(t, env, "AUTH0_PLUGIN_GRANTED_SCOPES", "a session whose scopes are not known leaves the variable unset")
+				require.NoError(t, r.exec(pluginTestBin))
 
-		// Nothing in the runner or the command layer sets the variable yet, so the
-		// half of this case that a granted session fills in cannot be proven here.
-		t.Skip("AUTH0_PLUGIN_GRANTED_SCOPES is not implemented in this tree: the design (D5) is not approved yet")
+				env := r.report(t).Env
+
+				if !test.present {
+					assert.NotContains(t, env, "AUTH0_PLUGIN_GRANTED_SCOPES")
+				} else {
+					require.Contains(t, env, "AUTH0_PLUGIN_GRANTED_SCOPES")
+					assert.Equal(t, test.want, env["AUTH0_PLUGIN_GRANTED_SCOPES"])
+				}
+
+				for name, value := range env {
+					assert.NotContains(t, value, test.token, "the session token is not in %s", name)
+				}
+			})
+		}
+	})
+
+	t.Run("A command that keeps a secret field gets it, and its sibling does not", func(t *testing.T) {
+		const upstream = `{"name":"db","client_secret":"top-secret","options":{"bindPassword":"bind-secret"}}`
+
+		keeping := fixturePermissions([]string{"read:connections"})
+		keeping.Secrets = []plugins.SecretPermission{{Path: "$.options.bindPassword", Reason: "Compares the bind password."}}
+
+		commands := []plugins.Command{
+			{Name: pluginTestBin, Description: "Check a tenant", Permissions: keeping},
+			{Name: "other", Description: "Check another thing", Permissions: fixturePermissions([]string{"read:connections"})},
+		}
+
+		answers := map[string]conformanceAnswer{"/api/v2/connections/con_1": {status: http.StatusOK, body: upstream}}
+
+		secretFields := func(builder *registrytest.IndexBuilder) {
+			builder.SetSecretFields(registry.SecretFields{
+				FormatVersion: registry.SecretFieldsFormatVersion,
+				Anywhere:      []string{"client_secret"},
+				Paths:         []string{"$.options.bindPassword"},
+			})
+		}
+
+		t.Run("the command that declared it gets the value and the header does not name it", func(t *testing.T) {
+			r, _ := newConformanceEnv(t, commands, answers, secretFields)
+
+			require.NoError(t, r.callAs("/api/v2/connections/con_1", pluginTestBin))
+
+			seen := r.observed(t)
+
+			assert.Equal(t, http.StatusOK, seen.Status)
+			assert.Contains(t, seen.Body, `"bindPassword":"bind-secret"`)
+			assert.NotContains(t, seen.Body, "top-secret", "what it did not declare is still removed")
+			assert.Equal(t, []string{"client_secret"}, seen.Header.Values("X-Auth0-CLI-Stripped"))
+		})
+
+		t.Run("its sibling gets it removed and named in the header", func(t *testing.T) {
+			r, _ := newConformanceEnv(t, commands, answers, secretFields)
+
+			require.NoError(t, r.callAs("/api/v2/connections/con_1", pluginTestBin, "other"))
+
+			seen := r.observed(t)
+
+			assert.Equal(t, http.StatusOK, seen.Status)
+			assert.NotContains(t, seen.Body, "bind-secret")
+			assert.NotContains(t, seen.Body, "top-secret")
+			assert.Equal(t, []string{"bindPassword,client_secret"}, seen.Header.Values("X-Auth0-CLI-Stripped"))
+		})
 	})
 
 	t.Run("Agent mode shows denied calls", func(t *testing.T) {
