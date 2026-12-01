@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
@@ -1119,7 +1120,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		Interactive: command.Interactive,
 	})
 
-	if summary := gate.Summary(); summary != "" {
+	if summary := warningSummary(gate, c.renderer.MessageWriter); summary != "" {
 		c.renderer.Warnf("%s", summary)
 	}
 
@@ -1128,6 +1129,24 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	}
 
 	return nil
+}
+
+// summarizer is what the proxy has to say about the calls it denied.
+type summarizer interface {
+	SummaryAt(width int) string
+}
+
+// warningSummary returns the summary of the denied calls for the warning that
+// ends a run. It is wrapped to the terminal that the warning goes to, less the
+// prefix of the warning. The lines after the first are indented under the text of
+// the first, because Warnf prefixes only the first line.
+func warningSummary(gate summarizer, w io.Writer) string {
+	width := plugins.TextWidth(w)
+	if width > 0 {
+		width -= warnPrefixCells
+	}
+
+	return strings.ReplaceAll(gate.SummaryAt(width), "\n", "\n"+strings.Repeat(" ", warnPrefixCells))
 }
 
 // keepSecrets returns the policy with the secret fields that the command asked to
