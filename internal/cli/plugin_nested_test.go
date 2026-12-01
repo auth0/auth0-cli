@@ -216,6 +216,42 @@ func TestPluginRun_NestedCommandArguments(t *testing.T) {
 	}
 }
 
+func TestPluginRun_DoubleDashIsVerbatim(t *testing.T) {
+	// The flag x is a flag of scan secrets and not of scan, and unknownbool is the
+	// flag of no command at all. The root command declares JSON output, so the
+	// flag --json of the CLI is one it can read.
+	commands := nestedFixtureCommands()
+	commands[0].Output = &plugins.Output{JSON: true}
+
+	r := newRunEnv(t, commands)
+	r.approve()
+
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"an unknown flag before it, and a command name after it", []string{"checkmate", "--unknownbool", "--", "scan"}, []string{"--unknownbool", "--", "scan"}},
+		{"a command name right after the plugin", []string{"checkmate", "--", "scan"}, []string{"--", "scan"}},
+		{"a command name below a command that runs, after flags and a double dash", []string{"checkmate", "scan", "--x", "1", "--", "secrets", "--y"}, []string{"scan", "--x", "1", "--", "secrets", "--y"}},
+		{"a flag of the CLI after it", []string{"checkmate", "scan", "--", "--json"}, []string{"scan", "--", "--json"}},
+		{"a flag of the CLI before it is read", []string{"checkmate", "--json", "--", "scan"}, []string{"--", "scan"}},
+		{"a command name that is a command of the command that runs", []string{"checkmate", "scan", "--", "secrets"}, []string{"scan", "--", "secrets"}},
+		{"a flag of the plugin and a command name after it", []string{"checkmate", "--validators=a", "--", "report", "show"}, []string{"--validators=a", "--", "report", "show"}},
+		{"a flag of the plugin that has no value before it", []string{"checkmate", "--validators", "--", "scan"}, []string{"--validators", "--", "scan"}},
+		{"a second double dash", []string{"checkmate", "--", "scan", "--", "x"}, []string{"--", "scan", "--", "x"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, r.exec(test.args...))
+
+			assert.Equal(t, test.want, r.report(t).Args)
+			assert.Equal(t, 1, r.logins)
+		})
+	}
+}
+
 func TestPluginRun_NestedCommandsOnlyHaveTheirOwnScopes(t *testing.T) {
 	r := newRunEnv(t, nestedFixtureCommands())
 	r.approve()

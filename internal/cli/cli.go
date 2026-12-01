@@ -77,6 +77,10 @@ type cli struct {
 	// plugin ID, see registerPluginCommands.
 	shadowedPlugins map[string]string
 
+	// DoubleDashGuarded is set when guardDoubleDash added a second bare "--" that
+	// the pre-run hook of a plugin command has to take out again.
+	doubleDashGuarded bool
+
 	Config config.Config
 }
 
