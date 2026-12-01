@@ -13,6 +13,7 @@ import (
 
 	"github.com/auth0/auth0-cli/internal/config"
 	"github.com/auth0/auth0-cli/internal/display"
+	"github.com/auth0/auth0-cli/internal/plugins/proxy"
 )
 
 // The machine-readable failure class (usage, auth, not_found, ...) Is carried by
@@ -122,6 +123,11 @@ type pluginError struct {
 	// ExitCode is the code the plugin exited with, or zero when it did not exit by
 	// itself.
 	exitCode int
+
+	// DeniedCalls are the calls that the proxy denied or Auth0 refused during the
+	// run. It is nil when no proxy ran, and then the details have no list of
+	// denied calls. It is not nil, though maybe empty, for a run that was started.
+	deniedCalls []proxy.DeniedCall
 }
 
 func (e pluginError) Error() string { return e.err.Error() }
@@ -129,11 +135,17 @@ func (e pluginError) Error() string { return e.err.Error() }
 func (e pluginError) Unwrap() error { return e.err }
 
 func (e pluginError) ErrorDetails() json.RawMessage {
+	var denied *[]proxy.DeniedCall
+	if e.deniedCalls != nil {
+		denied = &e.deniedCalls
+	}
+
 	details, err := json.Marshal(struct {
-		PluginID string `json:"pluginId"`
-		Version  string `json:"version"`
-		ExitCode int    `json:"exitCode,omitempty"`
-	}{e.pluginID, e.version, e.exitCode})
+		PluginID    string              `json:"pluginId"`
+		Version     string              `json:"version"`
+		ExitCode    int                 `json:"exitCode,omitempty"`
+		DeniedCalls *[]proxy.DeniedCall `json:"deniedCalls,omitempty"`
+	}{e.pluginID, e.version, e.exitCode, denied})
 	if err != nil {
 		return nil
 	}
