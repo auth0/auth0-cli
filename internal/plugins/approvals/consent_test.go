@@ -461,3 +461,33 @@ func TestConsenterFieldScopes(t *testing.T) {
 		assert.NotContains(t, out.String(), "More fields")
 	})
 }
+
+func TestAskWithSecretFieldsApprovesTheHashThatCoversThem(t *testing.T) {
+	withSecrets := request
+	withSecrets.New.Secrets = []plugins.SecretPermission{{Path: "$.token_encryption.encryption_key", Reason: "Decrypt the token"}}
+
+	secretHash := plugins.ConsentHash(plugins.NormalizePermissions(withSecrets.New), withSecrets.NewCommands)
+	require.NotEqual(t, consentHash, secretHash, "the hash covers the secret fields")
+
+	t.Run("d shows the secret path, and y approves the hash with the secret fields", func(t *testing.T) {
+		c, prompter, out := newConsenter(t, person, "d", "y")
+
+		require.NoError(t, c.Ask(t.Context(), withSecrets))
+
+		assert.Equal(t, []string{promptWithDSecrets, promptPlain}, prompter.prompts)
+		assert.Contains(t, out.String(), "  Secret paths $.token_encryption.encryption_key\n")
+		assert.True(t, approved(t, c, secretHash))
+		assert.False(t, approved(t, c, consentHash), "the hash without the secret fields is not approved")
+	})
+
+	t.Run("an approval of the plugin without secret fields does not cover it", func(t *testing.T) {
+		c, prompter, out := newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, consentHash))
+
+		require.ErrorIs(t, c.Ask(t.Context(), withSecrets), approvals.ErrDeclined)
+
+		assert.Len(t, prompter.prompts, 1, "the person is asked again")
+		assert.Contains(t, out.String(), "$.token_encryption.encryption_key")
+		assert.False(t, approved(t, c, secretHash))
+	})
+}
