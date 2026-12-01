@@ -124,7 +124,7 @@ func TestPluginHelp_ExitCodes(t *testing.T) {
 		{
 			name:  "sorted by code",
 			codes: []plugins.ExitCode{{Code: 10, Meaning: "Findings were reported."}, {Code: 2, Meaning: "The tenant could not be reached."}, {Code: 1, Meaning: "Failed."}},
-			want:  "Exit codes:\n  1  Failed.\n  2  The tenant could not be reached.\n  10  Findings were reported.",
+			want:  "Exit codes:\n  1   Failed.\n  2   The tenant could not be reached.\n  10  Findings were reported.",
 		},
 		{
 			name:  "a meaning is cleaned",

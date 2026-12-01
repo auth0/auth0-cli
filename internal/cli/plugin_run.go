@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -221,6 +222,7 @@ func newPluginCommand(cli *cli, rootCmd *cobra.Command, id string, manifest *plu
 	}
 
 	top.Long = pluginLong(id, manifest, rootSpec)
+	top.SetHelpFunc(p.helpFunc(pluginHelp{id: id, manifest: manifest, command: rootSpec}))
 
 	p.addCommands(top, rootCmd, manifest, rootSpec)
 
@@ -266,6 +268,8 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			RunE: func(cmd *cobra.Command, _ []string) error { return p.run(cmd, spec, words) },
 		}
 
+		sub.SetHelpFunc(p.helpFunc(pluginHelp{id: p.id, manifest: manifest, command: &spec}))
+
 		addPluginFlags(sub, p.cli, rootCmd, spec)
 
 		key := strings.Join(words, " ")
@@ -294,6 +298,10 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			Annotations:        pluginAnnotations(),
 			RunE:               func(cmd *cobra.Command, _ []string) error { return p.namespace(cmd) },
 		}
+
+		// A group shows its own long help. Without a help function of its own it
+		// would get the one of the top command, which shows the help of the plugin.
+		group.SetHelpFunc(func(cmd *cobra.Command, args []string) { parentHelpFunc(cmd)(cmd, args) })
 
 		addPluginFlags(group, p.cli, rootCmd, plugins.Command{})
 
@@ -533,53 +541,134 @@ Use "{{.CommandPath}} <command> --help" for more information about a command.{{e
 	)
 }
 
-// pluginLong returns the long help of a command of a plugin, from its manifest:
-// what it does, what it may do, how long it may run, and how its arguments are
-// read. The command is nil for the top command of a plugin that has no root
-// command, which only groups the others.
+// pluginStyle styles the pieces of the help of a command of a plugin. The plain
+// style leaves the text as it is, for the long help that the commands listing and
+// the agent schema carry; the terminal style is the colors of the CLI, which the
+// ansi package turns off with --no-color, in agent mode and when the output is not
+// a terminal.
+type pluginStyle struct {
+	bold  func(string) string
+	cyan  func(string) string
+	faint func(string) string
+}
+
+var (
+	plainPluginStyle    = pluginStyle{bold: asIs, cyan: asIs, faint: asIs}
+	terminalPluginStyle = pluginStyle{bold: ansi.Bold, cyan: ansi.Cyan, faint: ansi.Faint}
+)
+
+func asIs(text string) string { return text }
+
+// pluginHelp is what the help of a command of a plugin is made from. The command
+// is nil for the top command of a plugin that has no root command, which only
+// groups the others.
+type pluginHelp struct {
+	id       string
+	manifest *plugins.Manifest
+	command  *plugins.Command
+}
+
+// pluginLong returns the long help of a command of a plugin, from its manifest, as
+// plain text without wrapping: what it does, what it may do, how long it may run,
+// and how its arguments are read. It is the text of the command for the commands
+// listing and the agent schema. The help of the command itself shows the same
+// pieces styled and wrapped to the terminal, see render.
 func pluginLong(id string, manifest *plugins.Manifest, command *plugins.Command) string {
+	return pluginHelp{id: id, manifest: manifest, command: command}.render(0, plainPluginStyle)
+}
+
+// render returns the help with the style and the wrapping of the width, which is 0
+// for no wrapping. Everything that a plugin or its registry wrote goes through
+// SafeText before it is wrapped or styled.
+func (h pluginHelp) render(width int, style pluginStyle) string {
 	var text strings.Builder
 
-	if command == nil {
-		text.WriteString(plugins.SafeText(manifest.Description))
-		text.WriteString("\n\nThis plugin has no command of its own. Run one of the commands below.")
-	} else {
-		text.WriteString(plugins.SafeText(command.Description))
+	if h.command == nil {
+		text.WriteString(hangText(plugins.SafeText(h.manifest.Description), width, 0, asIs))
 		text.WriteString("\n\n")
-		text.WriteString(pluginFacts(command))
+		text.WriteString(hangText("This plugin has no command of its own. Run one of the commands below.", width, 0, asIs))
+	} else {
+		text.WriteString(hangText(plugins.SafeText(h.command.Description), width, 0, asIs))
+		text.WriteString("\n\n")
+		text.WriteString(pluginFacts(h.command, width, style))
 
-		if codes := pluginExitCodes(command); codes != "" {
+		if codes := pluginExitCodes(h.command, width, style); codes != "" {
 			text.WriteString("\n\n")
 			text.WriteString(codes)
 		}
 	}
 
-	fmt.Fprintf(&text, "\n\nThis command comes from the plugin %s %s. It runs only on a tenant where you approved the permissions of the plugin: see them and approve them with `auth0 plugin approve %s`.", id, manifest.Version, plugins.NameOf(id))
+	origin := fmt.Sprintf("This command comes from the plugin %s %s. It runs only on a tenant where you approved the permissions of the plugin: see them and approve them with `auth0 plugin approve %s`.", h.id, h.manifest.Version, plugins.NameOf(h.id))
 
-	text.WriteString("\n\nThe CLI reads its own flags (--tenant, --debug, --no-input, --no-color, --agent-mode, --json, --json-compact, --csv and --help) wherever they are, " +
-		"and passes every other argument to the plugin as it was typed, without checking the flags of the plugin. " +
-		"Everything after a bare `--` goes to the plugin untouched. " +
-		"Type the name of a subcommand first, directly after the name of the plugin. When a flag comes first, the CLI may not find the subcommand. A call of the command that has the name of the plugin with the name of a subcommand among its arguments is then refused, and so is any call of a plugin that has no such command. " +
-		"A command of several words is typed word by word, as in `scan secrets`, and a command that has commands below it is refused in the same way.")
+	text.WriteString("\n\n")
+	text.WriteString(hangText(origin, width, 0, style.faint))
+
+	text.WriteString("\n\n")
+	text.WriteString(pluginArgumentNotes(width))
 
 	return text.String()
 }
 
-// pluginFacts describes what a command of a plugin may do, in lines.
-func pluginFacts(command *plugins.Command) string {
-	scopes := "none, so it cannot call the Management API"
+// pluginArgumentNotes says how the CLI reads the arguments of a command of a
+// plugin, as a list of three notes.
+func pluginArgumentNotes(width int) string {
+	notes := []string{
+		"The CLI reads its own flags (--tenant, --debug, --no-input, --no-color, --agent-mode, --json, --json-compact, --csv and --help) wherever they are.",
+		"Every other argument goes to the plugin as it was typed. The CLI does not check the flags of the plugin.",
+		"Everything after a bare -- goes to the plugin untouched. Type a subcommand directly after the name of the plugin.",
+	}
+
+	lines := make([]string, 0, len(notes))
+
+	for _, note := range notes {
+		lines = append(lines, "- "+hangText(note, width, 2, asIs))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// hangText wraps text to the width, with every line after the first indented by
+// the given number of spaces, and styles each line on its own so that a style
+// never runs across a line break. The caller writes what comes before the first
+// line.
+func hangText(text string, width, indent int, style func(string) string) string {
+	lines := strings.Split(plugins.Hang(text, width, indent), "\n")
+
+	for i, line := range lines {
+		if i == 0 {
+			lines[i] = style(line)
+		} else {
+			lines[i] = line[:indent] + style(line[indent:])
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// pluginFacts describes what a command of a plugin may do, in lines: the scopes,
+// one on each line, then the timeout and the output it supports.
+func pluginFacts(command *plugins.Command, width int, style pluginStyle) string {
+	var lines []string
+
+	label := func(name, value string) string {
+		return style.bold(name) + " " + hangText(value, width, len(name)+1, asIs)
+	}
 
 	if command.Permissions != nil && len(command.Permissions.Scopes) > 0 {
 		required := requiredScopeNames(command.Permissions.Scopes)
 
-		names := scopeNames(command.Permissions.Scopes)
-		for i, name := range names {
-			if !slices.Contains(required, name) {
-				names[i] = name + " (optional)"
-			}
-		}
+		lines = append(lines, style.bold("Management API scopes:"))
 
-		scopes = plugins.SafeText(strings.Join(names, ", "))
+		for _, name := range scopeNames(command.Permissions.Scopes) {
+			line := "  " + style.cyan(plugins.SafeText(name))
+			if !slices.Contains(required, name) {
+				line += " " + style.faint("(optional)")
+			}
+
+			lines = append(lines, line)
+		}
+	} else {
+		lines = append(lines, label("Management API scopes:", "none, so it cannot call the Management API"))
 	}
 
 	timeout := "the default of the registry"
@@ -587,10 +676,10 @@ func pluginFacts(command *plugins.Command) string {
 		timeout = plugins.SafeText(command.Timeout)
 	}
 
-	lines := []string{"Management API scopes: " + scopes, "Timeout: " + timeout}
+	lines = append(lines, label("Timeout:", timeout))
 
 	if command.Interactive {
-		lines = append(lines, "Interactive: it needs a terminal, and does not run with --no-input or in agent mode.")
+		lines = append(lines, label("Interactive:", "it needs a terminal, and does not run with --no-input or in agent mode."))
 	}
 
 	if output := command.Output; output != nil {
@@ -609,7 +698,7 @@ func pluginFacts(command *plugins.Command) string {
 		}
 
 		if len(supported) > 0 {
-			lines = append(lines, "Output: "+strings.Join(supported, ", "))
+			lines = append(lines, label("Output:", strings.Join(supported, ", ")))
 		}
 	}
 
@@ -618,8 +707,9 @@ func pluginFacts(command *plugins.Command) string {
 
 // pluginExitCodes returns the exit codes that a command documents, as a section
 // of the help with a line for each code in the order of the codes, and nothing
-// when it documents none.
-func pluginExitCodes(command *plugins.Command) string {
+// when it documents none. The codes are padded to the widest, so that the meanings
+// line up, and a meaning hangs under itself when it wraps.
+func pluginExitCodes(command *plugins.Command, width int, style pluginStyle) string {
 	if len(command.ExitCodes) == 0 {
 		return ""
 	}
@@ -627,15 +717,62 @@ func pluginExitCodes(command *plugins.Command) string {
 	codes := slices.Clone(command.ExitCodes)
 	slices.SortStableFunc(codes, func(a, b plugins.ExitCode) int { return a.Code - b.Code })
 
+	widest := 0
+	for _, code := range codes {
+		widest = max(widest, len(strconv.Itoa(code.Code)))
+	}
+
 	var text strings.Builder
 
-	text.WriteString("Exit codes:")
+	text.WriteString(style.bold("Exit codes:"))
 
 	for _, code := range codes {
-		fmt.Fprintf(&text, "\n  %d  %s", code.Code, plugins.SafeText(code.Meaning))
+		number := strconv.Itoa(code.Code)
+		padding := strings.Repeat(" ", widest-len(number))
+
+		text.WriteString("\n  " + style.cyan(number) + padding + "  " + hangText(plugins.SafeText(code.Meaning), width, 2+widest+2, asIs))
 	}
 
 	return text.String()
+}
+
+// parentHelpFunc returns the help function that the first command above a
+// command of a plugin has, which is the one of the root once the plugin is added
+// to it, and the default of cobra for a tree that has no help function.
+func parentHelpFunc(cmd *cobra.Command) func(*cobra.Command, []string) {
+	parent := cmd.Parent()
+	for parent != nil && parent.Annotations[pluginCommandAnnotation] != "" {
+		parent = parent.Parent()
+	}
+
+	if parent == nil {
+		return (&cobra.Command{}).HelpFunc()
+	}
+
+	return parent.HelpFunc()
+}
+
+// helpFunc returns the help function of a command of a plugin. It shows the long
+// help styled and wrapped to the terminal that the help is written to, and leaves
+// the rest of the help, the usage and the flags, to the help function of the
+// root. The long help of the command itself stays the plain text. The JSON help
+// of agent mode and of the JSON output flags is the root's too.
+func (p *pluginCommand) helpFunc(help pluginHelp) func(cmd *cobra.Command, args []string) {
+	return func(cmd *cobra.Command, args []string) {
+		root := parentHelpFunc(cmd)
+
+		if p.cli.wantsJSONHelp() {
+			root(cmd, args)
+			return
+		}
+
+		plain := cmd.Long
+		cmd.Long = help.render(plugins.TextWidth(cmd.OutOrStdout()), terminalPluginStyle)
+
+		defer func() { cmd.Long = plain }()
+
+		root(cmd, args)
+	}
 }
 
 // ownedFlags returns the flags that the CLI keeps for itself and takes out of

@@ -778,7 +778,7 @@ func TestPluginCommand_Routing(t *testing.T) {
 		top, _, err := root.Find([]string{"checkmate"})
 		require.NoError(t, err)
 
-		assert.Contains(t, top.Long, "Type the name of a subcommand first, directly after the name of the plugin")
+		assert.Contains(t, top.Long, "Type a subcommand directly after the name of the plugin")
 	})
 }
 
@@ -793,7 +793,7 @@ func TestPluginFacts_MarksOptionalScopes(t *testing.T) {
 		}},
 	}
 
-	assert.Contains(t, pluginFacts(command), "Management API scopes: read:clients, read:hooks (optional), read:logs\n")
+	assert.Contains(t, pluginFacts(command, 0, plainPluginStyle), "Management API scopes:\n  read:clients\n  read:hooks (optional)\n  read:logs\nTimeout:")
 }
 
 func TestPluginCommand_Help(t *testing.T) {
@@ -805,7 +805,7 @@ func TestPluginCommand_Help(t *testing.T) {
 		help := r.stdout.String()
 
 		assert.Contains(t, help, "Check a tenant")
-		assert.Contains(t, help, "Management API scopes: read:clients")
+		assert.Contains(t, help, "Management API scopes:\n  read:clients\nTimeout:")
 		assert.Contains(t, help, "Timeout: the default of the registry")
 		assert.Contains(t, help, "Output: --json, --json-compact, --csv, agent mode")
 		assert.Contains(t, help, "comes from the plugin auth0/checkmate 1.0.0")
@@ -832,7 +832,7 @@ func TestPluginCommand_Help(t *testing.T) {
 			help := r.stdout.String()
 
 			assert.Contains(t, help, "Scan the users", args)
-			assert.Contains(t, help, "Management API scopes: read:users", args)
+			assert.Contains(t, help, "Management API scopes:\n  read:users\nTimeout: 30s", args)
 			assert.Contains(t, help, "Timeout: 30s", args)
 			assert.Contains(t, help, "--depth int", args)
 			assert.NotContains(t, help, "--json ", args, "the output flag is hidden when the command does not declare it")
