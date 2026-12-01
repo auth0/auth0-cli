@@ -3,6 +3,9 @@ package display
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,7 +250,7 @@ func TestPluginInfoView(t *testing.T) {
 		{
 			name: "everything is known",
 			want: [][]string{
-				{"ID", ansi.Faint("auth0/checkmate")},
+				{"ID", ansi.Cyan("auth0/checkmate")},
 				{"VERSION", "2.0.0"},
 				{"DESCRIPTION", "Audits a tenant"},
 				{"OWNER", "Tools https://example.com/bugs"},
@@ -266,7 +269,7 @@ func TestPluginInfoView(t *testing.T) {
 			name:   "nothing is known",
 			mutate: func(d *PluginDetails) { *d = PluginDetails{} },
 			want: [][]string{
-				{"ID", ansi.Faint("")},
+				{"ID", ansi.Cyan("")},
 				{"VERSION", ""},
 				{"DESCRIPTION", ""},
 				{"OWNER", " "},
@@ -288,7 +291,7 @@ func TestPluginInfoView(t *testing.T) {
 				d.ApprovedTenants = nil
 			},
 			want: [][]string{
-				{"ID", ansi.Faint("auth0/checkmate")},
+				{"ID", ansi.Cyan("auth0/checkmate")},
 				{"VERSION", "2.0.0"},
 				{"DESCRIPTION", "Audits a tenant"},
 				{"OWNER", "Tools https://example.com/bugs"},
@@ -315,7 +318,7 @@ func TestPluginInfoView(t *testing.T) {
 				d.Installed = &PluginInstalled{Version: hostilePluginText, Verified: true}
 			},
 			want: [][]string{
-				{"ID", ansi.Faint("auth0/checkmate")},
+				{"ID", ansi.Cyan("auth0/checkmate")},
 				{"VERSION", "2.0.0"},
 				{"DESCRIPTION", cleanPluginText},
 				{"OWNER", cleanPluginText + " https://example.com/" + cleanPluginText},
@@ -339,7 +342,7 @@ func TestPluginInfoView(t *testing.T) {
 				test.mutate(&details)
 			}
 
-			view := &pluginInfoView{details}
+			view := &pluginInfoView{PluginDetails: details}
 
 			assert.Equal(t, test.want, view.KeyValues())
 			assert.Equal(t, []string{"Name", "Version", "Description"}, view.AsTableHeader())
@@ -352,7 +355,7 @@ func TestPluginInfoView(t *testing.T) {
 		details.Description = hostilePluginText
 		details.Deprecated = &PluginDeprecation{Message: hostilePluginText}
 
-		view := &pluginInfoView{details}
+		view := &pluginInfoView{PluginDetails: details}
 
 		var decoded PluginDetails
 		require.NoError(t, json.Unmarshal([]byte(jsonOf(t, view)), &decoded))
@@ -360,7 +363,7 @@ func TestPluginInfoView(t *testing.T) {
 	})
 
 	t.Run("the JSON object of an empty view has null and empty lists as the commands print them", func(t *testing.T) {
-		view := &pluginInfoView{PluginDetails{Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}}}
+		view := &pluginInfoView{PluginDetails: PluginDetails{Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}}}
 
 		assert.JSONEq(t, `{"id":"","version":"","description":"","owner":{"team":"","bugs":""},"homepage":"","requires":"","platforms":null,
 			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0,"secrets":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[],
@@ -378,11 +381,11 @@ func TestPluginInfoView(t *testing.T) {
 			{Name: "fix", Interactive: true, ExitCodes: []plugins.ExitCode{}},
 		}
 
-		rows := (&pluginInfoView{details}).KeyValues()
+		rows := (&pluginInfoView{PluginDetails: details}).KeyValues()
 
 		assert.Contains(t, rows, []string{"PERMISSIONS", "2 scopes, 1 host, 0 file paths, 0 environment variables, 1 secret field"})
-		assert.Contains(t, rows, []string{"SECRET FIELDS", "Experimental. The plugin can read these fields, which the CLI otherwise removes:\n$[*].options.bindPassword: Binds to the directory."})
-		assert.Contains(t, rows, []string{"REMOVED FIELDS", "client_secret, signing_key (at any depth)\n$[*].options.bindPassword, $.settings.token"})
+		assert.Contains(t, rows, []string{"SECRET FIELDS", "Experimental. The plugin can read these fields, which the CLI otherwise removes:\n$[*].options.bindPassword\n  Binds to the directory."})
+		assert.Contains(t, rows, []string{"REMOVED FIELDS", "2 names at any depth, 2 paths (listed with --json)"})
 		assert.Contains(t, rows, []string{"COMMANDS", "audit\n  2  Nothing was found.\n  3  Findings were reported.\nfix (interactive)"})
 	})
 
@@ -396,12 +399,12 @@ func TestPluginInfoView(t *testing.T) {
 		for _, installed := range []*PluginInstalled{full.Installed, nil, {Version: "2.0.0", Error: "changed"}} {
 			details.Installed = installed
 
-			assert.Contains(t, (&pluginInfoView{details}).KeyValues(), []string{"COMMANDS", "audit\n" + note})
+			assert.Contains(t, (&pluginInfoView{PluginDetails: details}).KeyValues(), []string{"COMMANDS", "audit\n" + note})
 		}
 
 		details.Installed = &PluginInstalled{Version: "2.0.0", Verified: true}
 
-		assert.Contains(t, (&pluginInfoView{details}).KeyValues(), []string{"COMMANDS", "audit"})
+		assert.Contains(t, (&pluginInfoView{PluginDetails: details}).KeyValues(), []string{"COMMANDS", "audit"})
 	})
 
 	t.Run("the text of the secret fields, the removed fields and the commands is cleaned", func(t *testing.T) {
@@ -411,7 +414,7 @@ func TestPluginInfoView(t *testing.T) {
 		details.RemovedFields = PluginRemovedFields{Anywhere: []string{"name\x1b[2J"}, Paths: []string{"$.b\x1b[31m"}}
 		details.Commands = []PluginCommand{{Name: "run\x1b[31m", ExitCodes: []plugins.ExitCode{{Code: 2, Meaning: "Failed\x1b[0m."}}}}
 
-		for _, row := range (&pluginInfoView{details}).KeyValues() {
+		for _, row := range (&pluginInfoView{PluginDetails: details}).KeyValues() {
 			assert.NotContains(t, row[1], "\x1b", row[0])
 			assert.NotContains(t, row[1], "\x07", row[0])
 		}
@@ -424,9 +427,305 @@ func TestPluginInfoView(t *testing.T) {
 	})
 
 	t.Run("the JSON object of an approval has its time", func(t *testing.T) {
-		view := &pluginInfoView{PluginDetails{ApprovedTenants: []PluginApproval{{Tenant: "acme.us.auth0.com", PermissionsHash: "sha256:aaa", ApprovedAt: approvedAt}}}}
+		view := &pluginInfoView{PluginDetails: PluginDetails{ApprovedTenants: []PluginApproval{{Tenant: "acme.us.auth0.com", PermissionsHash: "sha256:aaa", ApprovedAt: approvedAt}}}}
 
 		assert.Contains(t, jsonOf(t, view), `"approvedTenants":[{"tenant":"acme.us.auth0.com","permissionsHash":"sha256:aaa","approvedAt":"2026-10-01T12:00:00Z"}]`)
+	})
+}
+
+// checkmatePluginDetails is a plugin as the registry has it: a description that
+// needs wrapping, secret fields with reasons, many removed fields, and commands
+// with exit codes.
+func checkmatePluginDetails() PluginDetails {
+	anywhere := make([]string, 35)
+	for i := range anywhere {
+		anywhere[i] = fmt.Sprintf("field_%d", i)
+	}
+
+	return PluginDetails{
+		ID:              "auth0/checkmate",
+		Version:         "1.2.0",
+		Description:     "Audits a tenant against security best practices and reports the findings in a readable way for people.",
+		Owner:           plugins.Owner{Team: "Developer Tools", Bugs: "https://example.com/bugs"},
+		Homepage:        "https://example.com/checkmate",
+		Requires:        ">=1.38.0",
+		Platforms:       []plugins.Platform{plugins.PlatformDarwinArm64, plugins.PlatformLinuxX64},
+		Permissions:     PluginPermissions{Scopes: 12, Hosts: 1, Env: 2, Secrets: 2},
+		PermissionsHash: "sha256:0123456789abcdef0123456789abcdef",
+		Versions:        []PluginVersion{{Version: "1.2.0", Latest: true}, {Version: "1.1.0"}, {Version: "1.0.0", Revoked: true}},
+		Installed:       &PluginInstalled{Version: "1.2.0", Verified: true},
+		ApprovedTenants: []PluginApproval{{Tenant: "acme.us.auth0.com", PermissionsHash: "sha256:0123456789abcdef0123456789abcdef"}},
+		Secrets: []plugins.SecretPermission{
+			{Path: "$[*].options.bindPassword", Reason: "Binds to the directory so that the audit can check that the connection settings are valid and secure."},
+			{Path: "$.settings.token", Reason: "Covers 100% of the checks."},
+		},
+		RemovedFields: PluginRemovedFields{Anywhere: anywhere, Paths: []string{"$[*].options.bindPassword", "$.settings.token", "$.a", "$.b", "$.c", "$.d"}},
+		Commands: []PluginCommand{
+			{Name: "audit", ExitCodes: []plugins.ExitCode{
+				{Code: 2, Meaning: "Nothing was found in the tenant, so there is nothing to report and the audit stops here."},
+				{Code: 10, Meaning: "Findings were reported."},
+			}},
+			{Name: "fix", Interactive: true, ExitCodes: []plugins.ExitCode{}},
+		},
+	}
+}
+
+// renderPluginInfo returns the text of plugin info for a width, with colors as
+// they are set.
+func renderPluginInfo(details PluginDetails, width int) string {
+	r, stdout, _ := pluginRenderer("")
+	r.Result(&pluginInfoView{PluginDetails: details, width: width})
+
+	return stdout.String()
+}
+
+// trimLines removes the spaces that the table adds at the end of each line.
+func trimLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// stripANSI removes the color and style sequences from text.
+func stripANSI(text string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(text, "")
+}
+
+func TestPluginInfoLayout(t *testing.T) {
+	setColors(t, false)
+
+	const unwrapped = `  ID                auth0/checkmate
+  VERSION           1.2.0
+  DESCRIPTION       Audits a tenant against security best practices and reports the findings in a readable way for people.
+  OWNER             Developer Tools https://example.com/bugs
+  HOMEPAGE          https://example.com/checkmate
+  REQUIRES          auth0-cli >=1.38.0
+  PLATFORMS         darwin-arm64, linux-x64
+  PERMISSIONS       12 scopes, 1 host, 0 file paths, 2 environment variables, 2 secret fields
+  PERMISSIONS HASH  sha256:0123456789abcdef0123456789abcdef
+  VERSIONS          1.2.0 (latest), 1.1.0, 1.0.0 (revoked)
+  INSTALLED         1.2.0
+  APPROVED TENANTS  acme.us.auth0.com
+  SECRET FIELDS     Experimental. The plugin can read these fields, which the CLI otherwise removes:
+                    $[*].options.bindPassword
+                      Binds to the directory so that the audit can check that the connection settings are valid and secure.
+                    $.settings.token
+                      Covers 100% of the checks.
+  REMOVED FIELDS    35 names at any depth, 6 paths (listed with --json)
+  COMMANDS          audit
+                      2   Nothing was found in the tenant, so there is nothing to report and the audit stops here.
+                      10  Findings were reported.
+                    fix (interactive)
+`
+
+	const wrapped80 = `  ID                auth0/checkmate
+  VERSION           1.2.0
+  DESCRIPTION       Audits a tenant against security best practices and
+                    reports the findings in a readable way for people.
+  OWNER             Developer Tools https://example.com/bugs
+  HOMEPAGE          https://example.com/checkmate
+  REQUIRES          auth0-cli >=1.38.0
+  PLATFORMS         darwin-arm64, linux-x64
+  PERMISSIONS       12 scopes, 1 host, 0 file paths, 2 environment variables,
+                    2 secret fields
+  PERMISSIONS HASH  sha256:0123456789abcdef0123456789abcdef
+  VERSIONS          1.2.0 (latest), 1.1.0, 1.0.0 (revoked)
+  INSTALLED         1.2.0
+  APPROVED TENANTS  acme.us.auth0.com
+  SECRET FIELDS     Experimental. The plugin can read these fields, which the
+                    CLI otherwise removes:
+                    $[*].options.bindPassword
+                      Binds to the directory so that the audit can check that
+                      the connection settings are valid and secure.
+                    $.settings.token
+                      Covers 100% of the checks.
+  REMOVED FIELDS    35 names at any depth, 6 paths (listed with --json)
+  COMMANDS          audit
+                      2   Nothing was found in the tenant, so there is nothing
+                          to report and the audit stops here.
+                      10  Findings were reported.
+                    fix (interactive)
+`
+
+	const wrapped100 = `  ID                auth0/checkmate
+  VERSION           1.2.0
+  DESCRIPTION       Audits a tenant against security best practices and reports the findings in a
+                    readable way for people.
+  OWNER             Developer Tools https://example.com/bugs
+  HOMEPAGE          https://example.com/checkmate
+  REQUIRES          auth0-cli >=1.38.0
+  PLATFORMS         darwin-arm64, linux-x64
+  PERMISSIONS       12 scopes, 1 host, 0 file paths, 2 environment variables, 2 secret fields
+  PERMISSIONS HASH  sha256:0123456789abcdef0123456789abcdef
+  VERSIONS          1.2.0 (latest), 1.1.0, 1.0.0 (revoked)
+  INSTALLED         1.2.0
+  APPROVED TENANTS  acme.us.auth0.com
+  SECRET FIELDS     Experimental. The plugin can read these fields, which the CLI otherwise
+                    removes:
+                    $[*].options.bindPassword
+                      Binds to the directory so that the audit can check that the connection
+                      settings are valid and secure.
+                    $.settings.token
+                      Covers 100% of the checks.
+  REMOVED FIELDS    35 names at any depth, 6 paths (listed with --json)
+  COMMANDS          audit
+                      2   Nothing was found in the tenant, so there is nothing to report and the
+                          audit stops here.
+                      10  Findings were reported.
+                    fix (interactive)
+`
+
+	tests := []struct {
+		name  string
+		width int
+		want  string
+	}{
+		{"not wrapped", 0, unwrapped},
+		{"80 columns", 80, wrapped80},
+		{"100 columns", 100, wrapped100},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			out := renderPluginInfo(checkmatePluginDetails(), test.width)
+
+			assert.Equal(t, test.want, trimLines(out))
+
+			// The table pads every line to its widest, so no line may be wider than the
+			// terminal, or the padding wraps into blank lines.
+			for _, line := range strings.Split(out, "\n") {
+				if test.width > 0 {
+					assert.LessOrEqual(t, plugins.Cells(line), test.width, line)
+				}
+			}
+		})
+	}
+
+	t.Run("no line is wider than the terminal at any width", func(t *testing.T) {
+		for width := 65; width <= 100; width += 5 {
+			for _, line := range strings.Split(renderPluginInfo(checkmatePluginDetails(), width), "\n") {
+				assert.LessOrEqual(t, plugins.Cells(line), width, "width %d: %q", width, line)
+			}
+		}
+	})
+
+	t.Run("a word that is longer than the line is kept whole", func(t *testing.T) {
+		details := checkmatePluginDetails()
+		long := strings.Repeat("0123456789abcdef", 6)
+		details.Description = "See " + long + " for more."
+
+		assert.Contains(t, renderPluginInfo(details, 60), long)
+	})
+
+	t.Run("a real hash is cut short when it does not fit, and is whole when it does", func(t *testing.T) {
+		details := checkmatePluginDetails()
+		digest := strings.Repeat("0123456789abcdef", 4)
+		details.PermissionsHash = "sha256:" + digest
+
+		narrow := renderPluginInfo(details, 80)
+		assert.Contains(t, narrow, "PERMISSIONS HASH  sha256:0123456789ab... (whole hash with --json)")
+		assert.NotContains(t, narrow, digest)
+
+		for _, line := range strings.Split(narrow, "\n") {
+			assert.LessOrEqual(t, plugins.Cells(line), 80, line)
+		}
+
+		assert.Contains(t, renderPluginInfo(details, 100), "PERMISSIONS HASH  sha256:"+digest)
+		assert.Contains(t, renderPluginInfo(details, 0), "PERMISSIONS HASH  sha256:"+digest)
+	})
+}
+
+func TestPluginInfoView_RemovedFields(t *testing.T) {
+	tests := []struct {
+		name    string
+		removed PluginRemovedFields
+		want    string
+	}{
+		{"one of each", PluginRemovedFields{Anywhere: []string{"a"}, Paths: []string{"$.b"}}, "1 name at any depth, 1 path (listed with --json)"},
+		{"several of each", PluginRemovedFields{Anywhere: []string{"a", "b"}, Paths: []string{"$.a", "$.b", "$.c"}}, "2 names at any depth, 3 paths (listed with --json)"},
+		{"only names", PluginRemovedFields{Anywhere: []string{"a", "b"}}, "2 names at any depth (listed with --json)"},
+		{"only paths", PluginRemovedFields{Paths: []string{"$.a"}}, "1 path (listed with --json)"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rows := (&pluginInfoView{PluginDetails: PluginDetails{RemovedFields: test.removed}}).KeyValues()
+
+			assert.Contains(t, rows, []string{"REMOVED FIELDS", test.want})
+		})
+	}
+
+	t.Run("the JSON output keeps the full lists", func(t *testing.T) {
+		details := checkmatePluginDetails()
+
+		r, stdout, _ := pluginRenderer(OutputFormatJSONCompact)
+		r.PluginInfo(details)
+
+		var decoded PluginDetails
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &decoded))
+		assert.Equal(t, details.RemovedFields, decoded.RemovedFields)
+		assert.Len(t, decoded.RemovedFields.Anywhere, 35)
+	})
+}
+
+func TestPluginInfoStyle(t *testing.T) {
+	setColors(t, true)
+
+	const (
+		bold  = "\x1b[1m"
+		faint = "\x1b[2m"
+		cyan  = "\x1b[96m"
+		reset = "\x1b[0m"
+	)
+
+	out := renderPluginInfo(checkmatePluginDetails(), 80)
+
+	// The colors take no cells, so the text lines up exactly as without them.
+	setColors(t, false)
+	assert.Equal(t, renderPluginInfo(checkmatePluginDetails(), 80), stripANSI(out))
+
+	tests := []struct {
+		name string
+		want string
+	}{
+		{"the labels are bold", bold + "DESCRIPTION" + reset},
+		{"the labels of the details are bold", bold + "SECRET FIELDS" + reset},
+		{"the plugin ID is cyan", cyan + "auth0/checkmate" + reset},
+		{"the note about the secret fields is faint, a line at a time", faint + "Experimental. The plugin can read these fields, which the" + reset},
+		{"the next line of the note is faint too", faint + "CLI otherwise removes:" + reset},
+		{"a secret path is cyan", cyan + "$[*].options.bindPassword" + reset},
+		{"a reason is faint and indented", "  " + faint + "Binds to the directory so that the audit can check that" + reset},
+		{"the next line of a reason is faint and indented", "  " + faint + "the connection settings are valid and secure." + reset},
+		{"a percent sign is kept", "  " + faint + "Covers 100% of the checks." + reset},
+		{"a command name is bold", bold + "audit" + reset},
+		{"an interactive mark is faint", bold + "fix" + reset + " " + faint + "(interactive)" + reset},
+		{"an exit code is cyan and its meaning is not", "  " + cyan + "2" + reset + "   Nothing was found in the tenant, so there is nothing"},
+		{"a wrapped meaning starts under the meaning", "\n                          to report and the audit stops here."},
+		{"the longer exit code is cyan", "  " + cyan + "10" + reset + "  Findings were reported."},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Contains(t, out, test.want)
+		})
+	}
+
+	t.Run("the note about the exit codes is faint", func(t *testing.T) {
+		setColors(t, true)
+
+		details := checkmatePluginDetails()
+		details.Installed = nil
+
+		assert.Contains(t, renderPluginInfo(details, 100), faint+"Exit codes are shown once this version is installed."+reset)
+	})
+
+	t.Run("nothing is styled without colors", func(t *testing.T) {
+		setColors(t, false)
+
+		assert.NotContains(t, renderPluginInfo(checkmatePluginDetails(), 80), "\x1b")
 	})
 }
 
