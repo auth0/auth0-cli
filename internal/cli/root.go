@@ -631,6 +631,7 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(experimentationCmd(cli))
 	rootCmd.AddCommand(universalPortalsCmd(cli))
 	rootCmd.AddCommand(poppyCmd(cli))
+	rootCmd.AddCommand(mcpCmd(cli))
 
 	rootCmd.AddCommand(docsCmd(cli))
 	rootCmd.AddCommand(commandsCmd(cli))

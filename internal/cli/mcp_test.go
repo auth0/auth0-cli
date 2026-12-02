@@ -1,0 +1,347 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/auth0/auth0-cli/internal/auth0"
+	"github.com/auth0/auth0-cli/internal/auth0/mock"
+	"github.com/auth0/auth0-cli/internal/display"
+)
+
+const mcpTestConfig = `
+tenant:
+  domain_connections: [Username-Password-Authentication]
+mcp_servers:
+  orbit-operations:
+    audience: https://orbit.example.com/mcp
+    organization: required
+    tools:
+      list_projects:
+        mcp_capability: projects:read
+        targets:
+          orbit-work-api:
+            api_capability: projects:read
+      prepare_weekly_brief:
+        mcp_capabilities: [projects:read, invoices:read]
+        targets:
+          orbit-work-api:
+            api_capability: projects:read
+          orbit-billing-api:
+            api_capability: invoices:read
+downstream_apis:
+  orbit-work-api:
+    audience: https://api.orbit.example.com/work
+  orbit-billing-api:
+    audience: https://api.orbit.example.com/billing
+`
+
+func writeMCPConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "auth0-mcp.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func TestLoadMCPConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  string
+		wantErr string
+	}{
+		{name: "valid delegation graph", config: mcpTestConfig},
+		{
+			name:    "unknown field is rejected",
+			config:  "mcp_servers:\n  a:\n    audiance: https://a.example.com\n",
+			wantErr: "audiance",
+		},
+		{
+			name:    "no MCP servers",
+			config:  "downstream_apis:\n  api:\n    audience: https://api.example.com\n",
+			wantErr: "declare at least one MCP server",
+		},
+		{
+			name: "audience with trailing whitespace",
+			config: `
+mcp_servers:
+  a: {audience: "https://a.example.com/mcp ", organization: disabled, tools: {t: {mcp_capability: x}}}
+`,
+			wantErr: "leading or trailing whitespace",
+		},
+		{
+			name: "MCP audience must be an absolute URL",
+			config: `
+mcp_servers:
+  a: {audience: my-mcp, organization: disabled, tools: {t: {mcp_capability: x}}}
+`,
+			wantErr: "must be an absolute URL",
+		},
+		{
+			name: "MCP server and API share an audience",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x}}}
+downstream_apis:
+  api: {audience: https://a.example.com}
+`,
+			wantErr: "needs its own audience",
+		},
+		{
+			name: "organization policy is required",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, tools: {t: {mcp_capability: x}}}
+`,
+			wantErr: "organization must be one of",
+		},
+		{
+			name: "tool without an MCP capability",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {}}}
+`,
+			wantErr: "set mcp_capability or mcp_capabilities",
+		},
+		{
+			name: "target not declared as a downstream API",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x, targets: {missing: {api_capability: y}}}}}
+`,
+			wantErr: "targets.missing: not declared under downstream_apis",
+		},
+		{
+			name: "target without an API capability",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x, targets: {api: {}}}}}
+downstream_apis:
+  api: {audience: https://api.example.com}
+`,
+			wantErr: "set api_capability or api_capabilities",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadMCPConfig(writeMCPConfig(t, tt.config))
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestMCPConfigScopes(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"invoices:read", "projects:read"}, cfg.mcpServerScopes("orbit-operations").scopes())
+	assert.Equal(t, []string{"projects:read"}, cfg.delegatedScopes("orbit-operations", "orbit-work-api").scopes())
+	assert.Equal(t, []string{"invoices:read"}, cfg.delegatedScopes("orbit-operations", "orbit-billing-api").scopes())
+}
+
+type mcpTestMocks struct {
+	tenant     *mock.MockTenantSettingsAPIV3
+	connection *mock.MockConnectionAPI
+	api        *mock.MockResourceServerAPI
+	client     *mock.MockClientAPI
+	grant      *mock.MockClientGrantAPIV3
+	action     *mock.MockActionAPI
+}
+
+func newMCPTestCLI(t *testing.T) (*cli, *mcpTestMocks) {
+	ctrl := gomock.NewController(t)
+	m := &mcpTestMocks{
+		tenant:     mock.NewMockTenantSettingsAPIV3(ctrl),
+		connection: mock.NewMockConnectionAPI(ctrl),
+		api:        mock.NewMockResourceServerAPI(ctrl),
+		client:     mock.NewMockClientAPI(ctrl),
+		grant:      mock.NewMockClientGrantAPIV3(ctrl),
+		action:     mock.NewMockActionAPI(ctrl),
+	}
+	return &cli{
+		tenant:   "orbit.us.auth0.com",
+		renderer: &display.Renderer{MessageWriter: io.Discard, ResultWriter: io.Discard},
+		api:      &auth0.API{Connection: m.connection, ResourceServer: m.api, Client: m.client, Action: m.action},
+		apiv3:    &auth0.APIV3{TenantSettings: m.tenant, ClientGrant: m.grant},
+	}, m
+}
+
+func grantPage(grants ...*managementv3.ClientGrantResponseContent) *auth0.ClientGrantPage {
+	return &auth0.ClientGrantPage{
+		Results:      grants,
+		NextPageFunc: noNextPage[*string, *managementv3.ClientGrantResponseContent, *managementv3.ListClientGrantPaginatedResponseContent](),
+	}
+}
+
+func TestBuildMCPPlan_FreshTenant(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+	ctx := context.Background()
+
+	m.tenant.EXPECT().Get(gomock.Any(), gomock.Any()).Return(&managementv3.GetTenantSettingsResponseContent{}, nil)
+	m.connection.EXPECT().ReadByName(gomock.Any(), "Username-Password-Authentication").
+		Return(&management.Connection{ID: auth0.String("con_1"), IsDomainConnection: auth0.Bool(false)}, nil)
+	m.api.EXPECT().Read(gomock.Any(), gomock.Any()).Return(nil, mockManagementError{statusCode: http.StatusNotFound, error: errors.New("not found")}).Times(3)
+	m.client.EXPECT().List(gomock.Any(), gomock.Any()).Return(&management.ClientList{}, nil)
+	m.grant.EXPECT().List(gomock.Any(), gomock.Any()).Return(grantPage(), nil) // Default third-party grant lookup.
+	m.action.EXPECT().Bindings(gomock.Any(), "post-login").Return(&management.ActionBindingList{}, nil)
+
+	plan, err := buildMCPPlan(ctx, cli, cfg)
+	require.NoError(t, err)
+
+	var kinds []string
+	for _, change := range plan.Changes {
+		kinds = append(kinds, change.Action+" "+change.Kind+" "+change.Name)
+	}
+	assert.Equal(t, []string{
+		"update tenant settings orbit.us.auth0.com",
+		"update connection Username-Password-Authentication",
+		"create MCP server API orbit-operations",
+		"create downstream API orbit-billing-api",
+		"create downstream API orbit-work-api",
+		"create OBO client orbit-operations (MCP On-Behalf-Of)",
+		"create client grant third-party MCP clients → https://orbit.example.com/mcp",
+		"create client grant orbit-operations → https://api.orbit.example.com/billing",
+		"create client grant orbit-operations → https://api.orbit.example.com/work",
+	}, kinds)
+	assert.Empty(t, plan.Warnings, "a fresh tenant has no post-login Actions")
+	assert.Equal(t, []mcpTargetResult{
+		{Name: "orbit-operations", Audience: "https://orbit.example.com/mcp", Scopes: []string{"invoices:read", "projects:read"}},
+		{Name: "orbit-billing-api", Audience: "https://api.orbit.example.com/billing", Scopes: []string{"invoices:read"}},
+		{Name: "orbit-work-api", Audience: "https://api.orbit.example.com/work", Scopes: []string{"projects:read"}},
+	}, plan.RolePermissions, "roles must grant permissions on the MCP API and on each downstream API")
+	assert.Len(t, plan.Changes[0].Details, 3, "compatibility profile, issuer parameter and CIMD are enabled; DCR is opt-in")
+
+	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, u *managementv3.UpdateTenantSettingsRequestContent, _ ...any) (*managementv3.UpdateTenantSettingsResponseContent, error) {
+			assert.Equal(t, managementv3.TenantSettingsResourceParameterProfileCompatibility, *u.ResourceParameterProfile)
+			assert.True(t, *u.AuthorizationResponseIssParameterSupported)
+			assert.True(t, *u.ClientIDMetadataDocumentSupported)
+			assert.Nil(t, u.Flags)
+			return nil, nil
+		})
+	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
+	m.api.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rs *management.ResourceServer, _ ...any) error {
+		assert.Equal(t, mcpTokenDialect, rs.GetTokenDialect())
+		assert.True(t, rs.GetEnforcePolicies())
+		if rs.GetIdentifier() != "https://orbit.example.com/mcp" {
+			assert.Equal(t, mcpGrantPolicy, rs.GetSubjectTypeAuthorization().GetUser().GetPolicy())
+			assert.True(t, rs.GetSkipConsentForVerifiableFirstPartyClients(), "downstream APIs let the first-party OBO client skip consent")
+		} else {
+			assert.Nil(t, rs.SkipConsentForVerifiableFirstPartyClients, "the MCP API is reached by third-party clients, so consent stays on")
+		}
+		return nil
+	}).Times(3)
+	m.client.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c *management.Client, _ ...any) error {
+		assert.Equal(t, "resource_server", c.GetAppType())
+		assert.Equal(t, "https://orbit.example.com/mcp", c.GetResourceServerIdentifier())
+		assert.Equal(t, []string{mcpOBOProfileType}, c.GetTokenExchange().GetAllowAnyProfileOfType())
+		assert.Equal(t, "allow", c.GetOrganizationUsage())
+		c.ClientID = auth0.String("obo_client")
+		return nil
+	})
+
+	var grants []*managementv3.CreateClientGrantRequestContent
+	m.grant.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, g *managementv3.CreateClientGrantRequestContent, _ ...any) (*managementv3.CreateClientGrantResponseContent, error) {
+			grants = append(grants, g)
+			return nil, nil
+		}).Times(3)
+
+	require.NoError(t, applyMCPPlan(ctx, plan))
+
+	require.Len(t, grants, 3)
+	assert.Equal(t, managementv3.ClientGrantDefaultForEnumThirdPartyClients, *grants[0].DefaultFor)
+	assert.Equal(t, []string{"invoices:read", "projects:read"}, grants[0].Scope)
+	for _, g := range grants[1:] {
+		assert.Equal(t, "obo_client", *g.ClientID, "the grant uses the client ID created earlier in the same run")
+		assert.Equal(t, managementv3.ClientGrantSubjectTypeEnumUser, *g.SubjectType)
+	}
+	assert.Equal(t, []string{"invoices:read"}, grants[1].Scope)
+	assert.Equal(t, "obo_client", plan.Servers[0].ClientID)
+}
+
+func TestBuildMCPPlan_ExistingResources(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+	ctx := context.Background()
+
+	compatibility := managementv3.TenantSettingsResourceParameterProfileCompatibility
+	m.tenant.EXPECT().Get(gomock.Any(), gomock.Any()).Return(&managementv3.GetTenantSettingsResponseContent{
+		ResourceParameterProfile:                   &compatibility,
+		AuthorizationResponseIssParameterSupported: auth0.Bool(true),
+		ClientIDMetadataDocumentSupported:          auth0.Bool(true),
+	}, nil)
+	m.connection.EXPECT().ReadByName(gomock.Any(), gomock.Any()).Return(&management.Connection{IsDomainConnection: auth0.Bool(true)}, nil)
+
+	scope := func(v string) management.ResourceServerScope {
+		return management.ResourceServerScope{Value: auth0.String(v)}
+	}
+	m.api.EXPECT().Read(gomock.Any(), "https://orbit.example.com/mcp").Return(&management.ResourceServer{
+		ID: auth0.String("rs_mcp"), TokenDialect: auth0.String(mcpTokenDialect), EnforcePolicies: auth0.Bool(true),
+		Scopes: &[]management.ResourceServerScope{scope("projects:read"), scope("invoices:read")},
+	}, nil)
+	m.api.EXPECT().Read(gomock.Any(), "https://api.orbit.example.com/billing").Return(&management.ResourceServer{
+		ID: auth0.String("rs_billing"), TokenDialect: auth0.String(mcpTokenDialect), EnforcePolicies: auth0.Bool(true),
+		Scopes: &[]management.ResourceServerScope{scope("invoices:read")},
+	}, nil)
+	// The work API is a live product API without RBAC: only the missing scope is added.
+	m.api.EXPECT().Read(gomock.Any(), "https://api.orbit.example.com/work").Return(&management.ResourceServer{
+		ID: auth0.String("rs_work"), TokenDialect: auth0.String("access_token"), EnforcePolicies: auth0.Bool(false),
+		Scopes: &[]management.ResourceServerScope{scope("projects:write")},
+	}, nil)
+
+	m.client.EXPECT().List(gomock.Any(), gomock.Any()).Return(&management.ClientList{Clients: []*management.Client{{
+		ClientID:                 auth0.String("obo_client"),
+		Name:                     auth0.String("orbit-operations (MCP On-Behalf-Of)"),
+		ResourceServerIdentifier: auth0.String("https://orbit.example.com/mcp"),
+		OIDCConformant:           auth0.Bool(true),
+		OrganizationUsage:        auth0.String("allow"),
+		TokenExchange:            &management.ClientTokenExchange{AllowAnyProfileOfType: &[]string{mcpOBOProfileType}},
+	}}}, nil)
+
+	existingGrant := func(id string, scopes ...string) *auth0.ClientGrantPage {
+		return grantPage(&managementv3.ClientGrantResponseContent{ID: auth0.String(id), Scope: scopes})
+	}
+	m.grant.EXPECT().List(gomock.Any(), gomock.Any()).Return(existingGrant("cgr_third_party", "invoices:read", "projects:read"), nil)
+	m.grant.EXPECT().List(gomock.Any(), gomock.Any()).Return(existingGrant("cgr_billing", "invoices:read"), nil)
+	m.grant.EXPECT().List(gomock.Any(), gomock.Any()).Return(grantPage(), nil)
+	m.action.EXPECT().Bindings(gomock.Any(), "post-login").Return(&management.ActionBindingList{
+		Bindings: []*management.ActionBinding{{DisplayName: auth0.String("sessionMetadata")}},
+	}, nil)
+
+	plan, err := buildMCPPlan(ctx, cli, cfg)
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, plan.pending(), "only the work API scope and its grant are missing")
+	require.Len(t, plan.Warnings, 2)
+	assert.Contains(t, plan.Warnings[0], "https://api.orbit.example.com/work")
+	assert.Equal(t, `Post-login Action "sessionMetadata" also runs during On-Behalf-Of token exchange and may cause it to fail.`, plan.Warnings[1])
+
+	m.api.EXPECT().Update(gomock.Any(), "rs_work", gomock.Any()).DoAndReturn(func(_ context.Context, _ string, rs *management.ResourceServer, _ ...any) error {
+		assert.Equal(t, []string{"projects:write", "projects:read"}, []string{rs.GetScopes()[0].GetValue(), rs.GetScopes()[1].GetValue()})
+		assert.Nil(t, rs.EnforcePolicies, "existing downstream APIs keep their RBAC setting")
+		assert.Nil(t, rs.TokenDialect, "existing downstream APIs keep their token dialect")
+		return nil
+	})
+	m.grant.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+	require.NoError(t, applyMCPPlan(ctx, plan))
+}

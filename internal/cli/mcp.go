@@ -1,0 +1,937 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v2"
+
+	"github.com/auth0/auth0-cli/internal/ansi"
+	"github.com/auth0/auth0-cli/internal/auth0"
+	"github.com/auth0/auth0-cli/internal/display"
+	"github.com/auth0/auth0-cli/internal/prompt"
+)
+
+const (
+	mcpOBOProfileType = "on_behalf_of_token_exchange"
+	mcpTokenDialect   = "rfc9068_profile_authz"
+	mcpGrantPolicy    = "require_client_grant"
+
+	mcpActionCreate    = "create"
+	mcpActionUpdate    = "update"
+	mcpActionUnchanged = "unchanged"
+)
+
+var (
+	mcpConfigPath = Flag{
+		Name:       "Config",
+		LongForm:   "config",
+		ShortForm:  "c",
+		Help:       "Path to the YAML file that declares the MCP servers, downstream APIs and tool-to-API mappings.",
+		IsRequired: true,
+	}
+	mcpDryRun = Flag{
+		Name:     "Dry Run",
+		LongForm: "dry-run",
+		Help:     "Show the plan without changing the tenant.",
+	}
+)
+
+// mcpConfig is the delegation graph declared in auth0-mcp.yaml.
+type mcpConfig struct {
+	Tenant         mcpTenantConfig                   `yaml:"tenant"`
+	MCPServers     map[string]mcpServerConfig        `yaml:"mcp_servers"`
+	DownstreamAPIs map[string]mcpDownstreamAPIConfig `yaml:"downstream_apis"`
+}
+
+type mcpTenantConfig struct {
+	DynamicClientRegistration bool     `yaml:"dynamic_client_registration"`
+	DomainConnections         []string `yaml:"domain_connections"`
+}
+
+type mcpServerConfig struct {
+	Name         string                   `yaml:"name"`
+	Audience     string                   `yaml:"audience"`
+	Organization string                   `yaml:"organization"`
+	Tools        map[string]mcpToolConfig `yaml:"tools"`
+}
+
+type mcpToolConfig struct {
+	MCPCapability   string                     `yaml:"mcp_capability"`
+	MCPCapabilities []string                   `yaml:"mcp_capabilities"`
+	Targets         map[string]mcpTargetConfig `yaml:"targets"`
+}
+
+type mcpTargetConfig struct {
+	APICapability   string   `yaml:"api_capability"`
+	APICapabilities []string `yaml:"api_capabilities"`
+}
+
+type mcpDownstreamAPIConfig struct {
+	Name     string `yaml:"name"`
+	Audience string `yaml:"audience"`
+}
+
+func (t mcpToolConfig) capabilities() []string {
+	return joinCapabilities(t.MCPCapability, t.MCPCapabilities)
+}
+
+func (t mcpTargetConfig) capabilities() []string {
+	return joinCapabilities(t.APICapability, t.APICapabilities)
+}
+
+func joinCapabilities(single string, list []string) []string {
+	if single == "" {
+		return list
+	}
+	return append([]string{single}, list...)
+}
+
+// scopeUsage maps each scope to the tools or MCP servers that need it, so the
+// plan and the scope descriptions can say why a scope exists.
+type scopeUsage map[string][]string
+
+func (u scopeUsage) add(scope, user string) {
+	if !slices.Contains(u[scope], user) {
+		u[scope] = append(u[scope], user)
+	}
+}
+
+func (u scopeUsage) scopes() []string {
+	return slices.Sorted(maps.Keys(u))
+}
+
+func (s mcpServerConfig) displayName(key string) string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return key
+}
+
+func (a mcpDownstreamAPIConfig) displayName(key string) string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return key
+}
+
+func loadMCPConfig(path string) (*mcpConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", path, err)
+	}
+
+	var cfg mcpConfig
+	if err := yaml.UnmarshalStrict(data, &cfg); err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", path, err)
+	}
+
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("invalid %s:\n%w", path, err)
+	}
+
+	return &cfg, nil
+}
+
+func (c *mcpConfig) validate() error {
+	var errs []error
+	audiences := map[string]string{}
+
+	checkAudience := func(owner, audience string, requireURL bool) {
+		switch {
+		case audience == "":
+			errs = append(errs, fmt.Errorf("%s: audience is required", owner))
+			return
+		case strings.TrimSpace(audience) != audience:
+			errs = append(errs, fmt.Errorf("%s: audience %q has leading or trailing whitespace", owner, audience))
+			return
+		}
+		if requireURL {
+			if u, err := url.Parse(audience); err != nil || u.Scheme == "" || u.Host == "" {
+				errs = append(errs, fmt.Errorf("%s: audience %q must be an absolute URL (the MCP resource identifier)", owner, audience))
+			}
+		}
+		if other, ok := audiences[audience]; ok {
+			errs = append(errs, fmt.Errorf("%s: audience %q is already used by %s; every MCP server and API needs its own audience", owner, audience, other))
+		}
+		audiences[audience] = owner
+	}
+
+	if len(c.MCPServers) == 0 {
+		errs = append(errs, errors.New("mcp_servers: declare at least one MCP server"))
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(c.DownstreamAPIs)) {
+		checkAudience("downstream_apis."+key, c.DownstreamAPIs[key].Audience, false)
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(c.MCPServers)) {
+		server := c.MCPServers[key]
+		owner := "mcp_servers." + key
+		checkAudience(owner, server.Audience, true)
+
+		if !slices.Contains([]string{"required", "optional", "disabled"}, server.Organization) {
+			errs = append(errs, fmt.Errorf("%s: organization must be one of required, optional or disabled", owner))
+		}
+		if len(server.Tools) == 0 {
+			errs = append(errs, fmt.Errorf("%s: declare at least one tool", owner))
+		}
+
+		for _, toolKey := range slices.Sorted(maps.Keys(server.Tools)) {
+			tool := server.Tools[toolKey]
+			toolOwner := owner + ".tools." + toolKey
+			if len(tool.capabilities()) == 0 {
+				errs = append(errs, fmt.Errorf("%s: set mcp_capability or mcp_capabilities", toolOwner))
+			}
+			for _, targetKey := range slices.Sorted(maps.Keys(tool.Targets)) {
+				if _, ok := c.DownstreamAPIs[targetKey]; !ok {
+					errs = append(errs, fmt.Errorf("%s.targets.%s: not declared under downstream_apis", toolOwner, targetKey))
+				}
+				if len(tool.Targets[targetKey].capabilities()) == 0 {
+					errs = append(errs, fmt.Errorf("%s.targets.%s: set api_capability or api_capabilities", toolOwner, targetKey))
+				}
+			}
+		}
+	}
+
+	for _, name := range c.Tenant.DomainConnections {
+		if strings.TrimSpace(name) == "" {
+			errs = append(errs, errors.New("tenant.domain_connections: connection names cannot be empty"))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// mcpServerScopes returns the scopes the MCP server's API must define.
+func (c *mcpConfig) mcpServerScopes(serverKey string) scopeUsage {
+	usage := scopeUsage{}
+	for toolKey, tool := range c.MCPServers[serverKey].Tools {
+		for _, scope := range tool.capabilities() {
+			usage.add(scope, toolKey)
+		}
+	}
+	return usage
+}
+
+// downstreamAPIScopes returns the scopes a downstream API must define, across all MCP servers.
+func (c *mcpConfig) downstreamAPIScopes(apiKey string) scopeUsage {
+	usage := scopeUsage{}
+	for serverKey := range c.MCPServers {
+		for scope := range c.delegatedScopes(serverKey, apiKey) {
+			usage.add(scope, serverKey)
+		}
+	}
+	return usage
+}
+
+// delegatedScopes returns the scopes one MCP server may obtain on one downstream API.
+func (c *mcpConfig) delegatedScopes(serverKey, apiKey string) scopeUsage {
+	usage := scopeUsage{}
+	for toolKey, tool := range c.MCPServers[serverKey].Tools {
+		for _, scope := range tool.Targets[apiKey].capabilities() {
+			usage.add(scope, toolKey)
+		}
+	}
+	return usage
+}
+
+// mcpChange is one step of the plan. Unchanged steps are kept so the plan shows the whole graph.
+type mcpChange struct {
+	Action  string   `json:"action"`
+	Kind    string   `json:"kind"`
+	Name    string   `json:"name"`
+	Details []string `json:"details,omitempty"`
+
+	apply func(context.Context) error
+}
+
+type mcpServerResult struct {
+	Name     string            `json:"name"`
+	Audience string            `json:"audience"`
+	ClientID string            `json:"client_id,omitempty"`
+	Targets  []mcpTargetResult `json:"targets,omitempty"`
+}
+
+type mcpTargetResult struct {
+	Name     string   `json:"name"`
+	Audience string   `json:"audience"`
+	Scopes   []string `json:"scopes"`
+}
+
+type mcpPlan struct {
+	Changes  []*mcpChange       `json:"changes"`
+	Warnings []string           `json:"warnings,omitempty"`
+	Servers  []*mcpServerResult `json:"mcp_servers"`
+	// RolePermissions lists, per API, the permissions users' roles must grant (RBAC is on).
+	RolePermissions []mcpTargetResult `json:"role_permissions"`
+	Applied         bool              `json:"applied"`
+}
+
+func (p *mcpPlan) add(change *mcpChange) {
+	p.Changes = append(p.Changes, change)
+}
+
+func (p *mcpPlan) pending() int {
+	count := 0
+	for _, change := range p.Changes {
+		if change.Action != mcpActionUnchanged {
+			count++
+		}
+	}
+	return count
+}
+
+func mcpCmd(cli *cli) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "mcp",
+		Short: "Configure Auth0 for MCP servers",
+		Long:  "Configure an Auth0 tenant to secure MCP servers and let their tools call your APIs on the user's behalf.",
+	}
+
+	cmd.SetUsageTemplate(resourceUsageTemplate())
+	cmd.AddCommand(mcpInitCmd(cli))
+
+	return cmd
+}
+
+func mcpInitCmd(cli *cli) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "init",
+		Short: "Set up Auth0 resources for MCP servers",
+	}
+
+	cmd.SetUsageTemplate(resourceUsageTemplate())
+	cmd.AddCommand(mcpInitDelegationCmd(cli))
+
+	return cmd
+}
+
+func mcpInitDelegationCmd(cli *cli) *cobra.Command {
+	var inputs struct {
+		ConfigPath string
+		DryRun     bool
+	}
+
+	cmd := &cobra.Command{
+		Use:   "delegation",
+		Args:  cobra.NoArgs,
+		Short: "Create or reconcile the MCP-to-API delegation path",
+		Long: "Create or reconcile everything an MCP server needs to sign users in and call your APIs on their behalf.\n\n" +
+			"Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. " +
+			"It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, " +
+			"creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API.\n\n" +
+			"It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: " +
+			"existing resources are only updated where they differ, and existing scopes are never removed.",
+		Example: `  auth0 mcp init delegation --config auth0-mcp.yaml
+  auth0 mcp init delegation --config auth0-mcp.yaml --dry-run
+  auth0 mcp init delegation --config auth0-mcp.yaml --force
+  auth0 mcp init delegation -c auth0-mcp.yaml --force --json`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadMCPConfig(inputs.ConfigPath)
+			if err != nil {
+				return err
+			}
+
+			var plan *mcpPlan
+			if err := ansi.Waiting(func() (err error) {
+				plan, err = buildMCPPlan(cmd.Context(), cli, cfg)
+				return err
+			}); err != nil {
+				return err
+			}
+
+			if inputs.DryRun || plan.pending() == 0 {
+				renderMCPPlan(cli, plan)
+				return nil
+			}
+
+			if !cli.json && !cli.jsonCompact {
+				renderMCPPlan(cli, plan)
+			}
+
+			if !cli.force && cli.agentMode {
+				return errDestructiveNoConfirm
+			}
+
+			if !cli.force && canPrompt(cmd) {
+				if confirmed := prompt.Confirm(fmt.Sprintf("Apply %d change(s) to tenant %s?", plan.pending(), cli.tenant)); !confirmed {
+					return nil
+				}
+			}
+
+			if err := ansi.Spinner("Applying MCP delegation plan", func() error {
+				return applyMCPPlan(cmd.Context(), plan)
+			}); err != nil {
+				return err
+			}
+
+			plan.Applied = true
+			renderMCPResult(cli, plan)
+			return nil
+		},
+	}
+
+	mcpConfigPath.RegisterString(cmd, &inputs.ConfigPath, "")
+	mcpDryRun.RegisterBool(cmd, &inputs.DryRun, false)
+	cmd.Flags().BoolVar(&cli.force, "force", false, "Skip confirmation.")
+	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
+	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
+	cmd.MarkFlagsMutuallyExclusive("json", "json-compact")
+
+	return cmd
+}
+
+func applyMCPPlan(ctx context.Context, plan *mcpPlan) error {
+	for _, change := range plan.Changes {
+		if change.apply == nil {
+			continue
+		}
+		if err := change.apply(ctx); err != nil {
+			return fmt.Errorf("failed to %s %s %q: %w", change.Action, change.Kind, change.Name, err)
+		}
+	}
+	return nil
+}
+
+// mcpPlanner reads the tenant and turns the config into an ordered plan:
+// tenant settings, connections, APIs, OBO clients, then client grants.
+type mcpPlanner struct {
+	cli  *cli
+	cfg  *mcpConfig
+	plan *mcpPlan
+
+	// Existing resource_server clients keyed by their linked API identifier.
+	clientsByAPI map[string]*management.Client
+}
+
+func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, error) {
+	p := &mcpPlanner{cli: cli, cfg: cfg, plan: &mcpPlan{}}
+
+	if err := p.planTenantSettings(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.planDomainConnections(ctx); err != nil {
+		return nil, err
+	}
+
+	serverKeys := slices.Sorted(maps.Keys(cfg.MCPServers))
+	apiKeys := slices.Sorted(maps.Keys(cfg.DownstreamAPIs))
+
+	for _, key := range serverKeys {
+		server := cfg.MCPServers[key]
+		scopes := cfg.mcpServerScopes(key)
+		if err := p.planResourceServer(ctx, server.displayName(key), server.Audience, scopes, false); err != nil {
+			return nil, err
+		}
+		p.plan.RolePermissions = append(p.plan.RolePermissions, mcpTargetResult{Name: server.displayName(key), Audience: server.Audience, Scopes: scopes.scopes()})
+	}
+	for _, key := range apiKeys {
+		api := cfg.DownstreamAPIs[key]
+		scopes := cfg.downstreamAPIScopes(key)
+		if err := p.planResourceServer(ctx, api.displayName(key), api.Audience, scopes, true); err != nil {
+			return nil, err
+		}
+		p.plan.RolePermissions = append(p.plan.RolePermissions, mcpTargetResult{Name: api.displayName(key), Audience: api.Audience, Scopes: scopes.scopes()})
+	}
+
+	if err := p.loadOBOClients(ctx); err != nil {
+		return nil, err
+	}
+
+	for _, key := range serverKeys {
+		server := cfg.MCPServers[key]
+		result := &mcpServerResult{Name: server.displayName(key), Audience: server.Audience}
+		p.plan.Servers = append(p.plan.Servers, result)
+
+		p.planOBOClient(server, result)
+
+		if err := p.planThirdPartyGrant(ctx, server.Audience, cfg.mcpServerScopes(key).scopes()); err != nil {
+			return nil, err
+		}
+
+		for _, apiKey := range apiKeys {
+			scopes := cfg.delegatedScopes(key, apiKey).scopes()
+			if len(scopes) == 0 {
+				continue
+			}
+			api := cfg.DownstreamAPIs[apiKey]
+			result.Targets = append(result.Targets, mcpTargetResult{Name: api.displayName(apiKey), Audience: api.Audience, Scopes: scopes})
+			if err := p.planOBOGrant(ctx, result, api.Audience, scopes); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := p.warnPostLoginActions(ctx); err != nil {
+		return nil, err
+	}
+
+	return p.plan, nil
+}
+
+// warnPostLoginActions flags post-login Actions, which also run during the OBO exchange.
+func (p *mcpPlanner) warnPostLoginActions(ctx context.Context) error {
+	list, err := p.cli.api.Action.Bindings(ctx, "post-login")
+	if err != nil {
+		return fmt.Errorf("failed to read post-login Actions: %w", err)
+	}
+
+	var names []string
+	for _, b := range list.Bindings {
+		names = append(names, b.GetDisplayName())
+	}
+	switch len(names) {
+	case 0:
+	case 1:
+		p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
+			"Post-login Action %q also runs during On-Behalf-Of token exchange and may cause it to fail.", names[0]))
+	default:
+		p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
+			"%d post-login Actions also run during On-Behalf-Of token exchange and may cause it to fail: %s.", len(names), strings.Join(names, ", ")))
+	}
+	return nil
+}
+
+// planTenantSettings enables the tenant settings every MCP deployment needs.
+// It only turns settings on; it never turns them off.
+func (p *mcpPlanner) planTenantSettings(ctx context.Context) error {
+	settings, err := p.cli.apiv3.TenantSettings.Get(ctx, &managementv3.GetTenantSettingsRequestParameters{})
+	if err != nil {
+		return fmt.Errorf("failed to read tenant settings: %w", err)
+	}
+
+	update := &managementv3.UpdateTenantSettingsRequestContent{}
+	var details []string
+
+	if settings.GetResourceParameterProfile() != managementv3.TenantSettingsResourceParameterProfileCompatibility {
+		profile := managementv3.TenantSettingsResourceParameterProfileCompatibility
+		update.ResourceParameterProfile = &profile
+		details = append(details, "Resource Parameter Compatibility Profile: on (resource_parameter_profile=compatibility)")
+	}
+	if !settings.GetAuthorizationResponseIssParameterSupported() {
+		update.AuthorizationResponseIssParameterSupported = auth0.Bool(true)
+		details = append(details, "Include Issuer in Authorization Responses: on")
+	}
+	if !settings.GetClientIDMetadataDocumentSupported() {
+		update.ClientIDMetadataDocumentSupported = auth0.Bool(true)
+		details = append(details, "Client ID Metadata Document (CIMD) registration: on")
+	}
+	flags := settings.GetFlags()
+	if p.cfg.Tenant.DynamicClientRegistration && !flags.GetEnableDynamicClientRegistration() {
+		update.Flags = &managementv3.TenantSettingsFlags{EnableDynamicClientRegistration: auth0.Bool(true)}
+		details = append(details, "Dynamic Client Registration: on")
+	}
+
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: "tenant settings", Name: p.cli.tenant, Details: details}
+	if len(details) > 0 {
+		change.Action = mcpActionUpdate
+		change.apply = func(ctx context.Context) error {
+			_, err := p.cli.apiv3.TenantSettings.Update(ctx, update)
+			return err
+		}
+	}
+	p.plan.add(change)
+	return nil
+}
+
+// planDomainConnections promotes connections to domain level so third-party MCP clients can use them.
+func (p *mcpPlanner) planDomainConnections(ctx context.Context) error {
+	if len(p.cfg.Tenant.DomainConnections) == 0 {
+		p.plan.Warnings = append(p.plan.Warnings,
+			"No tenant.domain_connections declared. Third-party MCP clients can only sign users in through connections promoted to domain level.")
+		return nil
+	}
+
+	for _, name := range p.cfg.Tenant.DomainConnections {
+		connection, err := p.cli.api.Connection.ReadByName(ctx, name)
+		if err != nil {
+			return fmt.Errorf("failed to read connection %q: %w", name, err)
+		}
+
+		change := &mcpChange{Action: mcpActionUnchanged, Kind: "connection", Name: name, Details: []string{"domain-level connection"}}
+		if !connection.GetIsDomainConnection() {
+			id := connection.GetID()
+			change.Action = mcpActionUpdate
+			change.Details = []string{"promote to domain-level connection (is_domain_connection=true)"}
+			change.apply = func(ctx context.Context) error {
+				return p.cli.api.Connection.Update(ctx, id, &management.Connection{IsDomainConnection: auth0.Bool(true)})
+			}
+		}
+		p.plan.add(change)
+	}
+	return nil
+}
+
+// planResourceServer creates an API or adds missing scopes to it. MCP server APIs are
+// owned by this command, so their token dialect and RBAC are also reconciled. Downstream
+// APIs usually already serve other clients, so only scopes are added and drift is reported.
+func (p *mcpPlanner) planResourceServer(ctx context.Context, name, audience string, usage scopeUsage, downstream bool) error {
+	kind := "MCP server API"
+	if downstream {
+		kind = "downstream API"
+	}
+
+	existing, err := p.cli.api.ResourceServer.Read(ctx, audience)
+	if err != nil && !isMCPNotFound(err) {
+		return fmt.Errorf("failed to read API %q: %w", audience, err)
+	}
+
+	scopeDescription := func(scope string) string {
+		if downstream {
+			return "Delegated to MCP server(s): " + strings.Join(usage[scope], ", ")
+		}
+		return "Required by MCP tool(s): " + strings.Join(usage[scope], ", ")
+	}
+
+	if existing == nil {
+		var scopes []management.ResourceServerScope
+		for _, scope := range usage.scopes() {
+			scopes = append(scopes, management.ResourceServerScope{Value: auth0.String(scope), Description: auth0.String(scopeDescription(scope))})
+		}
+
+		rs := &management.ResourceServer{
+			Name:             auth0.String(name),
+			Identifier:       auth0.String(audience),
+			SigningAlgorithm: auth0.String("RS256"),
+			TokenDialect:     auth0.String(mcpTokenDialect),
+			EnforcePolicies:  auth0.Bool(true),
+			Scopes:           &scopes,
+		}
+		details := []string{
+			"identifier " + audience,
+			"scopes " + strings.Join(usage.scopes(), ", "),
+			"RS256, RBAC on, permissions claim in access tokens",
+		}
+		if downstream {
+			rs.SubjectTypeAuthorization = &management.ResourceServerSubjectTypeAuthorization{
+				User:   &management.ResourceServerSubjectTypeAuthorizationUser{Policy: auth0.String(mcpGrantPolicy)},
+				Client: &management.ResourceServerSubjectTypeAuthorizationClient{Policy: auth0.String(mcpGrantPolicy)},
+			}
+			// The OBO exchange has no user present to consent, so the first-party OBO client must skip it.
+			rs.SkipConsentForVerifiableFirstPartyClients = auth0.Bool(true)
+			details = append(details,
+				"user and client access require a client grant",
+				"user consent skipped for first-party clients (allows the OBO exchange)")
+		}
+
+		p.plan.add(&mcpChange{
+			Action:  mcpActionCreate,
+			Kind:    kind,
+			Name:    name,
+			Details: details,
+			apply: func(ctx context.Context) error {
+				return p.cli.api.ResourceServer.Create(ctx, rs)
+			},
+		})
+		return nil
+	}
+
+	scopes := existing.GetScopes()
+	var added []string
+	for _, scope := range usage.scopes() {
+		if !slices.ContainsFunc(scopes, func(s management.ResourceServerScope) bool { return s.GetValue() == scope }) {
+			scopes = append(scopes, management.ResourceServerScope{Value: auth0.String(scope), Description: auth0.String(scopeDescription(scope))})
+			added = append(added, scope)
+		}
+	}
+
+	update := &management.ResourceServer{}
+	var details []string
+	if len(added) > 0 {
+		update.Scopes = &scopes
+		details = append(details, "add scopes "+strings.Join(added, ", "))
+	}
+
+	permissionsClaim := existing.GetTokenDialect() == mcpTokenDialect || existing.GetTokenDialect() == "access_token_authz"
+	if !downstream && !existing.GetEnforcePolicies() {
+		update.EnforcePolicies = auth0.Bool(true)
+		details = append(details, "turn on RBAC")
+	}
+	if !downstream && !permissionsClaim {
+		update.TokenDialect = auth0.String(mcpTokenDialect)
+		details = append(details, "include the permissions claim (token_dialect="+mcpTokenDialect+")")
+	}
+	if downstream && (!existing.GetEnforcePolicies() || !permissionsClaim) {
+		p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
+			"Downstream API %q does not have RBAC on with a permissions claim, so delegated tokens will not carry the user's permissions. "+
+				"This command leaves existing downstream APIs as they are; change it in the Dashboard if your API relies on permissions.", audience))
+	}
+
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: kind, Name: name, Details: []string{"identifier " + audience}}
+	if len(details) > 0 {
+		id := existing.GetID()
+		change.Action = mcpActionUpdate
+		change.Details = details
+		change.apply = func(ctx context.Context) error {
+			return p.cli.api.ResourceServer.Update(ctx, id, update)
+		}
+	}
+	p.plan.add(change)
+	return nil
+}
+
+func (p *mcpPlanner) loadOBOClients(ctx context.Context) error {
+	p.clientsByAPI = map[string]*management.Client{}
+	for page := 0; ; page++ {
+		list, err := p.cli.api.Client.List(ctx,
+			management.Parameter("app_type", "resource_server"),
+			management.Page(page),
+			management.PerPage(100),
+			management.IncludeTotals(true),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to list applications: %w", err)
+		}
+		for _, client := range list.Clients {
+			if id := client.GetResourceServerIdentifier(); id != "" {
+				p.clientsByAPI[id] = client
+			}
+		}
+		if !list.HasNext() {
+			return nil
+		}
+	}
+}
+
+// planOBOClient creates or reconciles the confidential client linked to the MCP server API.
+// It is the only component that holds the credential used for On-Behalf-Of exchange.
+func (p *mcpPlanner) planOBOClient(server mcpServerConfig, result *mcpServerResult) {
+	organizationUsage := "allow"
+	if server.Organization == "disabled" {
+		organizationUsage = "deny"
+	}
+	name := result.Name + " (MCP On-Behalf-Of)"
+
+	existing, ok := p.clientsByAPI[server.Audience]
+	if !ok {
+		client := &management.Client{
+			Name:                     auth0.String(name),
+			Description:              auth0.String("Confidential client the " + result.Name + " MCP server uses to call downstream APIs on the user's behalf. Managed by auth0 mcp init."),
+			AppType:                  auth0.String("resource_server"),
+			IsFirstParty:             auth0.Bool(true),
+			OIDCConformant:           auth0.Bool(true),
+			ResourceServerIdentifier: auth0.String(server.Audience),
+			TokenExchange:            &management.ClientTokenExchange{AllowAnyProfileOfType: &[]string{mcpOBOProfileType}},
+			OrganizationUsage:        auth0.String(organizationUsage),
+		}
+		p.plan.add(&mcpChange{
+			Action: mcpActionCreate,
+			Kind:   "OBO client",
+			Name:   name,
+			Details: []string{
+				"first-party, confidential, linked to " + server.Audience,
+				"token exchange profile " + mcpOBOProfileType,
+				"organization_usage " + organizationUsage,
+			},
+			apply: func(ctx context.Context) error {
+				if err := p.cli.api.Client.Create(ctx, client); err != nil {
+					return err
+				}
+				result.ClientID = client.GetClientID()
+				return nil
+			},
+		})
+		return
+	}
+
+	result.ClientID = existing.GetClientID()
+	update := &management.Client{}
+	var details []string
+
+	profiles := existing.GetTokenExchange().GetAllowAnyProfileOfType()
+	if !slices.Contains(profiles, mcpOBOProfileType) {
+		profiles = append(profiles, mcpOBOProfileType)
+		update.TokenExchange = &management.ClientTokenExchange{AllowAnyProfileOfType: &profiles}
+		details = append(details, "allow token exchange profile "+mcpOBOProfileType)
+	}
+	if !existing.GetOIDCConformant() {
+		update.OIDCConformant = auth0.Bool(true)
+		details = append(details, "make OIDC conformant")
+	}
+	if existing.GetOrganizationUsage() != organizationUsage {
+		update.OrganizationUsage = auth0.String(organizationUsage)
+		details = append(details, "set organization_usage "+organizationUsage)
+	}
+
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: "OBO client", Name: existing.GetName(), Details: []string{"client ID " + result.ClientID}}
+	if len(details) > 0 {
+		change.Action = mcpActionUpdate
+		change.Details = details
+		change.apply = func(ctx context.Context) error {
+			return p.cli.api.Client.Update(ctx, result.ClientID, update)
+		}
+	}
+	p.plan.add(change)
+}
+
+// planThirdPartyGrant lets third-party MCP clients (registered through CIMD or DCR)
+// request user tokens for the MCP server API.
+func (p *mcpPlanner) planThirdPartyGrant(ctx context.Context, audience string, scopes []string) error {
+	defaultFor := managementv3.ClientGrantDefaultForEnumThirdPartyClients
+	return p.planGrant(ctx, "third-party MCP clients → "+audience, &managementv3.ListClientGrantsRequestParameters{
+		DefaultFor: &defaultFor,
+		Audience:   auth0.String(audience),
+	}, scopes, func() *managementv3.CreateClientGrantRequestContent {
+		return &managementv3.CreateClientGrantRequestContent{DefaultFor: &defaultFor, Audience: audience}
+	})
+}
+
+// planOBOGrant lets the MCP server's OBO client obtain user-delegated tokens for one downstream API.
+func (p *mcpPlanner) planOBOGrant(ctx context.Context, result *mcpServerResult, audience string, scopes []string) error {
+	name := result.Name + " → " + audience
+	newGrant := func() *managementv3.CreateClientGrantRequestContent {
+		return &managementv3.CreateClientGrantRequestContent{ClientID: auth0.String(result.ClientID), Audience: audience}
+	}
+
+	// The OBO client does not exist yet, so neither can its grant.
+	if result.ClientID == "" {
+		p.addGrantCreate(name, scopes, newGrant)
+		return nil
+	}
+
+	return p.planGrant(ctx, name, &managementv3.ListClientGrantsRequestParameters{
+		ClientID: auth0.String(result.ClientID),
+		Audience: auth0.String(audience),
+	}, scopes, newGrant)
+}
+
+// planGrant creates a user-subject grant or adds missing scopes to the existing one.
+func (p *mcpPlanner) planGrant(
+	ctx context.Context,
+	name string,
+	filter *managementv3.ListClientGrantsRequestParameters,
+	scopes []string,
+	newGrant func() *managementv3.CreateClientGrantRequestContent,
+) error {
+	userSubject := managementv3.ClientGrantSubjectTypeEnumUser
+	filter.SubjectType = &userSubject
+
+	page, err := p.cli.apiv3.ClientGrant.List(ctx, filter)
+	if err != nil {
+		return fmt.Errorf("failed to list client grants for %s: %w", name, err)
+	}
+	if len(page.Results) == 0 {
+		p.addGrantCreate(name, scopes, newGrant)
+		return nil
+	}
+
+	grant := page.Results[0]
+	existing := grant.GetScope()
+	var missing []string
+	for _, scope := range scopes {
+		if !slices.Contains(existing, scope) {
+			missing = append(missing, scope)
+		}
+	}
+
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{"user-delegated, scopes " + strings.Join(existing, ", ")}}
+	if len(missing) > 0 {
+		id := grant.GetID()
+		all := append(slices.Clone(existing), missing...)
+		change.Action = mcpActionUpdate
+		change.Details = []string{"add scopes " + strings.Join(missing, ", ")}
+		change.apply = func(ctx context.Context) error {
+			_, err := p.cli.apiv3.ClientGrant.Update(ctx, id, &managementv3.UpdateClientGrantRequestContent{Scope: all})
+			return err
+		}
+	}
+	p.plan.add(change)
+	return nil
+}
+
+func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func() *managementv3.CreateClientGrantRequestContent) {
+	p.plan.add(&mcpChange{
+		Action:  mcpActionCreate,
+		Kind:    "client grant",
+		Name:    name,
+		Details: []string{"user-delegated, scopes " + strings.Join(scopes, ", ")},
+		apply: func(ctx context.Context) error {
+			// Built at apply time so a grant for a just-created OBO client gets its new client ID.
+			grant := newGrant()
+			userSubject := managementv3.ClientGrantSubjectTypeEnumUser
+			grant.SubjectType = &userSubject
+			grant.Scope = scopes
+			_, err := p.cli.apiv3.ClientGrant.Create(ctx, grant)
+			return err
+		},
+	})
+}
+
+func isMCPNotFound(err error) bool {
+	var mErr management.Error
+	return errors.As(err, &mErr) && mErr.Status() == http.StatusNotFound
+}
+
+func renderMCPPlan(cli *cli, plan *mcpPlan) {
+	if cli.json || cli.jsonCompact {
+		renderMCPJSON(cli, plan)
+		return
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n", ansi.Bold("MCP delegation plan for "+cli.tenant))
+	for _, change := range plan.Changes {
+		symbol := map[string]string{
+			mcpActionCreate:    ansi.Green("+ create"),
+			mcpActionUpdate:    ansi.Yellow("~ update"),
+			mcpActionUnchanged: ansi.Faint("= ok    "),
+		}[change.Action]
+		fmt.Fprintf(&b, "%s  %s %s\n", symbol, change.Kind, ansi.Bold(change.Name))
+		for _, detail := range change.Details {
+			fmt.Fprintf(&b, "              %s\n", ansi.Faint(detail))
+		}
+	}
+	for _, warning := range plan.Warnings {
+		fmt.Fprintf(&b, "\n%s %s\n", ansi.Yellow("!"), warning)
+	}
+	fmt.Fprintf(&b, "\n%d change(s) to apply. Organizations, members and role assignments are not changed.\n", plan.pending())
+
+	cli.renderer.Output(b.String())
+}
+
+func renderMCPResult(cli *cli, plan *mcpPlan) {
+	if cli.json || cli.jsonCompact {
+		renderMCPJSON(cli, plan)
+		return
+	}
+
+	cli.renderer.Successf("Applied %d change(s).", plan.pending())
+
+	var b strings.Builder
+	for _, server := range plan.Servers {
+		fmt.Fprintf(&b, "\n%s\n", ansi.Bold("MCP server "+server.Name))
+		fmt.Fprintf(&b, "  AUTH0_DOMAIN=%s\n", cli.tenant)
+		fmt.Fprintf(&b, "  AUTH0_AUDIENCE=%s\n", server.Audience)
+		fmt.Fprintf(&b, "  MCP_AUTH0_CLIENT_ID=%s\n", server.ClientID)
+		fmt.Fprintf(&b, "  MCP_AUTH0_CLIENT_SECRET=%s\n", ansi.Faint("run: auth0 apps show "+server.ClientID+" --reveal-secrets"))
+		for _, target := range server.Targets {
+			fmt.Fprintf(&b, "  %s %s %s\n", ansi.Faint("→"), target.Audience, ansi.Faint("scopes "+strings.Join(target.Scopes, " ")))
+		}
+	}
+	fmt.Fprintf(&b, "\nNext: give users a role with these permissions. Without them, tokens carry no scopes and every tool call is refused.\n")
+	for _, api := range plan.RolePermissions {
+		fmt.Fprintf(&b, "  %s %s\n", api.Audience, ansi.Faint(strings.Join(api.Scopes, " ")))
+	}
+	fmt.Fprintf(&b, "Use %s and %s.\n", ansi.Cyan("auth0 roles permissions add"), ansi.Cyan("auth0 users roles assign"))
+
+	cli.renderer.Output(b.String())
+}
+
+func renderMCPJSON(cli *cli, plan *mcpPlan) {
+	if cli.renderer.Format == display.OutputFormatJSONCompact {
+		cli.renderer.JSONCompactResult(plan)
+		return
+	}
+	cli.renderer.JSONResult(plan)
+}
