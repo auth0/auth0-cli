@@ -268,7 +268,7 @@ func (e *pluginEnv) releaseAs(id string, platform plugins.Platform, version stri
 		edited, err := json.Marshal(manifest)
 		require.NoError(e.t, err)
 
-		archive = registrytest.TarGz(registrytest.ArchiveEntry{Name: name, Body: binary}, registrytest.ArchiveEntry{Name: "plugin.json", Body: edited})
+		archive = registrytest.TarGz(registrytest.ArchiveEntry{Name: bin, Body: binary}, registrytest.ArchiveEntry{Name: "plugin.json", Body: edited})
 	}
 
 	path := pluginArtifactPath(name, version)
