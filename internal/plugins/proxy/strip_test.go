@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -465,21 +464,17 @@ func TestStripSecrets_WorkDoesNotGrowWithTheDepth(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, policy.keptPaths, kept)
 
-			started := time.Now()
 			got, names, steps, err := stripSecretsCounting([]byte(body), policy)
-			elapsed := time.Since(started)
 
 			require.NoError(t, err)
 			assert.Equal(t, want, string(got))
 			assert.Equal(t, []string{"client_secret"}, names)
 
-			// Every member advances every pattern once at most, whatever its depth.
+			// Every member advances every pattern once at most, whatever its depth. The
+			// step count is what proves the work stays in proportion to the members, and
+			// unlike a wall clock bound it does not depend on how busy the runner is.
 			assert.LessOrEqual(t, steps, members*(patterns+kept))
 			assert.Positive(t, steps)
-
-			// The bound is far above what the work needs, and far below what it takes
-			// in proportion to the depth.
-			assert.Less(t, elapsed, 5*time.Second)
 		})
 	}
 }
