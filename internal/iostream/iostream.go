@@ -24,6 +24,13 @@ func IsOutputTerminal() bool {
 	return isatty.IsTerminal(Output.Fd())
 }
 
+// IsErrorTerminal reports whether the messages stream, stderr, is a terminal.
+// Prompts and consent screens are written there, so a person can only answer one
+// when it is true.
+func IsErrorTerminal() bool {
+	return isatty.IsTerminal(Messages.Fd())
+}
+
 // PipedInput reads all data available on stdin when stdin is not a terminal (a
 // pipe or redirect). It returns an empty slice on an interactive terminal. A read
 // failure is returned as an error rather than a panic, so a broken pipe on the
