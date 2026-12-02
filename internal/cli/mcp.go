@@ -55,8 +55,7 @@ type mcpConfig struct {
 }
 
 type mcpTenantConfig struct {
-	DynamicClientRegistration bool     `yaml:"dynamic_client_registration"`
-	DomainConnections         []string `yaml:"domain_connections"`
+	DomainConnections []string `yaml:"domain_connections"`
 }
 
 type mcpServerConfig struct {
@@ -527,11 +526,6 @@ func (p *mcpPlanner) planTenantSettings(ctx context.Context) error {
 		update.ClientIDMetadataDocumentSupported = auth0.Bool(true)
 		details = append(details, "Client ID Metadata Document (CIMD) registration: on")
 	}
-	flags := settings.GetFlags()
-	if p.cfg.Tenant.DynamicClientRegistration && !flags.GetEnableDynamicClientRegistration() {
-		update.Flags = &managementv3.TenantSettingsFlags{EnableDynamicClientRegistration: auth0.Bool(true)}
-		details = append(details, "Dynamic Client Registration: on")
-	}
 
 	change := &mcpChange{Action: mcpActionUnchanged, Kind: "tenant settings", Name: p.cli.tenant, Details: details}
 	if len(details) > 0 {
@@ -775,7 +769,7 @@ func (p *mcpPlanner) planOBOClient(server mcpServerConfig, result *mcpServerResu
 	p.plan.add(change)
 }
 
-// planThirdPartyGrant lets third-party MCP clients (registered through CIMD or DCR)
+// planThirdPartyGrant lets third-party MCP clients (registered through CIMD)
 // request user tokens for the MCP server API.
 func (p *mcpPlanner) planThirdPartyGrant(ctx context.Context, audience string, scopes []string) error {
 	defaultFor := managementv3.ClientGrantDefaultForEnumThirdPartyClients

@@ -226,14 +226,13 @@ func TestBuildMCPPlan_FreshTenant(t *testing.T) {
 		{Name: "orbit-billing-api", Audience: "https://api.orbit.example.com/billing", Scopes: []string{"invoices:read"}},
 		{Name: "orbit-work-api", Audience: "https://api.orbit.example.com/work", Scopes: []string{"projects:read"}},
 	}, plan.RolePermissions, "roles must grant permissions on the MCP API and on each downstream API")
-	assert.Len(t, plan.Changes[0].Details, 3, "compatibility profile, issuer parameter and CIMD are enabled; DCR is opt-in")
+	assert.Len(t, plan.Changes[0].Details, 3, "compatibility profile, issuer parameter and CIMD are enabled")
 
 	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, u *managementv3.UpdateTenantSettingsRequestContent, _ ...any) (*managementv3.UpdateTenantSettingsResponseContent, error) {
 			assert.Equal(t, managementv3.TenantSettingsResourceParameterProfileCompatibility, *u.ResourceParameterProfile)
 			assert.True(t, *u.AuthorizationResponseIssParameterSupported)
 			assert.True(t, *u.ClientIDMetadataDocumentSupported)
-			assert.Nil(t, u.Flags)
 			return nil, nil
 		})
 	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
