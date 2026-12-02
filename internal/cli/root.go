@@ -70,9 +70,10 @@ In agent mode the CLI:
     A bare 'auth0 login' still works but requires a human: the CLI emits the device
     verification URL and code as a JSON object on stdout, then waits while a person
     approves it in a browser.
-  • Exits 0 on success and 130 when interrupted; every other failure exits 1, so
+  • Exits 0 on success and 130 when interrupted. A plugin that ends with a non-zero
+    exit code makes the CLI exit with that code; every other failure exits 1, so
     scripts that treat any non-zero exit as failure keep working. The specific
-    failure class (usage, auth, validation, not_found, conflict, rate_limit, api) is carried
+    failure class (usage, auth, validation, not_found, conflict, rate_limit, api, plugin) is carried
     by the JSON error envelope's "code" field, not by the exit code.`
 
 const panicMessage = `
@@ -181,8 +182,16 @@ func Execute() {
 	// for most of the architectures there's no requirements.
 	ansi.InitConsole()
 
+	rootCmd.SetArgs(cli.guardDoubleDash(rootCmd, os.Args[1:]))
+
 	cancelCtx := contextWithCancel()
 	err := classifyRequiredFlagError(rootCmd.ExecuteContext(cancelCtx))
+
+	// A command that held the interrupt has stopped what it started by now.
+	if interrupted(cancelCtx) {
+		os.Exit(exitInterrupted) // nolint:gocritic
+	}
+
 	if err == nil && cli.helpErr != nil {
 		err = cli.helpErr
 	}
@@ -193,15 +202,35 @@ func Execute() {
 	cli.tracker.Wait(timeoutCtx) // No event should be tracked after this has run.
 
 	if err != nil {
-		if cli.wantsJSONError() {
-			cli.renderer.ErrorJSON(buildErrorEnvelope(err))
-		} else {
-			renderErrorMessage(cli.renderer, err)
-		}
-
-		instrumentation.ReportException(err)
-		os.Exit(exitCodeForError(err)) // nolint:gocritic
+		os.Exit(finishWithError(cli, err)) // nolint:gocritic
 	}
+}
+
+// reportException sends an error to crash reporting. It is a variable so that a
+// test can see whether an error was sent.
+var reportException = instrumentation.ReportException
+
+// finishWithError reports the error of the command and returns the exit code of the
+// process. In JSON and agent mode the error envelope goes to stderr. Otherwise the
+// error is printed for a human, except when a plugin exited with a non-zero code:
+// the plugin printed its own message then, and a line of the CLI would only repeat
+// it. That exit is the plugin's result and not a failure of the CLI, so it is not
+// sent to crash reporting either.
+func finishWithError(cli *cli, err error) int {
+	_, pluginExited := pluginExitCode(err)
+
+	switch {
+	case cli.wantsJSONError():
+		cli.renderer.ErrorJSON(buildErrorEnvelope(err))
+	case !pluginExited:
+		renderErrorMessage(cli.renderer, err)
+	}
+
+	if !pluginExited {
+		reportException(err)
+	}
+
+	return exitCodeForError(err)
 }
 
 // unknownSubcommandFromHelp detects a help request that carries an unknown
@@ -259,11 +288,13 @@ func buildRootCmd(cli *cli) *cobra.Command {
 			ansi.Initialize(cli.noColor)
 			prepareInteractivity(cmd)
 			cli.configureRenderer()
+			cli.warnShadowedPlugin(cmd)
 
 			// Namespace commands (e.g. `auth0 actions`) never call the API
 			// themselves; they only print help or reject an unknown
-			// subcommand, so they must not force authentication.
-			if cmd.HasSubCommands() || !commandRequiresAuthentication(cmd.CommandPath()) {
+			// subcommand, so they must not force authentication. A plugin command
+			// logs in itself, once it knows that the plugin may run.
+			if cmd.HasSubCommands() || !commandRequiresAuthentication(cmd.CommandPath()) || cmd.Annotations[skipAuthAnnotation] == "true" {
 				return nil
 			}
 
@@ -540,8 +571,13 @@ func applyAgentModeDefaults(cli *cli, cmd *cobra.Command) {
 const agentModeEnvVar = "AUTH0_AGENT_MODE"
 
 // resolveAgentMode reports agent mode: an explicit --agent-mode flag wins, then AUTH0_AGENT_MODE (true/false), then a detected agent client.
+// The arguments after a bare "--" are not read, as they belong to a plugin.
 func resolveAgentMode(agentClient string, args []string) bool {
 	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+
 		if arg == "--agent-mode" {
 			return true
 		}
@@ -640,28 +676,41 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(poppyCmd(cli))
 	registerPluginCmd(rootCmd, cli, buildinfo.Version)
 
-	rootCmd.AddCommand(docsCmd(cli))
-	rootCmd.AddCommand(commandsCmd(cli))
-	rootCmd.AddCommand(skillsCmd(cli))
-	rootCmd.AddCommand(agentCmd(cli)) // Deprecated: use skillsCmd.
+	// The commands below are added after the installed plugins, so the plugins
+	// are given them to find out which names a core command owns. The agent
+	// command is deprecated in favor of the skills command.
+	trailing := []*cobra.Command{docsCmd(cli), commandsCmd(cli), skillsCmd(cli), agentCmd(cli)}
 
 	// Keep completion at the bottom.
-	rootCmd.AddCommand(completionCmd(cli))
+	trailing = append(trailing, completionCmd(cli))
+
+	registerPluginCommands(rootCmd, cli, buildinfo.Version, trailing)
+	rootCmd.AddCommand(trailing...)
 }
 
 func contextWithCancel() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
+	guard := &interruptGuard{}
 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
 
 	go func() {
 		<-ch
+
+		// A command that started other processes, such as a plugin, stops them when
+		// the context ends, and Execute exits afterwards. A second interrupt does not
+		// wait for that.
+		if guard.interrupt() {
+			cancel()
+			<-ch
+		}
+
 		defer cancel()
 		os.Exit(exitInterrupted)
 	}()
 
-	return ctx
+	return withInterruptGuard(ctx, guard)
 }
 
 func overrideHelpAndVersionFlagText(cmd *cobra.Command) {
@@ -853,9 +902,18 @@ func resolveInstallIDForTracking(cli *cli) string {
 }
 
 func classifyCommandFailure(err error) map[string]string {
-	return map[string]string{
+	properties := map[string]string{
 		"success":      "false",
 		"error_class":  errorClass(err),
 		"error_reason": errorReason(err),
 	}
+
+	// A plugin that exits with a non-zero code is the outcome of the plugin and not
+	// an error of the CLI, so it is recorded with the exit code of the process.
+	if code, ok := pluginExitCode(err); ok {
+		properties["outcome"] = "plugin_exit"
+		properties["exit_code"] = strconv.Itoa(code)
+	}
+
+	return properties
 }
