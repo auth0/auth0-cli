@@ -339,6 +339,23 @@ func TestParseIndex_Invalid(t *testing.T) {
 	}{
 		{name: "a plugin without an id", mutate: removeValue("plugins", 0, "id"), wantErrs: []string{"plugins[0].id: required field is missing"}},
 		{name: "a plugin id without a registry", mutate: setValue("checkmate", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:"}},
+		{name: "a plugin id that is a device name on Windows", mutate: setValue("auth0/con", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:", "device name on Windows"}},
+		{name: "a plugin registry that is a device name on Windows", mutate: setValue("nul/checkmate", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:", "device name on Windows"}},
+		{
+			name:     "a revocation of a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": "auth0/lpt1", "version": "1.0.0", "reason": "Bad"}}, "revoked"),
+			wantErrs: []string{"revoked[0].id:", "device name on Windows"},
+		},
+		{
+			name:     "a deprecation of a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": "auth0/com9", "message": "Old"}}, "deprecated"),
+			wantErrs: []string{"deprecated[0].id:", "device name on Windows"},
+		},
+		{
+			name:     "a replacement that is a device name on Windows",
+			mutate:   setValue([]any{map[string]any{"id": testPluginID, "message": "Old", "replacement": "auth0/aux"}}, "deprecated"),
+			wantErrs: []string{"deprecated[0].replacement:", "device name on Windows"},
+		},
 		{name: "a version that is not semver", mutate: setValue("1.0", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a prerelease version", mutate: setValue("1.0.0-beta.1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a version with build metadata", mutate: setValue("1.0.0+abc", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
@@ -1125,6 +1142,43 @@ func TestParseIndex_SemanticFailures(t *testing.T) {
 	}
 }
 
+func TestParseIndex_WindowsExecutable(t *testing.T) {
+	tests := []struct {
+		name     string
+		platform plugins.Platform
+		bin      string
+
+		// The expected error, which is empty when the index is valid.
+		wantErr string
+	}{
+		{name: "an exe", platform: plugins.PlatformWindowsX64, bin: "plugin.exe"},
+		{name: "an exe in upper case", platform: plugins.PlatformWindowsX64, bin: "PLUGIN.EXE"},
+		{name: "a name that holds another extension before the exe", platform: plugins.PlatformWindowsX64, bin: "plugin.cmd.exe"},
+		{name: "a name without an extension", platform: plugins.PlatformWindowsX64, bin: "plugin", wantErr: `plugins[0].versions[0].artifacts[2].bin: "plugin" must end in .exe`},
+		{name: "a bat script", platform: plugins.PlatformWindowsX64, bin: "plugin.bat", wantErr: `plugins[0].versions[0].artifacts[2].bin: "plugin.bat" must end in .exe`},
+		{name: "a cmd script in upper case", platform: plugins.PlatformWindowsX64, bin: "PLUGIN.CMD", wantErr: `plugins[0].versions[0].artifacts[2].bin: "PLUGIN.CMD" must end in .exe`},
+		{name: "a script name on a platform that is not Windows", platform: plugins.PlatformLinuxArm64, bin: "plugin.cmd"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			record := registrytest.NewVersion("1.0.0")
+			record.Platforms = append(record.Platforms, test.platform)
+			record.Artifacts = append(record.Artifacts, registrytest.NewArtifact(test.platform, "https://downloads.example.com/1.0.0/plugin.zip", registry.ArtifactFormatZip, test.bin, []byte("archive")))
+
+			_, err := registry.ParseIndex(registrytest.NewIndexBuilder().AddPlugin(registrytest.NewPlugin(testPluginID, record)).Build())
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			requireInvalid(t, err, test.wantErr)
+		})
+	}
+}
+
 func TestParseIndex_DuplicateKeys(t *testing.T) {
 	// The helper "after" adds a key right after the first time the marker
 	// appears, which makes the object that the marker opens have that key twice.
@@ -1473,6 +1527,7 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"unsafe-text":               {"does not match pattern", "maxLength"},
 		"text-too-long":             {"maxLength: got 201, want 200"},
 		"optional-mark-in-reason":   {"'not' failed"},
+		"windows-device-name":       {"device name on Windows"},
 	}
 
 	for _, vector := range vectors.Invalid {

@@ -1485,6 +1485,70 @@
           }
         ]
       }
+    },
+    {
+      "name": "a plugin id that is a device name on Windows",
+      "reason": "windows-device-name",
+      "names": "plugins[0].id",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/con",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
