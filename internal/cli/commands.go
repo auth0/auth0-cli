@@ -41,7 +41,38 @@ type commandNode struct {
 	RequiresAuth bool          `json:"requiresAuth"`
 	Flags        []commandFlag `json:"flags,omitempty"`
 	Note         string        `json:"note,omitempty"`
-	Subcommands  []commandNode `json:"subcommands,omitempty"`
+
+	// Source is "plugin" for a command that an installed plugin adds, and is left
+	// out for a core command of the CLI, so no source means a core command and the
+	// output for the core commands does not change. The fields below are set for
+	// plugin commands only.
+	Source         string         `json:"source,omitempty"`
+	PluginID       string         `json:"pluginId,omitempty"`
+	PluginVersion  string         `json:"pluginVersion,omitempty"`
+	RequiredScopes []string       `json:"requiredScopes,omitempty"`
+	Interactive    bool           `json:"interactive,omitempty"`
+	Output         *commandOutput `json:"output,omitempty"`
+
+	// ExitCodes are the exit codes that the manifest of a plugin command documents,
+	// sorted by code. They are listed with the detail of the command only, like the
+	// flags, and they are documentation: the CLI does not check them.
+	ExitCodes []commandExitCode `json:"exitCodes,omitempty"`
+
+	Subcommands []commandNode `json:"subcommands,omitempty"`
+}
+
+// commandExitCode is one exit code of a plugin command, as its manifest documents it.
+type commandExitCode struct {
+	Code    int    `json:"code"`
+	Meaning string `json:"meaning"`
+}
+
+// commandOutput is the output a plugin command supports, as its manifest declares
+// it: the --json and --json-compact flags, the --csv flag, and agent mode.
+type commandOutput struct {
+	JSON      bool `json:"json"`
+	CSV       bool `json:"csv"`
+	AgentMode bool `json:"agentMode"`
 }
 
 // rawAPIFallbackNote points an agent to `auth0 api` when the listed flags don't
@@ -81,8 +112,9 @@ func commandsCmd(cli *cli) *cobra.Command {
 			"`auth0 commands apps` or `auth0 commands apps create`. This keeps the output focused when " +
 			"you only care about one area.\n\n" +
 			"Use `--flat` to list every runnable command on its own line, which is the easiest form to " +
-			"scan or match an intent against. Add `--detailed` to include usage lines, flags, arguments and " +
-			"whether authentication is required for each command, so you (or an agent) can construct a valid " +
+			"scan or match an intent against. Add `--detailed` to include usage lines, flags, arguments, " +
+			"the documented exit codes of plugin commands and whether authentication is required for " +
+			"each command, so you (or an agent) can construct a valid " +
 			"invocation without opening each `--help` page. Use `--json` for a machine-readable representation.",
 		Example: `  auth0 commands
   auth0 commands --flat
@@ -178,6 +210,21 @@ func buildNode(cmd *cobra.Command, level, maxDepth int, detailed bool) commandNo
 		Short:        cmd.Short,
 		Runnable:     isRunnableLeaf(cmd),
 		RequiresAuth: commandRequiresAuthentication(cmd.CommandPath()),
+	}
+
+	if info, ok := pluginInfoOf(cmd); ok {
+		node.Source = "plugin"
+		node.PluginID = info.ID
+		node.PluginVersion = info.Version
+		node.RequiredScopes = info.Scopes
+		node.Interactive = info.Interactive
+		node.Output = info.Output
+
+		// The exit codes are documentation, like the flags, so they come with the
+		// detail of the command only.
+		if detailed {
+			node.ExitCodes = info.ExitCodes
+		}
 	}
 
 	if detailed {
