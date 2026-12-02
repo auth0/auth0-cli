@@ -1036,7 +1036,11 @@ func TestPluginRun_Environment(t *testing.T) {
 		// Windows names are not case sensitive, and a plugin gets the variables that
 		// it needs to find its way around the system.
 		if runtime.GOOS == "windows" {
-			for _, system := range []string{"SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "ComSpec"} {
+			for _, system := range []string{
+				"SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "PATHEXT", "ComSpec",
+				"USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+				"ProgramData", "ALLUSERSPROFILE", "ProgramFiles", "ProgramFiles(x86)", "PROCESSOR_ARCHITECTURE",
+			} {
 				if strings.EqualFold(name, system) {
 					return true
 				}
