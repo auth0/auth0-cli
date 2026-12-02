@@ -2,6 +2,7 @@ package display
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,7 +42,9 @@ type PluginSearchResult struct {
 	Deprecated  *PluginDeprecation `json:"deprecated"`
 }
 
-// PluginListEntry is one installed plugin.
+// PluginListEntry is one installed plugin, or a plugin that is only linked from a
+// local build. Linked is true when a local build runs in place of the installed
+// copy, or when there is no installed copy.
 type PluginListEntry struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -49,6 +52,7 @@ type PluginListEntry struct {
 	Pinned    bool   `json:"pinned"`
 	Previous  string `json:"previous"`
 	SizeBytes int64  `json:"sizeBytes"`
+	Linked    bool   `json:"linked"`
 }
 
 // PluginChangeResult is the result of an install or an update of one plugin.
@@ -150,6 +154,10 @@ type PluginDetails struct {
 	Deprecated      *PluginDeprecation `json:"deprecated"`
 	ApprovedTenants []PluginApproval   `json:"approvedTenants"`
 
+	// Linked is true when a local build of the plugin runs, whatever else is
+	// installed.
+	Linked bool `json:"linked"`
+
 	// Secrets are the secret fields that the version asks to keep in responses,
 	// RemovedFields what the registry removes otherwise, and Commands the commands
 	// of the version.
@@ -181,14 +189,30 @@ func (v *pluginSearchView) Object() any {
 
 type pluginListView struct {
 	PluginListEntry
+
+	// WithLinked adds the column that marks the linked plugins. Without a linked
+	// plugin in the list the column would only ever say no.
+	withLinked bool
 }
 
 func (v *pluginListView) AsTableHeader() []string {
-	return []string{"ID", "Version", "Pinned", "Previous", "Size"}
+	header := []string{"ID", "Version", "Pinned", "Previous", "Size"}
+
+	if v.withLinked {
+		header = append(header, "Linked")
+	}
+
+	return header
 }
 
 func (v *pluginListView) AsTableRow() []string {
-	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Pinned), plugins.SafeText(v.Previous), formatSize(v.SizeBytes)}
+	row := []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Pinned), plugins.SafeText(v.Previous), formatSize(v.SizeBytes)}
+
+	if v.withLinked {
+		row = append(row, yesNo(v.Linked))
+	}
+
+	return row
 }
 
 func (v *pluginListView) Object() any {
@@ -377,6 +401,11 @@ func (v *pluginInfoView) KeyValues() [][]string {
 	}
 
 	rows = append(rows, plainRow("APPROVED TENANTS", approved))
+
+	if v.Linked {
+		rows = append(rows, plainRow("LINKED", "yes, a local build runs in place of any installed copy"))
+	}
+
 	rows = append(rows, v.detailRows()...)
 
 	// A value may take what is left of the line after the column of the labels.
@@ -484,7 +513,7 @@ func (v *pluginInfoView) commandLines(width int) string {
 
 	// The exit codes are in the plugin.json of an installed copy, not in the
 	// registry, so the shown version has to be the one that is installed.
-	if v.Installed == nil || !v.Installed.Verified || v.Installed.Version != v.Version {
+	if !v.Linked && (v.Installed == nil || !v.Installed.Verified || v.Installed.Version != v.Version) {
 		lines = append(lines, styledLines(ansi.Faint, "Exit codes are shown once this version is installed.", width)...)
 	}
 
@@ -517,9 +546,11 @@ func (r *Renderer) PluginList(installed []PluginListEntry) {
 		return
 	}
 
+	withLinked := slices.ContainsFunc(installed, func(plugin PluginListEntry) bool { return plugin.Linked })
+
 	results := make([]View, 0, len(installed))
 	for _, plugin := range installed {
-		results = append(results, &pluginListView{plugin})
+		results = append(results, &pluginListView{PluginListEntry: plugin, withLinked: withLinked})
 	}
 
 	r.Results(results)
