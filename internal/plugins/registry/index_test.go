@@ -3,7 +3,9 @@ package registry_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -443,16 +445,587 @@ func TestParseIndex_Format(t *testing.T) {
 		assert.Equal(t, 12, index.Policy.CheckIntervalHours)
 	})
 
-	t.Run("keeps the scope table and the secret fields as they are", func(t *testing.T) {
-		index, err := parseMutated(t, func(index map[string]any) {
-			index["scopeTable"] = map[string]any{"checkmate": []any{"read:clients"}}
-			index["secretFields"] = []any{"client_secret"}
-		})
+	t.Run("round trips the scope table and the secret fields", func(t *testing.T) {
+		table := registry.ScopeTable{FormatVersion: 1, Rules: []registry.ScopeRule{
+			{Method: "GET", Path: "/api/v2/clients/{id}", AnyOf: []string{"read:clients", "read:client_keys"}},
+			{Method: "GET", Path: "/api/v2/connections/{id}", AnyOf: []string{"read:connections"}, FieldScopes: []string{"read:connections_options"}},
+		}}
+		fields := registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret"}, Paths: []string{"$[*].options.bindPassword"}}
+
+		index, err := registry.ParseIndex(testBuilder().SetScopeTable(table).SetSecretFields(fields).Build())
 
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"checkmate":["read:clients"]}`, string(index.ScopeTable))
-		assert.JSONEq(t, `["client_secret"]`, string(index.SecretFields))
+		assert.Equal(t, table, index.ScopeTable)
+		assert.Equal(t, fields, index.SecretFields)
 	})
+
+	t.Run("leaves the scope table and the secret fields zero when the index has none", func(t *testing.T) {
+		index, err := registry.ParseIndex(testBuilder().Build())
+
+		require.NoError(t, err)
+		assert.Zero(t, index.ScopeTable)
+		assert.Zero(t, index.SecretFields)
+	})
+}
+
+func TestParseIndex_ScopeTable(t *testing.T) {
+	rule := func(method, path string, anyOf ...any) map[string]any {
+		return map[string]any{"method": method, "path": path, "anyOf": anyOf}
+	}
+	table := func(rules ...any) map[string]any {
+		return map[string]any{"formatVersion": 1, "rules": append([]any{}, rules...)}
+	}
+	segments := func(n int) string { return "/api/v2" + strings.Repeat("/a", n) }
+	generate := func(n int, item func(i string) any) []any {
+		list := make([]any, 0, n)
+		for i := range n {
+			list = append(list, item(strconv.Itoa(i)))
+		}
+
+		return list
+	}
+	scopes := func(n int) []any { return generate(n, func(i string) any { return "read:s" + i }) }
+	withFields := func(anyOf []any, fieldScopes ...any) map[string]any {
+		return map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": anyOf, "fieldScopes": append([]any{}, fieldScopes...)}
+	}
+	many := func(n int) []any {
+		return generate(n, func(i string) any { return rule("GET", "/api/v2/r"+i, "read:clients") })
+	}
+
+	valid := []struct {
+		name   string
+		mutate func(index map[string]any)
+	}{
+		{name: "a parameter in camel case", mutate: setValue(table(rule("GET", "/api/v2/actions/actions/{actionId}/versions/{id}", "read:actions")), "scopeTable")},
+		{name: "a rule with a parameter", mutate: setValue(table(rule("GET", "/api/v2/clients/{id}", "read:clients")), "scopeTable")},
+		{name: "every method", mutate: setValue(table(
+			rule("GET", "/api/v2/a", "read:a"), rule("POST", "/api/v2/a", "create:a"), rule("PUT", "/api/v2/a", "update:a"),
+			rule("PATCH", "/api/v2/a", "update:a"), rule("DELETE", "/api/v2/a", "delete:a"),
+		), "scopeTable")},
+		{name: "16 segments", mutate: setValue(table(rule("GET", segments(16), "read:a")), "scopeTable")},
+		{name: "8 alternatives", mutate: setValue(table(rule("GET", "/api/v2/a", scopes(8)...)), "scopeTable")},
+		{name: "5000 rules", mutate: setValue(table(many(5000)...), "scopeTable")},
+		{name: "a table without rules", mutate: setValue(table(), "scopeTable")},
+		{name: "a field scope", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options")), "scopeTable")},
+		{name: "two field scopes", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options", "read:a_extra")), "scopeTable")},
+		{name: "an empty list of field scopes", mutate: setValue(table(withFields([]any{"read:a"})), "scopeTable")},
+		{name: "20 field scopes", mutate: setValue(table(withFields([]any{"read:a"}, scopes(20)...)), "scopeTable")},
+		{name: "the same field scope in two rules", mutate: setValue(table(
+			withFields([]any{"read:a"}, "read:x_options"),
+			map[string]any{"method": "GET", "path": "/api/v2/b", "anyOf": []any{"read:b"}, "fieldScopes": []any{"read:x_options"}},
+		), "scopeTable")},
+		{name: "a scope that is a field scope of one rule and an alternative of another", mutate: setValue(table(
+			withFields([]any{"read:a"}, "read:b"),
+			rule("GET", "/api/v2/b", "read:b"),
+		), "scopeTable")},
+	}
+
+	for _, test := range valid {
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			_, err := parseMutated(t, test.mutate)
+			assert.NoError(t, err)
+		})
+	}
+
+	tests := []struct {
+		name     string
+		mutate   func(index map[string]any)
+		wantErrs []string
+	}{
+		{name: "a newer scope table format", mutate: setValue(map[string]any{"formatVersion": 2, "rules": []any{}}, "scopeTable"), wantErrs: []string{"scopeTable.formatVersion:"}},
+		{name: "a scope table without rules", mutate: setValue(map[string]any{"formatVersion": 1}, "scopeTable"), wantErrs: []string{"scopeTable.rules: required field is missing"}},
+		{name: "an unknown field in the scope table", mutate: setValue(map[string]any{"formatVersion": 1, "rules": []any{}, "extra": 1}, "scopeTable"), wantErrs: []string{"scopeTable.extra: unknown field"}},
+		{name: "an unknown field in a rule", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "extra": 1}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].extra: unknown field"}},
+		{name: "a rule field written in another case", mutate: setValue(table(map[string]any{"Method": "GET", "method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].Method: unknown field"}},
+		{name: "a method in lowercase", mutate: setValue(table(rule("get", "/api/v2/a", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].method:"}},
+		{name: "a method that is not allowed", mutate: setValue(table(rule("HEAD", "/api/v2/a", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].method:"}},
+		{name: "a path outside the Management API", mutate: setValue(table(rule("GET", "/oauth/token", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "the prefix in another case", mutate: setValue(table(rule("GET", "/API/v2/a", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a path with no resource", mutate: setValue(table(rule("GET", "/api/v2", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a trailing slash", mutate: setValue(table(rule("GET", "/api/v2/a/", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "an empty segment", mutate: setValue(table(rule("GET", "/api/v2/a//b", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "17 segments", mutate: setValue(table(rule("GET", segments(17), "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a dot segment", mutate: setValue(table(rule("GET", "/api/v2/a/./b", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path: segment 2 must not be"}},
+		{name: "a dot dot segment", mutate: setValue(table(rule("GET", "/api/v2/a/../b", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path: segment 2 must not be"}},
+		{name: "an encoded segment", mutate: setValue(table(rule("GET", "/api/v2/a%2fb", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a parameter that starts with a digit", mutate: setValue(table(rule("GET", "/api/v2/a/{1id}", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a parameter with a dash", mutate: setValue(table(rule("GET", "/api/v2/a/{client-id}", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a parameter mixed with text", mutate: setValue(table(rule("GET", "/api/v2/a/x{id}", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].path:"}},
+		{name: "a rule without alternatives", mutate: setValue(table(rule("GET", "/api/v2/a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "a rule with an empty list of alternatives", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "9 alternatives", mutate: setValue(table(rule("GET", "/api/v2/a", scopes(9)...)), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "a scope that is not a scope", mutate: setValue(table(rule("GET", "/api/v2/a", "read-clients")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf[0]:"}},
+		{name: "the same alternative twice", mutate: setValue(table(rule("GET", "/api/v2/a", "read:a", "read:a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "5001 rules", mutate: setValue(table(many(5001)...), "scopeTable"), wantErrs: []string{"scopeTable.rules:"}},
+		{name: "a field scope that is not a scope", mutate: setValue(table(withFields([]any{"read:a"}, "read-a")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "a field scope in capitals", mutate: setValue(table(withFields([]any{"read:a"}, "READ:A")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "a field scope that is not text", mutate: setValue(table(withFields([]any{"read:a"}, 1)), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes[0]:"}},
+		{name: "21 field scopes", mutate: setValue(table(withFields([]any{"read:a"}, scopes(21)...)), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{name: "the same field scope twice", mutate: setValue(table(withFields([]any{"read:a"}, "read:a_options", "read:a_options")), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{
+			name:     "a scope in both lists",
+			mutate:   setValue(table(rule("GET", "/api/v2/z", "read:z"), withFields([]any{"read:a", "read:b"}, "read:c", "read:b")), "scopeTable"),
+			wantErrs: []string{`scopeTable.rules[1].fieldScopes[1]: scope "read:b" is also in anyOf`},
+		},
+		{name: "field scopes that are not a list", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "fieldScopes": "read:a_options"}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldScopes:"}},
+		{name: "field scopes without alternatives", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "fieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "field scopes with an empty list of alternatives", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{}, "fieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].anyOf:"}},
+		{name: "field scopes written in another case", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "fieldscopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].fieldscopes: unknown field"}},
+		{name: "field scopes with a capital", mutate: setValue(table(map[string]any{"method": "GET", "path": "/api/v2/a", "anyOf": []any{"read:a"}, "FieldScopes": []any{"read:a_options"}}), "scopeTable"), wantErrs: []string{"scopeTable.rules[0].FieldScopes: unknown field"}},
+		{
+			name:     "the same rule twice",
+			mutate:   setValue(table(rule("GET", "/api/v2/a/{id}", "read:a"), rule("GET", "/api/v2/a/{id}", "read:b")), "scopeTable"),
+			wantErrs: []string{"scopeTable.rules[1]: duplicate rule for GET /api/v2/a/{id}, already defined by scopeTable.rules[0]"},
+		},
+		{
+			name:     "rules that only differ in the name of a parameter",
+			mutate:   setValue(table(rule("GET", "/api/v2/a/{id}", "read:a"), rule("GET", "/api/v2/a/{client_id}", "read:b")), "scopeTable"),
+			wantErrs: []string{"scopeTable.rules[1]: duplicate rule"},
+		},
+		{name: "a null scope table", mutate: setValue(nil, "scopeTable"), wantErrs: []string{"scopeTable:"}},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			index, err := parseMutated(t, test.mutate)
+
+			assert.Nil(t, index)
+			requireInvalid(t, err, test.wantErrs...)
+		})
+	}
+}
+
+func TestValidate_ScopeTableAndSecretFields(t *testing.T) {
+	good := registry.ScopeRule{Method: "GET", Path: "/api/v2/clients/{clientId}", AnyOf: []string{"read:clients"}}
+	table := func(rules ...registry.ScopeRule) registry.ScopeTable {
+		return registry.ScopeTable{FormatVersion: 1, Rules: rules}
+	}
+
+	assert.NoError(t, table(good).Validate())
+	assert.NoError(t, registry.SecretFields{FormatVersion: 2, Anywhere: []string{"client_secret", "private_key"}}.Validate())
+
+	tests := []struct {
+		name     string
+		err      error
+		wantPart string
+	}{
+		{name: "an empty scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{""}}).Validate(), wantPart: "scopeTable.rules[0].anyOf[0]:"},
+		{name: "no scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a"}).Validate(), wantPart: "scopeTable.rules[0].anyOf:"},
+		{name: "an empty field scope", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{""}}).Validate(), wantPart: "scopeTable.rules[0].fieldScopes[0]:"},
+		{name: "a field scope without alternatives", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", FieldScopes: []string{"read:a_options"}}).Validate(), wantPart: "scopeTable.rules[0].anyOf:"},
+		{name: "a field scope twice", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:b", "read:b"}}).Validate(), wantPart: "scopeTable.rules[0].fieldScopes:"},
+		{name: "a scope in both lists", err: table(good, registry.ScopeRule{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a"}}).Validate(), wantPart: `scopeTable.rules[1].fieldScopes[0]: scope "read:a" is also in anyOf`},
+		{name: "the same rule twice", err: table(good, good).Validate(), wantPart: "scopeTable.rules[1]: duplicate rule"},
+		{name: "a dot dot segment", err: table(registry.ScopeRule{Method: "GET", Path: "/api/v2/a/../b", AnyOf: []string{"read:a"}}).Validate(), wantPart: "scopeTable.rules[0].path: segment 2 must not be"},
+		{name: "a table of another format", err: registry.ScopeTable{FormatVersion: 2, Rules: []registry.ScopeRule{good}}.Validate(), wantPart: "scopeTable.formatVersion:"},
+		{name: "a name with a dot", err: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"a.b"}}.Validate(), wantPart: "secretFields.anywhere[0]:"},
+		{name: "names that differ in case", err: registry.SecretFields{FormatVersion: 2, Anywhere: []string{"a", "A"}}.Validate(), wantPart: "secretFields.anywhere[1]: duplicate name"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.ErrorIs(t, test.err, registry.ErrInvalidIndex)
+			assert.Contains(t, test.err.Error(), test.wantPart)
+		})
+	}
+}
+
+func TestScopeTable_FieldScopeNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		rules []registry.ScopeRule
+		want  map[string]struct{}
+	}{
+		{name: "no rules", want: map[string]struct{}{}},
+		{name: "no field scopes", rules: []registry.ScopeRule{{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}}}, want: map[string]struct{}{}},
+		{
+			name: "a field scope",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a_options"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}},
+		},
+		{
+			name: "the same field scope in two rules counts once",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:a_options"}},
+				{Method: "GET", Path: "/api/v2/b", AnyOf: []string{"read:b"}, FieldScopes: []string{"read:a_options", "read:b_options"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}, "read:b_options": {}},
+		},
+		{
+			name: "a scope that is an alternative of another rule is not only a field scope",
+			rules: []registry.ScopeRule{
+				{Method: "GET", Path: "/api/v2/a", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:b", "read:a_options"}},
+				{Method: "GET", Path: "/api/v2/b", AnyOf: []string{"read:b"}},
+			},
+			want: map[string]struct{}{"read:a_options": {}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			table := registry.ScopeTable{FormatVersion: 1, Rules: test.rules}
+
+			assert.Equal(t, test.want, table.FieldScopeNames())
+		})
+	}
+}
+
+func TestSecretFields_Validate(t *testing.T) {
+	fields := func(anywhere []string, paths ...string) registry.SecretFields {
+		return registry.SecretFields{FormatVersion: 2, Anywhere: anywhere, Paths: paths}
+	}
+	generate := func(n int, prefix string) []string {
+		list := make([]string, 0, n)
+		for i := range n {
+			list = append(list, prefix+strconv.Itoa(i))
+		}
+
+		return list
+	}
+	chain := func(segments int) string { return "$" + strings.Repeat(".a", segments-1) + ".b" }
+
+	valid := []struct {
+		name   string
+		fields registry.SecretFields
+	}{
+		{name: "names that are removed at any depth", fields: fields([]string{"client_secret", "signing_keys", "encryption_key", "private_key", "access_token", "refresh_token"})},
+		{name: "only paths", fields: fields(nil, "$[*].options.bindPassword")},
+		{name: "paths and names", fields: fields([]string{"client_secret"}, "$.options.bindPassword", "$.credentials.password", "$[*].options.bindPassword")},
+		{name: "an ambiguous name inside a path", fields: fields(nil, "$[*].options.bindPassword", "$.password", "$.a.token", "$.key", "$.authentication_methods.secret")},
+		{name: "a name that only contains an ambiguous name", fields: fields([]string{"password_hash", "secret_key", "tokens"})},
+		{name: "a name of 100 characters", fields: fields([]string{strings.Repeat("a", 100)})},
+		{name: "200 names", fields: fields(generate(200, "n"))},
+		{name: "500 paths", fields: fields(nil, generate(500, "$.p")...)},
+		{name: "12 segments", fields: fields(nil, chain(12))},
+		{name: "items in the middle of a path", fields: fields(nil, "$[*][*].a[*].b")},
+		{name: "a descendant step", fields: fields(nil, "$.actions[*]..params.basic.password", "$.actions[*]..params.token", "$.a..client_secret", "$.a..b..c.d")},
+		{name: "a path of 300 characters", fields: fields(nil, "$"+strings.Repeat("."+strings.Repeat("a", 26), 11)+".a")},
+		{name: "a star, which is a name like any other and not a wildcard", fields: fields(nil, "$.*.b")},
+		{name: "a name with a dash and a digit", fields: fields([]string{"x-api-key-2"}, "$.x-api-key-2")},
+	}
+
+	for _, test := range valid {
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			assert.NoError(t, test.fields.Validate())
+		})
+	}
+
+	tests := []struct {
+		name     string
+		fields   registry.SecretFields
+		wantErrs []string
+	}{
+		{name: "the first format version", fields: registry.SecretFields{FormatVersion: 1, Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 1, only version 2 is supported"}},
+		{name: "a newer format version", fields: registry.SecretFields{FormatVersion: 3, Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 3, only version 2 is supported"}},
+		{name: "no format version", fields: registry.SecretFields{Anywhere: []string{"client_secret"}}, wantErrs: []string{"secretFields.formatVersion: unsupported format version 0"}},
+		{name: "neither names nor paths", fields: fields(nil), wantErrs: []string{"secretFields: lists no field"}},
+		{name: "empty lists", fields: fields([]string{}, []string{}...), wantErrs: []string{"secretFields: lists no field"}},
+		{name: "an empty name", fields: fields([]string{""}), wantErrs: []string{"secretFields.anywhere[0]: name must not be empty"}},
+		{name: "a name of 101 characters", fields: fields([]string{strings.Repeat("a", 101)}), wantErrs: []string{"secretFields.anywhere[0]: name is longer than 100 characters"}},
+		{name: "a name with a dot", fields: fields([]string{"options.client_secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with an opening bracket", fields: fields([]string{"a[0"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a closing bracket", fields: fields([]string{"a]"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a dollar", fields: fields([]string{"$a"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a space", fields: fields([]string{"client secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a tab", fields: fields([]string{"client\tsecret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name with a control character", fields: fields([]string{"client\x00secret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "a name that is not UTF-8", fields: fields([]string{"client\xffsecret"}), wantErrs: []string{"secretFields.anywhere[0]:"}},
+		{name: "ambiguous password", fields: fields([]string{"password"}), wantErrs: []string{`secretFields.anywhere[0]: name "password" is too ambiguous`}},
+		{name: "ambiguous token", fields: fields([]string{"token"}), wantErrs: []string{`secretFields.anywhere[0]: name "token" is too ambiguous`}},
+		{name: "ambiguous key", fields: fields([]string{"key"}), wantErrs: []string{`secretFields.anywhere[0]: name "key" is too ambiguous`}},
+		{name: "ambiguous secret", fields: fields([]string{"secret"}), wantErrs: []string{`secretFields.anywhere[0]: name "secret" is too ambiguous`}},
+		{name: "ambiguous authentication_methods", fields: fields([]string{"authentication_methods"}), wantErrs: []string{`secretFields.anywhere[0]: name "authentication_methods" is too ambiguous`}},
+		{name: "an ambiguous name in capitals", fields: fields([]string{"PASSWORD"}), wantErrs: []string{`secretFields.anywhere[0]: name "PASSWORD" is too ambiguous`}},
+		{name: "an ambiguous name that only equals one when case is folded", fields: fields([]string{"pas\u017fword"}), wantErrs: []string{"secretFields.anywhere[0]: name \"pas\u017fword\" is too ambiguous"}},
+		{name: "an ambiguous name after a good one", fields: fields([]string{"client_secret", "Token"}), wantErrs: []string{"secretFields.anywhere[1]:"}},
+		{name: "201 names", fields: fields(generate(201, "n")), wantErrs: []string{"secretFields.anywhere: has 201 entries, at most 200 are allowed"}},
+		{name: "names that only differ in case", fields: fields([]string{"client_secret", "Client_Secret"}), wantErrs: []string{`secretFields.anywhere[1]: duplicate name "Client_Secret", already used by secretFields.anywhere[0]`}},
+		{name: "names that only differ in case, the capitalized one first", fields: fields([]string{"Client_Secret", "client_secret"}), wantErrs: []string{`secretFields.anywhere[1]: duplicate name "client_secret", already used by secretFields.anywhere[0]`}},
+		{name: "the same name twice", fields: fields([]string{"a", "b", "a"}), wantErrs: []string{"secretFields.anywhere[2]: duplicate name"}},
+		{name: "a path without the root", fields: fields(nil, "options.bindPassword"), wantErrs: []string{`secretFields.paths[0]: path "options.bindPassword" must start with $`}},
+		{name: "an empty path", fields: fields(nil, ""), wantErrs: []string{`secretFields.paths[0]: path "" must start with $`}},
+		{name: "the root alone", fields: fields(nil, "$"), wantErrs: []string{`secretFields.paths[0]: path "$" has no segment`}},
+		{name: "a path that ends in an item", fields: fields(nil, "$.a[*]"), wantErrs: []string{`secretFields.paths[0]: path "$.a[*]" ends in [*]`}},
+		{name: "the root and an item", fields: fields(nil, "$[*]"), wantErrs: []string{`secretFields.paths[0]: path "$[*]" ends in [*]`}},
+		{name: "a path with an empty name", fields: fields(nil, "$.a.[*]"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path that ends in a dot", fields: fields(nil, "$.a."), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a name and no dot", fields: fields(nil, "$a"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a bracket and no item", fields: fields(nil, "$.a[]"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with an index", fields: fields(nil, "$.a[0].b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a quoted name", fields: fields(nil, "$['a'].b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path that starts with a descendant step", fields: fields(nil, "$..b"), wantErrs: []string{`secretFields.paths[0]: path "$..b" starts with a descendant step, use anywhere for a name at any depth`}},
+		{name: "a descendant step without a name", fields: fields(nil, "$.a.."), wantErrs: []string{"secretFields.paths[0]: path \"$.a..\" has a descendant step that is not followed by a name"}},
+		{name: "a descendant step and an ambiguous name", fields: fields(nil, "$.actions[*]..token"), wantErrs: []string{"secretFields.paths[0]: path \"$.actions[*]..token\" ends in the ambiguous name \"token\" right after a descendant step"}},
+		{name: "three descendant steps", fields: fields(nil, "$.a..b..c..d"), wantErrs: []string{"secretFields.paths[0]: path \"$.a..b..c..d\" has more than 2 descendant steps"}},
+		{name: "descendant paths that only differ in case", fields: fields(nil, "$.a..b", "$.A..B"), wantErrs: []string{"secretFields.paths[1]: duplicate path"}},
+		{name: "a path with a second root", fields: fields(nil, "$.a.$.b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a space", fields: fields(nil, "$.a b"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a control character", fields: fields(nil, "$.a\nb"), wantErrs: []string{"secretFields.paths[0]:"}},
+		{name: "a path with a name of 101 characters", fields: fields(nil, "$."+strings.Repeat("a", 101)), wantErrs: []string{"secretFields.paths[0]: path"}},
+		{name: "13 segments", fields: fields(nil, chain(13)), wantErrs: []string{"secretFields.paths[0]: path"}},
+		{name: "a path of 301 characters", fields: fields(nil, "$"+strings.Repeat("."+strings.Repeat("a", 26), 11)+".aa"), wantErrs: []string{"secretFields.paths[0]: path is longer than 300 characters"}},
+		{name: "501 paths", fields: fields(nil, generate(501, "$.p")...), wantErrs: []string{"secretFields.paths: has 501 entries, at most 500 are allowed"}},
+		{name: "the same path twice", fields: fields(nil, "$.a.b", "$.c", "$.a.b"), wantErrs: []string{`secretFields.paths[2]: duplicate path "$.a.b", already used by secretFields.paths[0]`}},
+		{name: "paths that only differ in case", fields: fields(nil, "$.a.b", "$.A.B"), wantErrs: []string{"secretFields.paths[1]: duplicate path"}},
+		{
+			name:   "every problem is listed",
+			fields: fields([]string{"password", "ok"}, "$", "$.a[*]"),
+			wantErrs: []string{
+				"secretFields.anywhere[0]:", "secretFields.paths[0]:", "secretFields.paths[1]:",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			err := test.fields.Validate()
+
+			requireInvalid(t, err, test.wantErrs...)
+		})
+	}
+}
+
+func TestParseSecretPath(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		want    []string
+	}{
+		{name: "a member of the root", pattern: "$.a", want: []string{"a"}},
+		{name: "a nested member", pattern: "$.options.bindPassword", want: []string{"options", "bindPassword"}},
+		{name: "an array of the root", pattern: "$[*].options.bindPassword", want: []string{"[*]", "options", "bindPassword"}},
+		{name: "arrays of arrays", pattern: "$[*][*].a", want: []string{"[*]", "[*]", "a"}},
+		{name: "an array inside", pattern: "$.a[*].b", want: []string{"a", "[*]", "b"}},
+		{name: "a name as written", pattern: "$.Bind_Password-2", want: []string{"Bind_Password-2"}},
+		{name: "a descendant step", pattern: "$.a..b", want: []string{"a", "..b"}},
+		{name: "a descendant step after an item", pattern: "$.actions[*]..params.basic.password", want: []string{"actions", "[*]", "..params", "basic", "password"}},
+		{name: "a descendant step with two names", pattern: "$.actions[*]..params.token", want: []string{"actions", "[*]", "..params", "token"}},
+		{name: "a descendant step and a name that is not ambiguous", pattern: "$.a..client_secret", want: []string{"a", "..client_secret"}},
+		{name: "a descendant step and a name that only contains an ambiguous one", pattern: "$.a..secret_key", want: []string{"a", "..secret_key"}},
+		{name: "a descendant step right after an item", pattern: "$[*]..a", want: []string{"[*]", "..a"}},
+		{name: "two descendant steps", pattern: "$.a..b..c.d", want: []string{"a", "..b", "..c", "d"}},
+		{name: "an ambiguous name before the last descendant step", pattern: "$.a..token.b..c", want: []string{"a", "..token", "b", "..c"}},
+		{name: "a descendant step and an item in the tail", pattern: "$.a..b[*].token", want: []string{"a", "..b", "[*]", "token"}},
+		{name: "the last of two descendant steps", pattern: "$.a..b.c..d", want: []string{"a", "..b", "c", "..d"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(test.pattern)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+
+	for _, pattern := range []string{"", "$", "a", "$[*]", "$.a[*]", "$.", "$..a", "$.a[0]", "$.a b"} {
+		t.Run("rejects "+pattern, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(pattern)
+
+			require.Error(t, err)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestParseSecretPath_DescendantSteps(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		wantErr string
+	}{
+		{name: "the start of the path", pattern: "$..password", wantErr: `path "$..password" starts with a descendant step, use anywhere for a name at any depth`},
+		{name: "the start of the path, a name that is not ambiguous", pattern: "$..client_secret", wantErr: "starts with a descendant step, use anywhere for a name at any depth"},
+		{name: "the start of the path, no name", pattern: "$..", wantErr: "starts with a descendant step"},
+		{name: "no name at the end", pattern: "$.a..", wantErr: `path "$.a.." has a descendant step that is not followed by a name, it is ..name`},
+		{name: "an item instead of a name", pattern: "$.a..[*]", wantErr: "not followed by a name"},
+		{name: "an item instead of a name, in the middle", pattern: "$.a..[*].b", wantErr: "not followed by a name"},
+		{name: "a dot instead of a name", pattern: "$.a...b", wantErr: "not followed by a name"},
+		{name: "two descendant steps in a row", pattern: "$.a....b", wantErr: "not followed by a name"},
+		{name: "a descendant name with a space", pattern: "$.a..b c", wantErr: "has a bad segment"},
+		{name: "a descendant name with a bracket", pattern: "$.a..b]c", wantErr: "has a bad segment"},
+		{name: "a descendant name of 101 characters", pattern: "$.a.." + strings.Repeat("b", 101), wantErr: "has a bad segment"},
+		{name: "three descendant steps", pattern: "$.a..b..c..d", wantErr: `path "$.a..b..c..d" has more than 2 descendant steps, at most 2 are allowed`},
+		{name: "three descendant steps, next to each other", pattern: "$.a..b..c..d.e", wantErr: "more than 2 descendant steps"},
+		{name: "an ambiguous name alone, token", pattern: "$.actions[*]..token", wantErr: `path "$.actions[*]..token" ends in the ambiguous name "token" right after a descendant step`},
+		{name: "an ambiguous name alone, password", pattern: "$.a..password", wantErr: "ambiguous name \"password\""},
+		{name: "an ambiguous name alone, key", pattern: "$.a..key", wantErr: "ambiguous name \"key\""},
+		{name: "an ambiguous name alone, secret", pattern: "$.a..secret", wantErr: "ambiguous name \"secret\""},
+		{name: "an ambiguous name alone, authentication_methods", pattern: "$.a..authentication_methods", wantErr: "ambiguous name \"authentication_methods\""},
+		{name: "an ambiguous name alone, in another case", pattern: "$.a..TOKEN", wantErr: "ambiguous name \"TOKEN\""},
+		{name: "an ambiguous name alone, after the last descendant step", pattern: "$.a..b.c..token", wantErr: "right after a descendant step"},
+		{name: "an ambiguous name alone, after an item", pattern: "$[*]..token", wantErr: "right after a descendant step"},
+		{name: "a path that ends in an item", pattern: "$.a..b[*]", wantErr: "ends in [*]"},
+		{name: "13 segments, the descendant step counts as one", pattern: "$.a.a.a.a.a.a.a.a.a.a.a..a.a", wantErr: "13 segments, at most 12"},
+		{name: "a path of 301 characters", pattern: "$.a.." + strings.Repeat("b", 100) + "." + strings.Repeat("c", 100) + "." + strings.Repeat("d", 90) + ".eeeee", wantErr: "longer than 300 characters"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := registry.ParseSecretPath(test.pattern)
+
+			require.Error(t, err)
+			assert.Nil(t, got)
+			assert.Contains(t, err.Error(), test.wantErr)
+		})
+	}
+
+	t.Run("12 segments, the descendant step counts as one", func(t *testing.T) {
+		got, err := registry.ParseSecretPath("$.a.a.a.a.a.a.a.a.a.a..a.a")
+
+		require.NoError(t, err)
+		assert.Len(t, got, 12)
+	})
+}
+
+func TestSecretPathSegments(t *testing.T) {
+	tests := []struct {
+		segment        string
+		wantDescendant bool
+		wantName       string
+	}{
+		{segment: "a", wantName: "a"},
+		{segment: "[*]", wantName: "[*]"},
+		{segment: "..a", wantDescendant: true, wantName: "a"},
+		{segment: "..", wantDescendant: true, wantName: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.segment, func(t *testing.T) {
+			assert.Equal(t, test.wantDescendant, registry.IsDescendantSegment(test.segment))
+
+			name, isDescendant := registry.CutDescendant(test.segment)
+			assert.Equal(t, test.wantDescendant, isDescendant)
+			assert.Equal(t, test.wantName, name)
+		})
+	}
+}
+
+func TestMatchSecretPath(t *testing.T) {
+	const (
+		password = "$.actions[*]..params.basic.password"
+		token    = "$.actions[*]..params.token"
+	)
+
+	// A flow action nested n levels deep, the way the API nests actions in the
+	// branches of another action.
+	flow := func(depth int, tail ...string) []string {
+		path := []string{"actions", "[*]"}
+
+		for n := range depth {
+			branch := "then"
+			if n%2 == 0 {
+				branch = "else"
+			}
+
+			path = append(path, "params", branch, "[*]")
+		}
+
+		return append(path, tail...)
+	}
+
+	type matchCase struct {
+		name    string
+		pattern string
+		path    []string
+		want    bool
+	}
+
+	tests := []matchCase{
+		{name: "a plain path", pattern: "$.a.b", path: []string{"a", "b"}, want: true},
+		{name: "a plain path with an item", pattern: "$[*].options.bindPassword", path: []string{"[*]", "options", "bindPassword"}, want: true},
+		{name: "a plain path, one step too deep", pattern: "$.a.b", path: []string{"a", "b", "c"}, want: false},
+		{name: "a plain path, one step too shallow", pattern: "$.a.b", path: []string{"a"}, want: false},
+		{name: "a plain path, no steps", pattern: "$.a.b", path: nil, want: false},
+		{name: "an item where the path has a member", pattern: "$.a[*].b", path: []string{"a", "x", "b"}, want: false},
+		{name: "a member where the path has an item", pattern: "$.a.b", path: []string{"a", "[*]", "b"}, want: false},
+		{name: "the case of the names", pattern: "$.Actions[*]..PARAMS.basic.PASSWORD", path: []string{"ACTIONS", "[*]", "x", "Params", "BASIC", "password"}, want: true},
+		{name: "a descendant step that is the direct child", pattern: "$.a..b", path: []string{"a", "b"}, want: true},
+		{name: "a descendant step, three steps down", pattern: "$.a..b", path: []string{"a", "x", "y", "b"}, want: true},
+		{name: "a descendant step through arrays", pattern: "$.a..b", path: []string{"a", "[*]", "x", "[*]", "b"}, want: true},
+		{name: "a descendant step without its prefix", pattern: "$.a..b", path: []string{"x", "a", "b"}, want: false},
+		{name: "a descendant step without its member", pattern: "$.a..b", path: []string{"a", "x"}, want: false},
+		{name: "a descendant step, member only", pattern: "$.a..b", path: []string{"b"}, want: false},
+		{name: "a descendant step that is not the last step", pattern: "$.a..b", path: []string{"a", "b", "x"}, want: false},
+		{name: "a descendant step whose name is an item", pattern: "$.a..b", path: []string{"a", "[*]"}, want: false},
+		{name: "a descendant name that repeats", pattern: "$.a..b.c", path: []string{"a", "b", "b", "c"}, want: true},
+		{name: "a descendant name that repeats, and a path that goes on", pattern: "$.a..b.c", path: []string{"a", "b", "c", "c"}, want: false},
+		{name: "a descendant name that repeats around other members", pattern: "$.a..b.c", path: []string{"a", "b", "x", "b", "c"}, want: true},
+		{name: "two descendant steps, next to each other", pattern: "$.a..b..c.d", path: []string{"a", "b", "c", "d"}, want: true},
+		{name: "two descendant steps, around other members", pattern: "$.a..b..c.d", path: []string{"a", "x", "b", "y", "c", "d"}, want: true},
+		{name: "two descendant steps, the first name twice", pattern: "$.a..b..c.d", path: []string{"a", "b", "b", "c", "d"}, want: true},
+		{name: "two descendant steps, in the wrong order", pattern: "$.a..b..c.d", path: []string{"a", "c", "b", "d"}, want: false},
+		{name: "two descendant steps, the first one missing", pattern: "$.a..b..c.d", path: []string{"a", "x", "c", "d"}, want: false},
+		{name: "two descendant steps, a path that goes on", pattern: "$.a..b..c.d", path: []string{"a", "b", "c", "d", "e"}, want: false},
+		{name: "the password of a flow action", pattern: password, path: flow(0, "params", "basic", "password"), want: true},
+		{name: "the token of a flow action", pattern: token, path: flow(0, "params", "token"), want: true},
+		{name: "the password of the actions that options hold", pattern: password, path: []string{"options", "authentication_methods", "password"}, want: false},
+		{name: "the password without the actions", pattern: password, path: []string{"params", "basic", "password"}, want: false},
+		{name: "the actions without an item", pattern: password, path: []string{"actions", "params", "basic", "password"}, want: false},
+		{name: "the actions below an item", pattern: password, path: append([]string{"[*]"}, flow(1, "params", "basic", "password")...), want: false},
+		{name: "a flow action without params", pattern: password, path: flow(0, "basic", "password"), want: false},
+		{name: "a flow action whose basic is not below params", pattern: password, path: flow(2, "basic", "password"), want: false},
+		{name: "a nested flow action, a token beside the basic", pattern: password, path: flow(2, "params", "token"), want: false},
+		{name: "a flow action that goes deeper than the password", pattern: password, path: flow(1, "params", "basic", "password", "x"), want: false},
+		{name: "a token that is not below params", pattern: token, path: flow(1, "token"), want: false},
+	}
+
+	for depth := 1; depth <= 5; depth++ {
+		tests = append(tests,
+			matchCase{name: fmt.Sprintf("the password of a flow action nested %d levels deep", depth), pattern: password, path: flow(depth, "params", "basic", "password"), want: true},
+			matchCase{name: fmt.Sprintf("the token of a flow action nested %d levels deep", depth), pattern: token, path: flow(depth, "params", "token"), want: true},
+		)
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			pattern, err := registry.ParseSecretPath(test.pattern)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, registry.MatchSecretPath(pattern, test.path))
+		})
+	}
+}
+
+func TestMatchSecretPath_LongPaths(t *testing.T) {
+	// A path as deep as the body parser reads, against patterns that could make a
+	// matcher that tries every way of placing the descendant steps explode. A
+	// matcher that backtracks needs time that grows with the power of the number
+	// of descendant steps, this one needs time in proportion to the path, so the
+	// bound is far above what it needs and far below what that would.
+	const steps = 10000
+
+	path := make([]string, steps)
+	for n := range path {
+		path[n] = "a"
+	}
+
+	tests := []struct {
+		name    string
+		pattern string
+		path    []string
+		want    bool
+	}{
+		{name: "two descendant steps that match", pattern: "$.a..a..a.a", path: path, want: true},
+		{name: "two descendant steps that do not match, at the end of the path", pattern: "$.a..a..a.b", path: append(slices.Clone(path), "c"), want: false},
+		{name: "two descendant steps that match the last step only", pattern: "$.a..a..a.b", path: append(slices.Clone(path), "b"), want: true},
+		{name: "two descendant steps and an item that never comes", pattern: "$.a..a[*]..a.a", path: path, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			pattern, err := registry.ParseSecretPath(test.pattern)
+			require.NoError(t, err)
+
+			started := time.Now()
+			got := registry.MatchSecretPath(pattern, test.path)
+
+			assert.Equal(t, test.want, got)
+			assert.Less(t, time.Since(started), 2*time.Second)
+		})
+	}
 }
 
 func TestParseIndex_SemanticFailures(t *testing.T) {
@@ -895,6 +1468,7 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"unsorted-permissions":      {"not normalized"},
 		"duplicate-permissions":     {"not normalized"},
 		"invalid-secret-path":       {"does not match pattern"},
+		"refused-secret-path":       {"more than 2 descendant steps"},
 		"permissions-hash-mismatch": {"does not match"},
 		"unsafe-text":               {"does not match pattern", "maxLength"},
 		"text-too-long":             {"maxLength: got 201, want 200"},
