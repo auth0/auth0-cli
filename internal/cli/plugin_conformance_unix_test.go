@@ -6,35 +6,10 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func init() {
-	fixtureModes["signal"] = fixtureSignal
-}
-
-// fixtureSignal ends the fixture plugin with the signal whose number is in
-// --signal=, sent to its own process, so that the system and not the plugin says
-// how it ended.
-func fixtureSignal(options map[string]string) int {
-	number, err := strconv.Atoi(options["--signal"])
-	if err != nil {
-		return 2
-	}
-
-	if err := syscall.Kill(syscall.Getpid(), syscall.Signal(number)); err != nil {
-		return 2
-	}
-
-	// The signal ends the process. Waiting here keeps the plugin from ending with a
-	// code of its own before it arrives.
-	time.Sleep(time.Minute)
-
-	return 0
-}
 
 func TestConformance_KilledBySignal(t *testing.T) {
 	t.Run("Killed by signal gives 128+n on Unix", func(t *testing.T) {
