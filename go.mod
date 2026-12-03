@@ -9,7 +9,7 @@ require (
 	github.com/auth0/go-auth0 v1.54.0
 	github.com/auth0/go-auth0/v3 v3.12.0
 	github.com/briandowns/spinner v1.23.2
-	github.com/charmbracelet/glamour v1.0.0
+	github.com/charmbracelet/glamour v1.0.1
 	github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/fsnotify/fsnotify v1.10.1
