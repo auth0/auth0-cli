@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -49,15 +46,19 @@ import (
 // declares in its permissions.
 const pluginFixtureEnv = "FIXTURE_DECLARED"
 
-// TestMain lets the test binary act as the plugin. A copy of the binary that is
-// installed as checkmate runs the fixture instead of the tests, so the commands
-// start a real process and no shell script is needed on any system.
+// TestMain runs the tests, and then removes the build of the fixture plugin. The
+// fixture is a small program in testdata/pluginfixture that is installed as
+// checkmate, so the commands start a real process and no shell script is needed
+// on any system.
 func TestMain(m *testing.M) {
-	if code, ok := runPluginFixture(os.Args); ok {
-		exitFixture(code)
+	code := m.Run()
+
+	// Exiting skips deferred calls, so the build is removed before it.
+	if fixtureDir != "" {
+		_ = os.RemoveAll(fixtureDir)
 	}
 
-	os.Exit(m.Run())
+	os.Exit(code)
 }
 
 // fixtureReportDoc is what the fixture plugin prints in its report mode.
@@ -66,143 +67,47 @@ type fixtureReportDoc struct {
 	Env  map[string]string `json:"env"`
 }
 
-// runPluginFixture runs the fixture plugin when the binary was started under the
-// name of the plugin. Its mode comes from --mode=, and the other options from
-// --code=, --path= and --marker=. Everything else is only reported, which is how
-// a test sees the arguments that the CLI passed on.
-func runPluginFixture(args []string) (code int, ok bool) {
-	if filepath.Base(args[0]) != registrytest.BinName(plugins.CurrentPlatform(), pluginTestBin) {
-		return 0, false
-	}
+// fixtureDir is the temporary directory that holds the build of the fixture
+// plugin, which TestMain removes. It is empty until the first build.
+var fixtureDir string
 
-	options := map[string]string{}
-
-	for _, arg := range args[1:] {
-		if arg == "--" {
-			break
-		}
-
-		if name, value, found := strings.Cut(arg, "="); found && strings.HasPrefix(name, "--") {
-			options[name] = value
-		}
-	}
-
-	switch options["--mode"] {
-	case "exit":
-		code, _ := strconv.Atoi(options["--code"])
-
-		return code, true
-	case "sleep":
-		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
-
-		time.Sleep(time.Minute)
-
-		return 0, true
-	case "sleep-ignore-term":
-		signal.Ignore(syscall.SIGTERM)
-
-		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
-
-		time.Sleep(time.Minute)
-
-		return 0, true
-	case "call":
-		call := fixtureCall(options["--path"])
-
-		// A plugin that was denied a call can still end with an error of its own.
-		if code, err := strconv.Atoi(options["--code"]); err == nil && call == 0 {
-			return code, true
-		}
-
-		return call, true
-	case "call-sleep":
-		if code := fixtureCall(options["--path"]); code != 0 {
-			return code, true
-		}
-
-		_ = os.WriteFile(options["--marker"], []byte(strconv.Itoa(os.Getpid())), 0o600)
-
-		time.Sleep(time.Minute)
-
-		return 0, true
-	default:
-		return fixtureReport(args[1:]), true
-	}
-}
-
-// fixtureReport prints the arguments and the environment of the plugin as JSON on
-// stdout, and a line on stderr.
-func fixtureReport(args []string) int {
-	env := map[string]string{}
-
-	for _, entry := range os.Environ() {
-		name, value, _ := strings.Cut(entry, "=")
-		env[name] = value
-	}
-
-	data, err := json.Marshal(fixtureReportDoc{Args: append([]string{}, args...), Env: env})
-	if err != nil {
-		return 2
-	}
-
-	fmt.Fprintln(os.Stdout, string(data))
-	fmt.Fprintln(os.Stderr, "fixture stderr")
-
-	return 0
-}
-
-// fixtureCall makes a call to the Management API the way a plugin does, through
-// the proxy with the secret of the run, and prints the status and the body.
-func fixtureCall(path string) int {
-	certificate, err := os.ReadFile(os.Getenv("AUTH0_PLUGIN_CA_CERT"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-
-		return 2
-	}
-
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(certificate)
-
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-
-	request, err := http.NewRequest(http.MethodGet, "https://"+os.Getenv("AUTH0_PLUGIN_DOMAIN")+path, nil)
-	if err != nil {
-		return 2
-	}
-
-	request.Header.Set("Authorization", "Bearer "+os.Getenv("AUTH0_PLUGIN_MANAGEMENT_TOKEN"))
-
-	response, err := client.Do(request)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-
-		return 2
-	}
-
-	defer response.Body.Close()
-
-	body, _ := io.ReadAll(response.Body)
-
-	fmt.Fprintf(os.Stdout, "status=%d\n%s\n", response.StatusCode, body)
-
-	return 0
-}
-
-// fixtureBinary returns the test binary, which is the executable of every
-// fixture plugin.
+// fixtureBinary builds the fixture plugin, the program in testdata/pluginfixture,
+// once per run of the tests, and returns its executable. It is the executable of
+// every fixture plugin.
 var fixtureBinary = sync.OnceValues(func() ([]byte, error) {
-	path, err := os.Executable()
+	// The tests run under go test, so the go command is on the path.
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		return nil, fmt.Errorf("finding the go command to build the fixture plugin: %w", err)
+	}
+
+	dir, err := os.MkdirTemp("", "pluginfixture")
 	if err != nil {
 		return nil, err
+	}
+
+	fixtureDir = dir
+
+	name := "pluginfixture"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+
+	path := filepath.Join(dir, name)
+
+	build := exec.Command(goTool, "build", "-trimpath", "-ldflags", "-s -w", "-o", path, "./testdata/pluginfixture")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+
+	if output, err := build.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("building the fixture plugin: %w\n%s", err, output)
 	}
 
 	return os.ReadFile(path)
 })
 
-// fixtureArchive returns a zip archive with the test binary under the given name
-// and the manifest. The binary is stored without compression, because it is large
-// and compressing it would make every test slow.
+// fixtureArchive returns a zip archive with the fixture plugin under the given
+// name and the manifest. The binary is stored without compression, because
+// compressing it would only make every test slower.
 func fixtureArchive(t *testing.T, name string, manifest []byte) []byte {
 	t.Helper()
 
@@ -3404,8 +3309,7 @@ func TestPluginRun_DeniedCallsInTheEnvelope(t *testing.T) {
 	})
 }
 
-// linkFixture links a build of the fixture plugin whose executable is the test
-// binary, with dev mode on.
+// linkFixture links a build of the fixture plugin, with dev mode on.
 func (r *runEnv) linkFixture(version string, commands []plugins.Command) devBuild {
 	r.t.Helper()
 

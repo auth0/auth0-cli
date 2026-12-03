@@ -1,0 +1,53 @@
+/**
+ * The response header with which the CLI proxy reports what it removed. The proxy
+ * takes secrets such as client_secret out of every response before the plugin
+ * sees it, and lists the names of the fields it removed here, separated by
+ * commas. The header is absent when nothing was removed.
+ */
+export const strippedHeader = "X-Auth0-CLI-Stripped";
+
+/**
+ * The names of the fields that the proxy removed from the responses of one run.
+ * A field that is missing from a response and is listed here was removed on
+ * purpose: it is not a bug, and not a missing scope.
+ */
+export class Stripped {
+  private readonly names = new Set<string>();
+
+  /** Adds the names in the value of the header. */
+  add(header: string | null | undefined): void {
+    for (const field of parseStripped(header)) {
+      this.names.add(field);
+    }
+  }
+
+  /** Whether the proxy removed a field from any response so far. */
+  has(field: string): boolean {
+    return this.names.has(field);
+  }
+
+  /** The names of the removed fields, sorted. */
+  list(): string[] {
+    return [...this.names].sort();
+  }
+}
+
+/** Returns the field names in the value of the header. Spaces and empty entries are dropped. */
+export function parseStripped(header: string | null | undefined): string[] {
+  return (header ?? "")
+    .split(",")
+    .map((field) => field.trim())
+    .filter((field) => field !== "");
+}
+
+/** Returns a fetch function that records the header of every response in `stripped`. */
+export function recordStripped(fetchFn: typeof fetch, stripped: Stripped): typeof fetch {
+  return Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await fetchFn(input, init);
+      stripped.add(response.headers.get(strippedHeader));
+      return response;
+    },
+    { preconnect: fetchFn.preconnect },
+  );
+}
