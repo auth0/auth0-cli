@@ -2,13 +2,9 @@ package cli
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,76 +24,21 @@ import (
 )
 
 // The conformance test is the safety net for every plugin that is written
-// against the contract of the framework. A fixture plugin, which is a copy of the
-// test binary, runs through the real path of the CLI: the command tree that
-// registerPluginCommands builds, the real runner and the real loopback proxy. Only
-// the Management API is a stub, with the answers that each case needs. A case that
-// passes by calling a helper of the production code would prove nothing about a
-// plugin, so every case below starts the plugin and looks at what it saw or at
-// what the CLI did with its result.
-
-// fixtureModes are the modes of the fixture plugin that the conformance test
-// adds. The mode comes from --mode= and the options from the other --name=value
-// arguments. A mode returns the exit code of the plugin.
-var fixtureModes = map[string]func(options map[string]string) int{
-	"call-report": fixtureCallReport,
-}
+// against the contract of the framework. A fixture plugin, which is the small
+// program in testdata/pluginfixture, runs through the real path of the CLI: the
+// command tree that registerPluginCommands builds, the real runner and the real
+// loopback proxy. Only the Management API is a stub, with the answers that each
+// case needs. A case that passes by calling a helper of the production code would
+// prove nothing about a plugin, so every case below starts the plugin and looks at
+// what it saw or at what the CLI did with its result.
 
 // conformanceCall is what the fixture plugin prints in its call-report mode: the
-// answer that it got from the proxy to its call.
+// answer that it got from the proxy to its call. It has the fields of callDoc in
+// testdata/pluginfixture.
 type conformanceCall struct {
 	Status int         `json:"status"`
 	Header http.Header `json:"header"`
 	Body   string      `json:"body"`
-}
-
-// fixtureCallReport makes a call to the Management API through the proxy, as a
-// plugin does, and prints the status, the headers and the body of the answer as
-// one line of JSON. It ends with the code of --code= when there is one, so that a
-// plugin that was denied a call can fail with a code of its own.
-func fixtureCallReport(options map[string]string) int {
-	certificate, err := os.ReadFile(os.Getenv("AUTH0_PLUGIN_CA_CERT"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-
-		return 2
-	}
-
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(certificate)
-
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-
-	request, err := http.NewRequest(http.MethodGet, "https://"+os.Getenv("AUTH0_PLUGIN_DOMAIN")+options["--path"], nil)
-	if err != nil {
-		return 2
-	}
-
-	request.Header.Set("Authorization", "Bearer "+os.Getenv("AUTH0_PLUGIN_MANAGEMENT_TOKEN"))
-
-	response, err := client.Do(request)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-
-		return 2
-	}
-
-	defer response.Body.Close()
-
-	body, _ := io.ReadAll(response.Body)
-
-	data, err := json.Marshal(conformanceCall{Status: response.StatusCode, Header: response.Header, Body: string(body)})
-	if err != nil {
-		return 2
-	}
-
-	fmt.Fprintln(os.Stdout, string(data))
-
-	if code, err := strconv.Atoi(options["--code"]); err == nil {
-		return code
-	}
-
-	return 0
 }
 
 // conformanceAnswer is what the stub of the Management API answers for a path.
