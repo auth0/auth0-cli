@@ -1130,21 +1130,13 @@ func getWithPagination(
 ) ([]interface{}, error) {
 	var list []interface{}
 	if err := ansi.Waiting(func() error {
+		// Keep the page size fixed because the API derives the offset from it.
 		pageSize := defaultPageSize
+		if limit > 0 {
+			pageSize = min(pageSize, limit)
+		}
 		page := 0
 		for {
-			if limit > 0 {
-				// Determine page size to avoid getting unwanted elements.
-				want := limit - len(list)
-				if want == 0 {
-					return nil
-				}
-				if want < defaultPageSize {
-					pageSize = want
-				} else {
-					pageSize = defaultPageSize
-				}
-			}
 			res, hasNext, err := api(
 				management.PerPage(pageSize),
 				management.Page(page))
@@ -1152,6 +1144,9 @@ func getWithPagination(
 				return err
 			}
 			page++
+			if limit > 0 {
+				res = res[:min(len(res), limit-len(list))]
+			}
 			list = append(list, res...)
 			if len(list) == limit || !hasNext {
 				return nil
