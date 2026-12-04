@@ -50,12 +50,23 @@ var (
 		LongForm: "sample",
 		Help:     "Write a commented sample config file to edit, then exit. Needs no login.",
 	}
+	mcpRoles = Flag{
+		Name:     "Roles",
+		LongForm: "role",
+		Help:     "ID of a role to check for the permissions users need on the MCP servers and downstream APIs. Repeat or comma-separate for more roles.",
+	}
 	mcpDryRun = Flag{
 		Name:     "Dry Run",
 		LongForm: "dry-run",
 		Help:     "Show the plan without changing the tenant.",
 	}
 )
+
+// errMCPConfigRequired is returned when --config is missing.
+var errMCPConfigRequired = usageError{
+	err:    errors.New("a config file is required: pass --config auth0-mcp.yaml (run 'auth0 mcp init --sample' to create one)"),
+	reason: "missing_required_flags",
+}
 
 // mcpConfig is the delegation graph declared in auth0-mcp.yaml.
 type mcpConfig struct {
@@ -268,10 +279,23 @@ type mcpPlan struct {
 	// RolePermissions lists, per API, the permissions users' roles must grant (RBAC is on).
 	RolePermissions []mcpTargetResult `json:"role_permissions"`
 	Applied         bool              `json:"applied"`
+	// Unconfirmed lists the steps that still differ from the config when the tenant is re-read after apply.
+	Unconfirmed []string `json:"unconfirmed,omitempty"`
 }
 
 func (p *mcpPlan) add(change *mcpChange) {
 	p.Changes = append(p.Changes, change)
+}
+
+// pendingSteps names the steps that would still create or update something.
+func (p *mcpPlan) pendingSteps() []string {
+	var steps []string
+	for _, change := range p.Changes {
+		if change.Action != mcpActionUnchanged {
+			steps = append(steps, change.Kind+" "+change.Name)
+		}
+	}
+	return steps
 }
 
 func (p *mcpPlan) pending() int {
@@ -293,6 +317,7 @@ func mcpCmd(cli *cli) *cobra.Command {
 
 	cmd.SetUsageTemplate(resourceUsageTemplate())
 	cmd.AddCommand(mcpInitCmd(cli))
+	cmd.AddCommand(mcpVerifyCmd(cli))
 
 	return cmd
 }
@@ -324,7 +349,7 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 				return writeMCPSampleConfig(cmd, cli, inputs.ConfigPath)
 			}
 			if inputs.ConfigPath == "" {
-				return usageError{err: errors.New("a config file is required: pass --config auth0-mcp.yaml (run 'auth0 mcp init --sample' to create one)"), reason: "missing_required_flags"}
+				return errMCPConfigRequired
 			}
 
 			cfg, err := loadMCPConfig(inputs.ConfigPath)
@@ -360,13 +385,27 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 			}
 
 			if err := ansi.Spinner("Applying MCP delegation plan", func() error {
-				return applyMCPPlan(cmd.Context(), plan)
+				if err := applyMCPPlan(cmd.Context(), plan); err != nil {
+					return err
+				}
+
+				// Re-read the tenant to confirm every step took effect.
+				check, err := buildMCPPlan(cmd.Context(), cli, cfg)
+				if err != nil {
+					return fmt.Errorf("changes were applied, but re-reading the tenant to confirm them failed: %w", err)
+				}
+				plan.Unconfirmed = check.pendingSteps()
+				return nil
 			}); err != nil {
 				return err
 			}
 
 			plan.Applied = true
 			renderMCPResult(cli, plan)
+			if len(plan.Unconfirmed) > 0 {
+				return fmt.Errorf("%d step(s) still differ from the config after apply: %s. Run 'auth0 mcp verify --config %s' to see what differs",
+					len(plan.Unconfirmed), strings.Join(plan.Unconfirmed, ", "), inputs.ConfigPath)
+			}
 			return nil
 		},
 	}
@@ -420,16 +459,164 @@ func writeMCPSampleConfig(cmd *cobra.Command, cli *cli, path string) error {
 	return nil
 }
 
+// applyMCPPlan applies the steps in order and stops at the first failure. Steps that
+// depend on a failed one are never attempted, and the error says what was applied.
 func applyMCPPlan(ctx context.Context, plan *mcpPlan) error {
-	for _, change := range plan.Changes {
+	applied := 0
+	for i, change := range plan.Changes {
 		if change.apply == nil {
 			continue
 		}
 		if err := change.apply(ctx); err != nil {
-			return fmt.Errorf("failed to %s %s %q: %w", change.Action, change.Kind, change.Name, err)
+			var skipped []string
+			for _, next := range plan.Changes[i+1:] {
+				if next.apply != nil {
+					skipped = append(skipped, next.Kind+" "+next.Name)
+				}
+			}
+			summary := fmt.Sprintf("applied %d of %d change(s) before this failure", applied, plan.pending())
+			if len(skipped) > 0 {
+				summary += "; not attempted: " + strings.Join(skipped, ", ")
+			}
+			return fmt.Errorf("failed to %s %s %q: %w\n%s. Fix the cause and re-run: applied steps show as unchanged", change.Action, change.Kind, change.Name, err, summary)
 		}
+		applied++
 	}
 	return nil
+}
+
+// mcpCheck is one result of 'auth0 mcp verify'.
+type mcpCheck struct {
+	Kind    string   `json:"kind"`
+	Name    string   `json:"name"`
+	Passed  bool     `json:"passed"`
+	Details []string `json:"details,omitempty"`
+}
+
+type mcpVerifyResult struct {
+	Checks   []mcpCheck `json:"checks"`
+	Warnings []string   `json:"warnings,omitempty"`
+}
+
+func (r *mcpVerifyResult) failed() int {
+	count := 0
+	for _, check := range r.Checks {
+		if !check.Passed {
+			count++
+		}
+	}
+	return count
+}
+
+func mcpVerifyCmd(cli *cli) *cobra.Command {
+	var inputs struct {
+		ConfigPath string
+		Roles      []string
+	}
+
+	cmd := &cobra.Command{
+		Use:   "verify",
+		Args:  cobra.NoArgs,
+		Short: "Check that the tenant matches an MCP config",
+		Long: "Check, without changing anything, that the tenant has everything 'auth0 mcp init' configures for the given config.\n\n" +
+			"A step passes when it already matches the config, and fails when 'auth0 mcp init' would still create or update it. " +
+			"With --role, it also checks that each role grants the permissions users need on the MCP servers and downstream APIs.\n\n" +
+			"Exits with an error when any check fails.",
+		Example: `  auth0 mcp verify --config auth0-mcp.yaml
+  auth0 mcp verify -c auth0-mcp.yaml --role rol_123
+  auth0 mcp verify -c auth0-mcp.yaml --json`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if inputs.ConfigPath == "" {
+				return errMCPConfigRequired
+			}
+
+			cfg, err := loadMCPConfig(inputs.ConfigPath)
+			if err != nil {
+				return err
+			}
+
+			var result *mcpVerifyResult
+			if err := ansi.Waiting(func() (err error) {
+				result, err = verifyMCPConfig(cmd.Context(), cli, cfg, inputs.Roles)
+				return err
+			}); err != nil {
+				return err
+			}
+
+			renderMCPVerify(cli, result, inputs.ConfigPath)
+			if failed := result.failed(); failed > 0 {
+				return fmt.Errorf("%d of %d check(s) failed", failed, len(result.Checks))
+			}
+			return nil
+		},
+	}
+
+	mcpConfigPath.RegisterString(cmd, &inputs.ConfigPath, "")
+	mcpRoles.RegisterStringSlice(cmd, &inputs.Roles, nil)
+	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
+	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
+	cmd.MarkFlagsMutuallyExclusive("json", "json-compact")
+
+	return cmd
+}
+
+// verifyMCPConfig turns the plan into pass/fail checks, then checks each role's permissions.
+func verifyMCPConfig(ctx context.Context, cli *cli, cfg *mcpConfig, roleIDs []string) (*mcpVerifyResult, error) {
+	plan, err := buildMCPPlan(ctx, cli, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &mcpVerifyResult{Warnings: plan.Warnings}
+	for _, change := range plan.Changes {
+		check := mcpCheck{Kind: change.Kind, Name: change.Name, Passed: change.Action == mcpActionUnchanged}
+		if !check.Passed {
+			check.Details = append([]string{"auth0 mcp init would " + change.Action + " it"}, change.Details...)
+		}
+		result.Checks = append(result.Checks, check)
+	}
+
+	for _, roleID := range roleIDs {
+		check, err := checkMCPRole(ctx, cli, roleID, plan.RolePermissions)
+		if err != nil {
+			return nil, err
+		}
+		result.Checks = append(result.Checks, check)
+	}
+
+	return result, nil
+}
+
+// checkMCPRole reports, per API, the required permissions the role does not grant.
+func checkMCPRole(ctx context.Context, cli *cli, roleID string, required []mcpTargetResult) (mcpCheck, error) {
+	granted := map[string]bool{}
+	for page := 0; ; page++ {
+		list, err := cli.api.Role.Permissions(ctx, roleID, management.Page(page), management.PerPage(100))
+		if err != nil {
+			return mcpCheck{}, fmt.Errorf("failed to read permissions for role %q: %w", roleID, err)
+		}
+		for _, permission := range list.Permissions {
+			granted[permission.GetResourceServerIdentifier()+" "+permission.GetName()] = true
+		}
+		if !list.HasNext() {
+			break
+		}
+	}
+
+	check := mcpCheck{Kind: "role", Name: roleID, Passed: true}
+	for _, api := range required {
+		var missing []string
+		for _, scope := range api.Scopes {
+			if !granted[api.Audience+" "+scope] {
+				missing = append(missing, scope)
+			}
+		}
+		if len(missing) > 0 {
+			check.Passed = false
+			check.Details = append(check.Details, "missing on "+api.Audience+": "+strings.Join(missing, " "))
+		}
+	}
+	return check, nil
 }
 
 // mcpPlanner reads the tenant and turns the config into an ordered plan:
@@ -951,10 +1138,42 @@ func renderMCPResult(cli *cli, plan *mcpPlan) {
 	cli.renderer.Output(b.String())
 }
 
-func renderMCPJSON(cli *cli, plan *mcpPlan) {
+func renderMCPJSON(cli *cli, result any) {
 	if cli.renderer.Format == display.OutputFormatJSONCompact {
-		cli.renderer.JSONCompactResult(plan)
+		cli.renderer.JSONCompactResult(result)
 		return
 	}
-	cli.renderer.JSONResult(plan)
+	cli.renderer.JSONResult(result)
+}
+
+func renderMCPVerify(cli *cli, result *mcpVerifyResult, configPath string) {
+	if cli.json || cli.jsonCompact {
+		renderMCPJSON(cli, result)
+		return
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n", ansi.Bold("MCP delegation check for "+cli.tenant))
+	for _, check := range result.Checks {
+		symbol := ansi.Green("✓")
+		if !check.Passed {
+			symbol = ansi.Red("✗")
+		}
+		fmt.Fprintf(&b, "%s  %s %s\n", symbol, check.Kind, ansi.Bold(check.Name))
+		for _, detail := range check.Details {
+			fmt.Fprintf(&b, "       %s\n", ansi.Faint(detail))
+		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(&b, "\n%s %s\n", ansi.Yellow("!"), warning)
+	}
+
+	if failed := result.failed(); failed > 0 {
+		fmt.Fprintf(&b, "\n%d of %d check(s) failed. Run %s to fix the tenant, and %s to fix roles.\n",
+			failed, len(result.Checks), ansi.Cyan("auth0 mcp init --config "+configPath), ansi.Cyan("auth0 roles permissions add"))
+	} else {
+		fmt.Fprintf(&b, "\nAll %d check(s) passed.\n", len(result.Checks))
+	}
+
+	cli.renderer.Output(b.String())
 }

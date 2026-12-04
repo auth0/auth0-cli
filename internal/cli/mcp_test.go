@@ -210,6 +210,7 @@ type mcpTestMocks struct {
 	client     *mock.MockClientAPI
 	grant      *mock.MockClientGrantAPIV3
 	action     *mock.MockActionAPI
+	role       *mock.MockRoleAPI
 }
 
 func newMCPTestCLI(t *testing.T) (*cli, *mcpTestMocks) {
@@ -221,11 +222,12 @@ func newMCPTestCLI(t *testing.T) (*cli, *mcpTestMocks) {
 		client:     mock.NewMockClientAPI(ctrl),
 		grant:      mock.NewMockClientGrantAPIV3(ctrl),
 		action:     mock.NewMockActionAPI(ctrl),
+		role:       mock.NewMockRoleAPI(ctrl),
 	}
 	return &cli{
 		tenant:   "orbit.us.auth0.com",
 		renderer: &display.Renderer{MessageWriter: io.Discard, ResultWriter: io.Discard},
-		api:      &auth0.API{Connection: m.connection, ResourceServer: m.api, Client: m.client, Action: m.action},
+		api:      &auth0.API{Connection: m.connection, ResourceServer: m.api, Client: m.client, Action: m.action, Role: m.role},
 		apiv3:    &auth0.APIV3{TenantSettings: m.tenant, ClientGrant: m.grant},
 	}, m
 }
@@ -237,12 +239,8 @@ func grantPage(grants ...*managementv3.ClientGrantResponseContent) *auth0.Client
 	}
 }
 
-func TestBuildMCPPlan_FreshTenant(t *testing.T) {
-	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
-	require.NoError(t, err)
-	cli, m := newMCPTestCLI(t)
-	ctx := context.Background()
-
+// expectFreshTenantReads mocks the planner's reads on a tenant with none of the MCP resources yet.
+func expectFreshTenantReads(m *mcpTestMocks) {
 	m.tenant.EXPECT().Get(gomock.Any(), gomock.Any()).Return(&managementv3.GetTenantSettingsResponseContent{}, nil)
 	m.connection.EXPECT().ReadByName(gomock.Any(), "Username-Password-Authentication").
 		Return(&management.Connection{ID: auth0.String("con_1"), IsDomainConnection: auth0.Bool(false)}, nil)
@@ -250,7 +248,15 @@ func TestBuildMCPPlan_FreshTenant(t *testing.T) {
 	m.client.EXPECT().List(gomock.Any(), gomock.Any()).Return(&management.ClientList{}, nil)
 	m.grant.EXPECT().List(gomock.Any(), gomock.Any()).Return(grantPage(), nil) // Default third-party grant lookup.
 	m.action.EXPECT().Bindings(gomock.Any(), "post-login").Return(&management.ActionBindingList{}, nil)
+}
 
+func TestBuildMCPPlan_FreshTenant(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+	ctx := context.Background()
+
+	expectFreshTenantReads(m)
 	plan, err := buildMCPPlan(ctx, cli, cfg)
 	require.NoError(t, err)
 
@@ -323,6 +329,88 @@ func TestBuildMCPPlan_FreshTenant(t *testing.T) {
 	}
 	assert.Equal(t, []string{"invoices:read"}, grants[1].Scope)
 	assert.Equal(t, "obo_client", plan.Servers[0].ClientID)
+}
+
+func TestApplyMCPPlan_StopsAtFirstFailure(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+	ctx := context.Background()
+
+	expectFreshTenantReads(m)
+	plan, err := buildMCPPlan(ctx, cli, cfg)
+	require.NoError(t, err)
+
+	boom := errors.New("token exchange is not enabled for this tenant")
+	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil, nil)
+	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
+	m.api.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil).Times(3)
+	m.client.EXPECT().Create(gomock.Any(), gomock.Any()).Return(boom)
+	// No grant.Create expectation: the grants after the failed OBO client must not run.
+
+	err = applyMCPPlan(ctx, plan)
+	require.ErrorIs(t, err, boom)
+	assert.ErrorContains(t, err, `failed to create OBO client "orbit-operations (MCP On-Behalf-Of)"`)
+	assert.ErrorContains(t, err, "applied 5 of 9 change(s) before this failure; not attempted: "+
+		"client grant third-party MCP clients → https://orbit.example.com/mcp, "+
+		"client grant orbit-operations → https://api.orbit.example.com/billing, "+
+		"client grant orbit-operations → https://api.orbit.example.com/work")
+}
+
+func TestMCPInitCmd_FailsWhenApplyDoesNotConverge(t *testing.T) {
+	path := writeMCPConfig(t, mcpTestConfig)
+	cli, m := newMCPTestCLI(t)
+	cli.force = true
+
+	expectFreshTenantReads(m) // Plan.
+	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil, nil)
+	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
+	m.api.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil).Times(3)
+	m.client.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	m.grant.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil, nil).Times(3)
+	expectFreshTenantReads(m) // Re-read after apply: nothing took effect.
+
+	cmd := mcpInitCmd(cli)
+	cmd.SetArgs([]string{"--config", path, "--force"})
+	err := cmd.Execute()
+
+	assert.ErrorContains(t, err, "9 step(s) still differ from the config after apply: tenant settings orbit.us.auth0.com, ")
+	assert.ErrorContains(t, err, "Run 'auth0 mcp verify --config "+path+"' to see what differs")
+}
+
+func TestVerifyMCPConfig(t *testing.T) {
+	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+
+	expectFreshTenantReads(m)
+	permission := func(audience, name string) *management.Permission {
+		return &management.Permission{ResourceServerIdentifier: auth0.String(audience), Name: auth0.String(name)}
+	}
+	// Two pages: the role grants everything except projects:read on the work API.
+	m.role.EXPECT().Permissions(gomock.Any(), "rol_1", gomock.Any()).Return(&management.PermissionList{
+		List: management.List{Start: 0, Limit: 2, Total: 3},
+		Permissions: []*management.Permission{
+			permission("https://orbit.example.com/mcp", "invoices:read"),
+			permission("https://orbit.example.com/mcp", "projects:read"),
+		},
+	}, nil)
+	m.role.EXPECT().Permissions(gomock.Any(), "rol_1", gomock.Any()).Return(&management.PermissionList{
+		List:        management.List{Start: 2, Limit: 2, Total: 3},
+		Permissions: []*management.Permission{permission("https://api.orbit.example.com/billing", "invoices:read")},
+	}, nil)
+
+	result, err := verifyMCPConfig(context.Background(), cli, cfg, []string{"rol_1"})
+	require.NoError(t, err)
+
+	require.Len(t, result.Checks, 10, "9 plan steps and 1 role")
+	assert.Equal(t, 10, result.failed(), "nothing exists yet and the role misses one permission")
+	assert.Equal(t, "auth0 mcp init would create it", result.Checks[2].Details[0])
+	assert.Equal(t, mcpCheck{
+		Kind:    "role",
+		Name:    "rol_1",
+		Details: []string{"missing on https://api.orbit.example.com/work: projects:read"},
+	}, result.Checks[9])
 }
 
 func TestBuildMCPPlan_ExistingResources(t *testing.T) {

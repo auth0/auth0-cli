@@ -54,5 +54,6 @@ auth0 mcp init [flags]
 ## Related Commands
 
 - [auth0 mcp init](auth0_mcp_init.md) - Create or reconcile the Auth0 resources for MCP servers
+- [auth0 mcp verify](auth0_mcp_verify.md) - Check that the tenant matches an MCP config
 
 
