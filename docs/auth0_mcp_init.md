@@ -1,13 +1,58 @@
 ---
 layout: default
+parent: auth0 mcp
 has_toc: false
-has_children: true
 ---
 # auth0 mcp init
 
+Create or reconcile everything an MCP server needs to sign users in and call your APIs on their behalf.
+
+Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API.
+
+It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: existing resources are only updated where they differ, and existing scopes are never removed.
+
+Use --sample to write a commented sample config file to start from.
+
+## Usage
+```
+auth0 mcp init [flags]
+```
+
+## Examples
+
+```
+  auth0 mcp init --sample
+  auth0 mcp init --config auth0-mcp.yaml --dry-run
+  auth0 mcp init --config auth0-mcp.yaml
+  auth0 mcp init -c auth0-mcp.yaml --force --json
+```
 
 
-## Commands
+## Flags
 
-- [auth0 mcp init delegation](auth0_mcp_init_delegation.md) - Create or reconcile the MCP-to-API delegation path
+```
+  -c, --config string   Path to the YAML file that declares the MCP servers, downstream APIs and tool-to-API mappings. With --sample, the file to write (default auth0-mcp.yaml).
+      --dry-run         Show the plan without changing the tenant.
+      --force           Skip confirmation. With --sample, replace an existing file.
+      --json            Output in json format.
+      --json-compact    Output in compact json format.
+      --sample          Write a commented sample config file to edit, then exit. Needs no login.
+```
+
+
+## Inherited Flags
+
+```
+      --agent-mode      Output JSON, disable prompts and colors. Auto-enabled for AI agents; set AUTH0_AGENT_MODE=false to disable.
+      --debug           Enable debug mode.
+      --no-color        Disable colors.
+      --no-input        Disable interactivity.
+      --tenant string   Specific tenant to use.
+```
+
+
+## Related Commands
+
+- [auth0 mcp init](auth0_mcp_init.md) - Create or reconcile the Auth0 resources for MCP servers
+
 

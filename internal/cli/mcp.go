@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,6 +23,11 @@ import (
 	"github.com/auth0/auth0-cli/internal/prompt"
 )
 
+// mcpSampleConfig is the sample config written by 'auth0 mcp init --sample'.
+//
+//go:embed data/mcp-delegation-sample.yaml
+var mcpSampleConfig string
+
 const (
 	mcpOBOProfileType = "on_behalf_of_token_exchange"
 	mcpTokenDialect   = "rfc9068_profile_authz"
@@ -34,11 +40,15 @@ const (
 
 var (
 	mcpConfigPath = Flag{
-		Name:       "Config",
-		LongForm:   "config",
-		ShortForm:  "c",
-		Help:       "Path to the YAML file that declares the MCP servers, downstream APIs and tool-to-API mappings.",
-		IsRequired: true,
+		Name:      "Config",
+		LongForm:  "config",
+		ShortForm: "c",
+		Help:      "Path to the YAML file that declares the MCP servers, downstream APIs and tool-to-API mappings. With --sample, the file to write (default auth0-mcp.yaml).",
+	}
+	mcpSample = Flag{
+		Name:     "Sample",
+		LongForm: "sample",
+		Help:     "Write a commented sample config file to edit, then exit. Needs no login.",
 	}
 	mcpDryRun = Flag{
 		Name:     "Dry Run",
@@ -66,34 +76,17 @@ type mcpServerConfig struct {
 }
 
 type mcpToolConfig struct {
-	MCPCapability   string                     `yaml:"mcp_capability"`
 	MCPCapabilities []string                   `yaml:"mcp_capabilities"`
 	Targets         map[string]mcpTargetConfig `yaml:"targets"`
 }
 
 type mcpTargetConfig struct {
-	APICapability   string   `yaml:"api_capability"`
 	APICapabilities []string `yaml:"api_capabilities"`
 }
 
 type mcpDownstreamAPIConfig struct {
 	Name     string `yaml:"name"`
 	Audience string `yaml:"audience"`
-}
-
-func (t mcpToolConfig) capabilities() []string {
-	return joinCapabilities(t.MCPCapability, t.MCPCapabilities)
-}
-
-func (t mcpTargetConfig) capabilities() []string {
-	return joinCapabilities(t.APICapability, t.APICapabilities)
-}
-
-func joinCapabilities(single string, list []string) []string {
-	if single == "" {
-		return list
-	}
-	return append([]string{single}, list...)
 }
 
 // scopeUsage maps each scope to the tools or MCP servers that need it, so the
@@ -189,15 +182,15 @@ func (c *mcpConfig) validate() error {
 		for _, toolKey := range slices.Sorted(maps.Keys(server.Tools)) {
 			tool := server.Tools[toolKey]
 			toolOwner := owner + ".tools." + toolKey
-			if len(tool.capabilities()) == 0 {
-				errs = append(errs, fmt.Errorf("%s: set mcp_capability or mcp_capabilities", toolOwner))
+			if len(tool.MCPCapabilities) == 0 {
+				errs = append(errs, fmt.Errorf("%s: set mcp_capabilities", toolOwner))
 			}
 			for _, targetKey := range slices.Sorted(maps.Keys(tool.Targets)) {
 				if _, ok := c.DownstreamAPIs[targetKey]; !ok {
 					errs = append(errs, fmt.Errorf("%s.targets.%s: not declared under downstream_apis", toolOwner, targetKey))
 				}
-				if len(tool.Targets[targetKey].capabilities()) == 0 {
-					errs = append(errs, fmt.Errorf("%s.targets.%s: set api_capability or api_capabilities", toolOwner, targetKey))
+				if len(tool.Targets[targetKey].APICapabilities) == 0 {
+					errs = append(errs, fmt.Errorf("%s.targets.%s: set api_capabilities", toolOwner, targetKey))
 				}
 			}
 		}
@@ -216,7 +209,7 @@ func (c *mcpConfig) validate() error {
 func (c *mcpConfig) mcpServerScopes(serverKey string) scopeUsage {
 	usage := scopeUsage{}
 	for toolKey, tool := range c.MCPServers[serverKey].Tools {
-		for _, scope := range tool.capabilities() {
+		for _, scope := range tool.MCPCapabilities {
 			usage.add(scope, toolKey)
 		}
 	}
@@ -238,7 +231,7 @@ func (c *mcpConfig) downstreamAPIScopes(apiKey string) scopeUsage {
 func (c *mcpConfig) delegatedScopes(serverKey, apiKey string) scopeUsage {
 	usage := scopeUsage{}
 	for toolKey, tool := range c.MCPServers[serverKey].Tools {
-		for _, scope := range tool.Targets[apiKey].capabilities() {
+		for _, scope := range tool.Targets[apiKey].APICapabilities {
 			usage.add(scope, toolKey)
 		}
 	}
@@ -305,38 +298,35 @@ func mcpCmd(cli *cli) *cobra.Command {
 }
 
 func mcpInitCmd(cli *cli) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Set up Auth0 resources for MCP servers",
-	}
-
-	cmd.SetUsageTemplate(resourceUsageTemplate())
-	cmd.AddCommand(mcpInitDelegationCmd(cli))
-
-	return cmd
-}
-
-func mcpInitDelegationCmd(cli *cli) *cobra.Command {
 	var inputs struct {
 		ConfigPath string
 		DryRun     bool
+		Sample     bool
 	}
 
 	cmd := &cobra.Command{
-		Use:   "delegation",
+		Use:   "init",
 		Args:  cobra.NoArgs,
-		Short: "Create or reconcile the MCP-to-API delegation path",
+		Short: "Create or reconcile the Auth0 resources for MCP servers",
 		Long: "Create or reconcile everything an MCP server needs to sign users in and call your APIs on their behalf.\n\n" +
 			"Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. " +
 			"It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, " +
 			"creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API.\n\n" +
 			"It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: " +
-			"existing resources are only updated where they differ, and existing scopes are never removed.",
-		Example: `  auth0 mcp init delegation --config auth0-mcp.yaml
-  auth0 mcp init delegation --config auth0-mcp.yaml --dry-run
-  auth0 mcp init delegation --config auth0-mcp.yaml --force
-  auth0 mcp init delegation -c auth0-mcp.yaml --force --json`,
+			"existing resources are only updated where they differ, and existing scopes are never removed.\n\n" +
+			"Use --sample to write a commented sample config file to start from.",
+		Example: `  auth0 mcp init --sample
+  auth0 mcp init --config auth0-mcp.yaml --dry-run
+  auth0 mcp init --config auth0-mcp.yaml
+  auth0 mcp init -c auth0-mcp.yaml --force --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if inputs.Sample {
+				return writeMCPSampleConfig(cmd, cli, inputs.ConfigPath)
+			}
+			if inputs.ConfigPath == "" {
+				return usageError{err: errors.New("a config file is required: pass --config auth0-mcp.yaml (run 'auth0 mcp init --sample' to create one)"), reason: "missing_required_flags"}
+			}
+
 			cfg, err := loadMCPConfig(inputs.ConfigPath)
 			if err != nil {
 				return err
@@ -383,12 +373,51 @@ func mcpInitDelegationCmd(cli *cli) *cobra.Command {
 
 	mcpConfigPath.RegisterString(cmd, &inputs.ConfigPath, "")
 	mcpDryRun.RegisterBool(cmd, &inputs.DryRun, false)
-	cmd.Flags().BoolVar(&cli.force, "force", false, "Skip confirmation.")
+	mcpSample.RegisterBool(cmd, &inputs.Sample, false)
+	cmd.Flags().BoolVar(&cli.force, "force", false, "Skip confirmation. With --sample, replace an existing file.")
 	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
 	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
 	cmd.MarkFlagsMutuallyExclusive("json", "json-compact")
 
 	return cmd
+}
+
+// mcpSampleRequested reports whether --sample was passed, which only writes a local file and needs no login.
+func mcpSampleRequested(cmd *cobra.Command) bool {
+	f := cmd.Flags().Lookup(mcpSample.LongForm)
+	return cmd.CommandPath() == "auth0 mcp init" && f != nil && f.Value.String() == "true"
+}
+
+// writeMCPSampleConfig writes the sample config, asking before it replaces an existing file.
+func writeMCPSampleConfig(cmd *cobra.Command, cli *cli, path string) error {
+	if path == "" {
+		path = "auth0-mcp.yaml"
+	}
+
+	if _, err := os.Stat(path); err == nil && !cli.force {
+		if !canPrompt(cmd) {
+			return fmt.Errorf("%s already exists: pass --force to replace it, or --config to choose another path", path)
+		}
+		if !prompt.Confirm(fmt.Sprintf("Replace the existing file %s?", path)) {
+			return nil
+		}
+	}
+
+	if err := os.WriteFile(path, []byte(mcpSampleConfig), 0644); err != nil {
+		return fmt.Errorf("failed to write %s: %w", path, err)
+	}
+
+	cli.renderer.Successf("Sample config written to %s.", ansi.Green(path))
+	if cli.renderer.AgentMode {
+		return nil
+	}
+	cli.renderer.Output(fmt.Sprintf("\nNext steps:\n"+
+		"  1. Configure it for your MCP server: set its audience (the URL it is served from), its tools\n"+
+		"     and their scopes, and the APIs each tool calls on the user's behalf.\n"+
+		"  2. Preview the changes to your tenant:  %s\n"+
+		"  3. Apply them:                          %s\n",
+		ansi.Cyan("auth0 mcp init --config "+path+" --dry-run"), ansi.Cyan("auth0 mcp init --config "+path)))
+	return nil
 }
 
 func applyMCPPlan(ctx context.Context, plan *mcpPlan) error {

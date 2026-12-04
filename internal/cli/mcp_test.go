@@ -29,17 +29,17 @@ mcp_servers:
     organization: required
     tools:
       list_projects:
-        mcp_capability: projects:read
+        mcp_capabilities: [projects:read]
         targets:
           orbit-work-api:
-            api_capability: projects:read
+            api_capabilities: [projects:read]
       prepare_weekly_brief:
         mcp_capabilities: [projects:read, invoices:read]
         targets:
           orbit-work-api:
-            api_capability: projects:read
+            api_capabilities: [projects:read]
           orbit-billing-api:
-            api_capability: invoices:read
+            api_capabilities: [invoices:read]
 downstream_apis:
   orbit-work-api:
     audience: https://api.orbit.example.com/work
@@ -75,7 +75,7 @@ func TestLoadMCPConfig(t *testing.T) {
 			name: "audience with trailing whitespace",
 			config: `
 mcp_servers:
-  a: {audience: "https://a.example.com/mcp ", organization: disabled, tools: {t: {mcp_capability: x}}}
+  a: {audience: "https://a.example.com/mcp ", organization: disabled, tools: {t: {mcp_capabilities: [x]}}}
 `,
 			wantErr: "leading or trailing whitespace",
 		},
@@ -83,7 +83,7 @@ mcp_servers:
 			name: "MCP audience must be an absolute URL",
 			config: `
 mcp_servers:
-  a: {audience: my-mcp, organization: disabled, tools: {t: {mcp_capability: x}}}
+  a: {audience: my-mcp, organization: disabled, tools: {t: {mcp_capabilities: [x]}}}
 `,
 			wantErr: "must be an absolute URL",
 		},
@@ -91,7 +91,7 @@ mcp_servers:
 			name: "MCP server and API share an audience",
 			config: `
 mcp_servers:
-  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x}}}
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capabilities: [x]}}}
 downstream_apis:
   api: {audience: https://a.example.com}
 `,
@@ -101,7 +101,7 @@ downstream_apis:
 			name: "organization policy is required",
 			config: `
 mcp_servers:
-  a: {audience: https://a.example.com, tools: {t: {mcp_capability: x}}}
+  a: {audience: https://a.example.com, tools: {t: {mcp_capabilities: [x]}}}
 `,
 			wantErr: "organization must be one of",
 		},
@@ -111,13 +111,13 @@ mcp_servers:
 mcp_servers:
   a: {audience: https://a.example.com, organization: disabled, tools: {t: {}}}
 `,
-			wantErr: "set mcp_capability or mcp_capabilities",
+			wantErr: "set mcp_capabilities",
 		},
 		{
 			name: "target not declared as a downstream API",
 			config: `
 mcp_servers:
-  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x, targets: {missing: {api_capability: y}}}}}
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capabilities: [x], targets: {missing: {api_capabilities: [y]}}}}}
 `,
 			wantErr: "targets.missing: not declared under downstream_apis",
 		},
@@ -125,11 +125,11 @@ mcp_servers:
 			name: "target without an API capability",
 			config: `
 mcp_servers:
-  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capability: x, targets: {api: {}}}}}
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {mcp_capabilities: [x], targets: {api: {}}}}}
 downstream_apis:
   api: {audience: https://api.example.com}
 `,
-			wantErr: "set api_capability or api_capabilities",
+			wantErr: "set api_capabilities",
 		},
 	}
 
@@ -141,6 +141,55 @@ downstream_apis:
 				return
 			}
 			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestMCPInitCmd_RequiresConfig(t *testing.T) {
+	cmd := mcpInitCmd(&cli{})
+	err := cmd.RunE(cmd, nil)
+	assert.EqualError(t, err, "a config file is required: pass --config auth0-mcp.yaml (run 'auth0 mcp init --sample' to create one)")
+}
+
+func TestMCPInitCmd_Sample(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing string
+		force    bool
+		wantErr  string
+		wantFile string
+	}{
+		{name: "writes a sample that init can load", wantFile: mcpSampleConfig},
+		{name: "keeps an existing file without --force", existing: "mine", wantErr: "already exists: pass --force", wantFile: "mine"},
+		{name: "replaces an existing file with --force", existing: "mine", force: true, wantFile: mcpSampleConfig},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "auth0-mcp.yaml")
+			if tt.existing != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tt.existing), 0600))
+			}
+
+			cmd := mcpInitCmd(&cli{renderer: &display.Renderer{MessageWriter: io.Discard, ResultWriter: io.Discard}})
+			args := []string{"--sample", "--config", path}
+			if tt.force {
+				args = append(args, "--force")
+			}
+			cmd.SetArgs(args)
+
+			err := cmd.Execute()
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				_, err = loadMCPConfig(path)
+				assert.NoError(t, err)
+			}
+
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantFile, string(got))
 		})
 	}
 }
