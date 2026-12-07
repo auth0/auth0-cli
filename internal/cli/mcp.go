@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -621,13 +620,18 @@ func checkMCPRole(ctx context.Context, cli *cli, roleID string, required []mcpTa
 
 // mcpPlanner reads the tenant and turns the config into an ordered plan:
 // tenant settings, connections, APIs, OBO clients, then client grants.
+// Each resource type is listed once and matched in memory, so the number of
+// reads does not grow with the number of MCP servers and downstream APIs.
 type mcpPlanner struct {
 	cli  *cli
 	cfg  *mcpConfig
 	plan *mcpPlan
 
+	connectionsByName map[string]*management.Connection
+	apisByIdentifier  map[string]*management.ResourceServer
 	// Existing resource_server clients keyed by their linked API identifier.
 	clientsByAPI map[string]*management.Client
+	userGrants   []*managementv3.ClientGrantResponseContent
 }
 
 func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, error) {
@@ -636,8 +640,16 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 	if err := p.planTenantSettings(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.planDomainConnections(ctx); err != nil {
+	if err := p.loadConnections(ctx); err != nil {
 		return nil, err
+	}
+	if err := p.planDomainConnections(); err != nil {
+		return nil, err
+	}
+	for _, load := range []func(context.Context) error{p.loadAPIs, p.loadOBOClients, p.loadUserGrants} {
+		if err := load(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	serverKeys := slices.Sorted(maps.Keys(cfg.MCPServers))
@@ -646,22 +658,14 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 	for _, key := range serverKeys {
 		server := cfg.MCPServers[key]
 		scopes := cfg.mcpServerScopes(key)
-		if err := p.planResourceServer(ctx, server.displayName(key), server.Audience, scopes, false); err != nil {
-			return nil, err
-		}
+		p.planResourceServer(server.displayName(key), server.Audience, scopes, false)
 		p.plan.RolePermissions = append(p.plan.RolePermissions, mcpTargetResult{Name: server.displayName(key), Audience: server.Audience, Scopes: scopes.scopes()})
 	}
 	for _, key := range apiKeys {
 		api := cfg.DownstreamAPIs[key]
 		scopes := cfg.downstreamAPIScopes(key)
-		if err := p.planResourceServer(ctx, api.displayName(key), api.Audience, scopes, true); err != nil {
-			return nil, err
-		}
+		p.planResourceServer(api.displayName(key), api.Audience, scopes, true)
 		p.plan.RolePermissions = append(p.plan.RolePermissions, mcpTargetResult{Name: api.displayName(key), Audience: api.Audience, Scopes: scopes.scopes()})
-	}
-
-	if err := p.loadOBOClients(ctx); err != nil {
-		return nil, err
 	}
 
 	for _, key := range serverKeys {
@@ -670,10 +674,7 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 		p.plan.Servers = append(p.plan.Servers, result)
 
 		p.planOBOClient(server, result)
-
-		if err := p.planThirdPartyGrant(ctx, server.Audience, cfg.mcpServerScopes(key).scopes()); err != nil {
-			return nil, err
-		}
+		p.planThirdPartyGrant(server.Audience, cfg.mcpServerScopes(key).scopes())
 
 		for _, apiKey := range apiKeys {
 			scopes := cfg.delegatedScopes(key, apiKey).scopes()
@@ -682,9 +683,7 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 			}
 			api := cfg.DownstreamAPIs[apiKey]
 			result.Targets = append(result.Targets, mcpTargetResult{Name: api.displayName(apiKey), Audience: api.Audience, Scopes: scopes})
-			if err := p.planOBOGrant(ctx, result, api.Audience, scopes); err != nil {
-				return nil, err
-			}
+			p.planOBOGrant(result, api.Audience, scopes)
 		}
 	}
 
@@ -743,6 +742,20 @@ func (p *mcpPlanner) planTenantSettings(ctx context.Context) error {
 		details = append(details, "Client ID Metadata Document (CIMD) registration: on")
 	}
 
+	// Read-only: these decide which MCP clients can register, so they are reported, never changed.
+	if settings.GetClientIDMetadataDocumentDynamicRegistrationSupported() {
+		p.plan.Warnings = append(p.plan.Warnings,
+			"CIMD dynamic registration is on: any CIMD client can register itself and request the MCP scopes through the third-party grant.")
+	} else {
+		p.plan.Warnings = append(p.plan.Warnings,
+			`CIMD dynamic registration is off, so MCP clients are rejected ("Unknown client") until each one's metadata URL is registered: `+
+				`auth0 api post clients/cimd/register --data '{"external_client_id":"<client metadata URL>"}'.`)
+	}
+	if flags := settings.GetFlags(); flags.GetEnableDynamicClientRegistration() {
+		p.plan.Warnings = append(p.plan.Warnings,
+			"Dynamic Client Registration is on: any client can register through /oidc/register and request the MCP scopes through the third-party grant.")
+	}
+
 	change := &mcpChange{Action: mcpActionUnchanged, Kind: "tenant settings", Name: p.cli.tenant, Details: details}
 	if len(details) > 0 {
 		change.Action = mcpActionUpdate
@@ -756,7 +769,7 @@ func (p *mcpPlanner) planTenantSettings(ctx context.Context) error {
 }
 
 // planDomainConnections promotes connections to domain level so third-party MCP clients can use them.
-func (p *mcpPlanner) planDomainConnections(ctx context.Context) error {
+func (p *mcpPlanner) planDomainConnections() error {
 	if len(p.cfg.Tenant.DomainConnections) == 0 {
 		p.plan.Warnings = append(p.plan.Warnings,
 			"No tenant.domain_connections declared. Third-party MCP clients can only sign users in through connections promoted to domain level.")
@@ -764,9 +777,9 @@ func (p *mcpPlanner) planDomainConnections(ctx context.Context) error {
 	}
 
 	for _, name := range p.cfg.Tenant.DomainConnections {
-		connection, err := p.cli.api.Connection.ReadByName(ctx, name)
-		if err != nil {
-			return fmt.Errorf("failed to read connection %q: %w", name, err)
+		connection, ok := p.connectionsByName[name]
+		if !ok {
+			return fmt.Errorf("connection %q listed in tenant.domain_connections does not exist", name)
 		}
 
 		change := &mcpChange{Action: mcpActionUnchanged, Kind: "connection", Name: name, Details: []string{"domain-level connection"}}
@@ -786,16 +799,13 @@ func (p *mcpPlanner) planDomainConnections(ctx context.Context) error {
 // planResourceServer creates an API or adds missing scopes to it. MCP server APIs are
 // owned by this command, so their token dialect and RBAC are also reconciled. Downstream
 // APIs usually already serve other clients, so only scopes are added and drift is reported.
-func (p *mcpPlanner) planResourceServer(ctx context.Context, name, audience string, usage scopeUsage, downstream bool) error {
+func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage, downstream bool) {
 	kind := "MCP server API"
 	if downstream {
 		kind = "downstream API"
 	}
 
-	existing, err := p.cli.api.ResourceServer.Read(ctx, audience)
-	if err != nil && !isMCPNotFound(err) {
-		return fmt.Errorf("failed to read API %q: %w", audience, err)
-	}
+	existing := p.apisByIdentifier[audience]
 
 	scopeDescription := func(scope string) string {
 		if downstream {
@@ -844,7 +854,7 @@ func (p *mcpPlanner) planResourceServer(ctx context.Context, name, audience stri
 				return p.cli.api.ResourceServer.Create(ctx, rs)
 			},
 		})
-		return nil
+		return
 	}
 
 	scopes := existing.GetScopes()
@@ -888,6 +898,61 @@ func (p *mcpPlanner) planResourceServer(ctx context.Context, name, audience stri
 		}
 	}
 	p.plan.add(change)
+}
+
+// loadConnections lists connections once, only when the config promotes any.
+func (p *mcpPlanner) loadConnections(ctx context.Context) error {
+	p.connectionsByName = map[string]*management.Connection{}
+	if len(p.cfg.Tenant.DomainConnections) == 0 {
+		return nil
+	}
+	for page := 0; ; page++ {
+		list, err := p.cli.api.Connection.List(ctx, management.Page(page), management.PerPage(100), management.IncludeTotals(true))
+		if err != nil {
+			return fmt.Errorf("failed to list connections: %w", err)
+		}
+		for _, connection := range list.Connections {
+			p.connectionsByName[connection.GetName()] = connection
+		}
+		if !list.HasNext() {
+			return nil
+		}
+	}
+}
+
+func (p *mcpPlanner) loadAPIs(ctx context.Context) error {
+	p.apisByIdentifier = map[string]*management.ResourceServer{}
+	for page := 0; ; page++ {
+		list, err := p.cli.api.ResourceServer.List(ctx, management.Page(page), management.PerPage(100), management.IncludeTotals(true))
+		if err != nil {
+			return fmt.Errorf("failed to list APIs: %w", err)
+		}
+		for _, api := range list.ResourceServers {
+			p.apisByIdentifier[api.GetIdentifier()] = api
+		}
+		if !list.HasNext() {
+			return nil
+		}
+	}
+}
+
+// loadUserGrants lists client grants once and keeps the user-subject ones, which include the
+// third-party and OBO grants. The API rejects a subject_type filter without a client or audience.
+func (p *mcpPlanner) loadUserGrants(ctx context.Context) error {
+	page, err := p.cli.apiv3.ClientGrant.List(ctx, &managementv3.ListClientGrantsRequestParameters{Take: auth0.Int(100)})
+	if err != nil {
+		return fmt.Errorf("failed to list client grants: %w", err)
+	}
+	p.userGrants = nil
+	iter := page.Iterator()
+	for iter.Next(ctx) {
+		if grant := iter.Current(); grant.GetSubjectType() == managementv3.ClientGrantSubjectTypeEnumUser {
+			p.userGrants = append(p.userGrants, grant)
+		}
+	}
+	if err := iter.Err(); err != nil {
+		return fmt.Errorf("failed to list client grants: %w", err)
+	}
 	return nil
 }
 
@@ -987,56 +1052,39 @@ func (p *mcpPlanner) planOBOClient(server mcpServerConfig, result *mcpServerResu
 
 // planThirdPartyGrant lets third-party MCP clients (registered through CIMD)
 // request user tokens for the MCP server API.
-func (p *mcpPlanner) planThirdPartyGrant(ctx context.Context, audience string, scopes []string) error {
+func (p *mcpPlanner) planThirdPartyGrant(audience string, scopes []string) {
 	defaultFor := managementv3.ClientGrantDefaultForEnumThirdPartyClients
-	return p.planGrant(ctx, "third-party MCP clients → "+audience, &managementv3.ListClientGrantsRequestParameters{
-		DefaultFor: &defaultFor,
-		Audience:   auth0.String(audience),
+	p.planGrant("third-party MCP clients → "+audience, func(g *managementv3.ClientGrantResponseContent) bool {
+		return g.GetDefaultFor() == defaultFor && g.GetAudience() == audience
 	}, scopes, func() *managementv3.CreateClientGrantRequestContent {
 		return &managementv3.CreateClientGrantRequestContent{DefaultFor: &defaultFor, Audience: audience}
 	})
 }
 
 // planOBOGrant lets the MCP server's OBO client obtain user-delegated tokens for one downstream API.
-func (p *mcpPlanner) planOBOGrant(ctx context.Context, result *mcpServerResult, audience string, scopes []string) error {
-	name := result.Name + " → " + audience
-	newGrant := func() *managementv3.CreateClientGrantRequestContent {
+// If the OBO client does not exist yet, no grant matches and one is created.
+func (p *mcpPlanner) planOBOGrant(result *mcpServerResult, audience string, scopes []string) {
+	p.planGrant(result.Name+" → "+audience, func(g *managementv3.ClientGrantResponseContent) bool {
+		return result.ClientID != "" && g.GetClientID() == result.ClientID && g.GetAudience() == audience
+	}, scopes, func() *managementv3.CreateClientGrantRequestContent {
 		return &managementv3.CreateClientGrantRequestContent{ClientID: auth0.String(result.ClientID), Audience: audience}
-	}
-
-	// The OBO client does not exist yet, so neither can its grant.
-	if result.ClientID == "" {
-		p.addGrantCreate(name, scopes, newGrant)
-		return nil
-	}
-
-	return p.planGrant(ctx, name, &managementv3.ListClientGrantsRequestParameters{
-		ClientID: auth0.String(result.ClientID),
-		Audience: auth0.String(audience),
-	}, scopes, newGrant)
+	})
 }
 
 // planGrant creates a user-subject grant or adds missing scopes to the existing one.
 func (p *mcpPlanner) planGrant(
-	ctx context.Context,
 	name string,
-	filter *managementv3.ListClientGrantsRequestParameters,
+	match func(*managementv3.ClientGrantResponseContent) bool,
 	scopes []string,
 	newGrant func() *managementv3.CreateClientGrantRequestContent,
-) error {
-	userSubject := managementv3.ClientGrantSubjectTypeEnumUser
-	filter.SubjectType = &userSubject
-
-	page, err := p.cli.apiv3.ClientGrant.List(ctx, filter)
-	if err != nil {
-		return fmt.Errorf("failed to list client grants for %s: %w", name, err)
-	}
-	if len(page.Results) == 0 {
+) {
+	i := slices.IndexFunc(p.userGrants, match)
+	if i < 0 {
 		p.addGrantCreate(name, scopes, newGrant)
-		return nil
+		return
 	}
 
-	grant := page.Results[0]
+	grant := p.userGrants[i]
 	existing := grant.GetScope()
 	var missing []string
 	for _, scope := range scopes {
@@ -1057,7 +1105,6 @@ func (p *mcpPlanner) planGrant(
 		}
 	}
 	p.plan.add(change)
-	return nil
 }
 
 func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func() *managementv3.CreateClientGrantRequestContent) {
@@ -1076,11 +1123,6 @@ func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func(
 			return err
 		},
 	})
-}
-
-func isMCPNotFound(err error) bool {
-	var mErr management.Error
-	return errors.As(err, &mErr) && mErr.Status() == http.StatusNotFound
 }
 
 func renderMCPPlan(cli *cli, plan *mcpPlan) {
