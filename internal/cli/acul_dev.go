@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -398,15 +399,20 @@ func runConnectedMode(ctx context.Context, cli *cli, projectDir, port string, sc
 	fmt.Println("🌐 Assets URL: " + ansi.Green(assetsURL))
 	fmt.Println("👀 Watching screens: " + ansi.Cyan(strings.Join(screensToWatch, ", ")))
 
-	// Fetch original head tags before starting watcher.
+	// Snapshot original rendering settings before starting watcher.
 	fmt.Println("💡 " + ansi.Yellow("Note: Your original rendering settings will be saved and can be restored on exit."))
-	originalHeadTags, err := fetchOriginalHeadTags(ctx, cli, screensToWatch)
+	originalRenderings, err := fetchOriginalRenderings(ctx, cli, screensToWatch)
 	if err != nil {
 		fmt.Println("⚠️  " + ansi.Yellow(fmt.Sprintf("Could not fetch original settings: %v", err)))
 		fmt.Println("    " + ansi.Yellow("Restoration will be skipped since no previous settings could be retrieved."))
-		originalHeadTags = nil // Continue without restoration capability.
+		originalRenderings = nil
 	} else {
-		fmt.Println("✅ " + ansi.Green(fmt.Sprintf("Saved original settings for %d screen(s)", len(originalHeadTags))))
+		fmt.Println("✅ " + ansi.Green(fmt.Sprintf("Saved original settings for %d screen(s)", len(originalRenderings))))
+		for screen, r := range originalRenderings {
+			if strings.Contains(fmt.Sprint(r.HeadTags), "localhost") {
+				fmt.Println("⚠️  " + ansi.Yellow(fmt.Sprintf("'%s' already points to localhost assets (likely left over from a previous session); restoring will keep them.", screen)))
+			}
+		}
 	}
 
 	fmt.Println()
@@ -416,7 +422,7 @@ func runConnectedMode(ctx context.Context, cli *cli, projectDir, port string, sc
 	fmt.Println(ansi.Cyan("  • Press Ctrl+C to stop. You'll be prompted to restore your original settings."))
 	fmt.Println()
 
-	return watchAndPatch(ctx, cli, assetsURL, distPath, screensToWatch, originalHeadTags)
+	return watchAndPatch(ctx, cli, assetsURL, distPath, screensToWatch, originalRenderings)
 }
 
 func validateAculProject(projectDir string) error {
@@ -557,35 +563,54 @@ func getScreensFromSrcFolder(srcScreensPath string) ([]string, error) {
 	return screens, nil
 }
 
-// fetchOriginalHeadTags retrieves the current rendering settings for all screens before making changes.
-func fetchOriginalHeadTags(ctx context.Context, cli *cli, screensToWatch []string) (map[string][]interface{}, error) {
-	originalTags := make(map[string][]interface{})
+// fetchOriginalRenderings snapshots the full rendering settings of each screen before any patching.
+func fetchOriginalRenderings(ctx context.Context, cli *cli, screensToWatch []string) (map[string]*management.PromptRendering, error) {
+	originals := make(map[string]*management.PromptRendering, len(screensToWatch))
 
-	existing, err := cli.api.Prompt.ListRendering(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	promptRenderingMap := make(map[string]*management.PromptRendering, len(existing.PromptRenderings))
-	for _, r := range existing.PromptRenderings {
-		if r.Prompt != nil && r.Screen != nil {
-			key := string(*r.Prompt) + "|" + string(*r.Screen)
-			promptRenderingMap[key] = r
-		}
-	}
-
-	// Collect only requested screens.
 	for _, screen := range screensToWatch {
-		promptType := management.PromptType(ScreenPromptMap[screen])
-		screenType := management.ScreenName(screen)
-		key := string(promptType) + "|" + string(screenType)
-
-		if r := promptRenderingMap[key]; r != nil && r.HeadTags != nil {
-			originalTags[screen] = r.HeadTags
+		r, err := cli.api.Prompt.ReadRendering(ctx, management.PromptType(ScreenPromptMap[screen]), management.ScreenName(screen))
+		if err != nil {
+			return nil, fmt.Errorf("failed to read rendering settings for '%s': %w", screen, err)
 		}
+		originals[screen] = r
 	}
 
-	return originalTags, nil
+	return originals, nil
+}
+
+// restoreOriginalRenderings writes the snapshot back via a raw bulk PATCH, so empty head_tags are sent instead of dropped by the SDK's omitempty.
+func restoreOriginalRenderings(ctx context.Context, cli *cli, originals map[string]*management.PromptRendering) error {
+	configs := make([]map[string]interface{}, 0, len(originals))
+	for screen, r := range originals {
+		config := map[string]interface{}{
+			"prompt":         ScreenPromptMap[screen],
+			"screen":         screen,
+			"rendering_mode": management.RenderingModeStandard,
+			"head_tags":      []interface{}{},
+		}
+		if r.RenderingMode != nil {
+			config["rendering_mode"] = *r.RenderingMode
+		}
+		if r.HeadTags != nil {
+			config["head_tags"] = r.HeadTags
+		}
+		if r.ContextConfiguration != nil {
+			config["context_configuration"] = *r.ContextConfiguration
+		}
+		if r.DefaultHeadTagsDisabled != nil {
+			config["default_head_tags_disabled"] = *r.DefaultHeadTagsDisabled
+		}
+		if r.UsePageTemplate != nil {
+			config["use_page_template"] = *r.UsePageTemplate
+		}
+		if r.Filters != nil {
+			config["filters"] = r.Filters
+		}
+		configs = append(configs, config)
+	}
+
+	return cli.api.HTTPClient.Request(ctx, http.MethodPatch, cli.api.HTTPClient.URI("prompts", "rendering"),
+		map[string]interface{}{"configs": configs})
 }
 
 func applyPromptRenderings(ctx context.Context, cli *cli, screenTagMap map[string][]interface{}, debugPrefix string) error {
@@ -637,10 +662,6 @@ func applyPromptRenderings(ctx context.Context, cli *cli, screenTagMap map[strin
 		}
 
 		if err := doBatchedPatch(updates[i:end]); err != nil {
-			if debugPrefix == "Restoring" {
-				return fmt.Errorf("restore failed: %w", err)
-			}
-
 			if cli.debug {
 				cli.renderer.Errorf("%s batch %d-%d failed: %v", debugPrefix, i+1, end, err)
 				cli.renderer.Infof("%s rollback starting for screens 1-%d...", debugPrefix, i)
@@ -682,7 +703,7 @@ func applyPromptRenderings(ctx context.Context, cli *cli, screenTagMap map[strin
 	return nil
 }
 
-func watchAndPatch(ctx context.Context, cli *cli, assetsURL, distPath string, screensToWatch []string, originalHeadTags map[string][]interface{}) error {
+func watchAndPatch(ctx context.Context, cli *cli, assetsURL, distPath string, screensToWatch []string, originalRenderings map[string]*management.PromptRendering) error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("failed to create file system watcher: %w", err)
@@ -711,16 +732,16 @@ func watchAndPatch(ctx context.Context, cli *cli, assetsURL, distPath string, sc
 	cleanup := func() {
 		time.Sleep(1 * time.Second)
 		fmt.Fprintln(os.Stderr, ansi.Yellow("\nShutting down ACUL connected mode..."))
-		if len(originalHeadTags) > 0 {
+		if len(originalRenderings) > 0 {
 			restore := prompt.Confirm("Would you like to restore your original rendering settings?")
 
 			if restore {
 				fmt.Fprintln(os.Stderr, ansi.Cyan("Restoring original rendering settings..."))
 
-				if err := applyPromptRenderings(ctx, cli, originalHeadTags, "Restoring"); err != nil {
+				if err := restoreOriginalRenderings(ctx, cli, originalRenderings); err != nil {
 					fmt.Fprintln(os.Stderr, ansi.Yellow(fmt.Sprintf("Restoration failed: %v", err)))
 				} else {
-					fmt.Fprintln(os.Stderr, ansi.Green(fmt.Sprintf("Successfully restored rendering settings for %d screen(s).", len(originalHeadTags))))
+					fmt.Fprintln(os.Stderr, ansi.Green(fmt.Sprintf("Successfully restored rendering settings for %d screen(s).", len(originalRenderings))))
 				}
 			} else {
 				fmt.Fprintln(os.Stderr, ansi.Yellow("Restoration skipped. The patched assets will continue to remain active in your Auth0 tenant."))
