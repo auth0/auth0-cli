@@ -1,0 +1,33 @@
+# auth0-mcp.yaml: one MCP server whose tools call two of your APIs on the user's behalf.
+tenant:
+  domain_connections: # Optional. Connections that third-party MCP clients may sign users in with.
+    - Username-Password-Authentication
+
+mcp_servers:
+  orbit-mcp:
+    name: Orbit MCP # Optional display name, defaults to the key.
+    audience: https://orbit.example.com/mcp # The URL your MCP server is served from.
+    organization: disabled # required | optional | disabled
+    tools:
+      list_projects:
+        mcp_capabilities: [projects:read] # Scopes the MCP client needs on the MCP server.
+        targets:
+          projects-api: # A key under downstream_apis.
+            api_capabilities: [projects:read] # Scopes the MCP server needs on that API.
+      prepare_weekly_brief:
+        mcp_capabilities: [projects:read, invoices:read]
+        targets:
+          projects-api:
+            api_capabilities: [projects:read]
+          billing-api:
+            api_capabilities: [invoices:read]
+      get_weather:
+        mcp_capabilities: [weather:read] # No targets: the tool calls none of your APIs.
+
+downstream_apis: # Your APIs that the MCP server calls on the user's behalf.
+  projects-api:
+    name: Orbit Projects API # Optional display name, defaults to the key.
+    audience: https://api.orbit.example.com/projects # The identifier your API validates. An existing API only gets missing scopes added.
+  billing-api:
+    name: Orbit Billing API
+    audience: https://api.orbit.example.com/billing
