@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/auth0/go-auth0/management"
@@ -16,6 +17,7 @@ import (
 	"github.com/auth0/go-auth0/v3/management/core"
 	"github.com/auth0/go-auth0/v3/management/option"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/auth0/auth0-cli/internal/auth0"
@@ -108,6 +110,63 @@ func TestAppsListCmd(t *testing.T) {
 
 			test.assertOutput(t, stdout.String())
 		})
+	}
+}
+
+type appsPaginationTransport func(*http.Request) (*http.Response, error)
+
+func (transport appsPaginationTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestAppsListCmdPagination(t *testing.T) {
+	const total = 250
+	const limit = 150
+
+	transport := appsPaginationTransport(func(r *http.Request) (*http.Response, error) {
+		query := r.URL.Query()
+		page, err := strconv.Atoi(query.Get("page"))
+		if err != nil {
+			return nil, err
+		}
+		perPage, err := strconv.Atoi(query.Get("per_page"))
+		if err != nil {
+			return nil, err
+		}
+
+		start := page * perPage
+		end := min(start+perPage, total)
+		result := management.ClientList{
+			List: management.List{Start: start, Limit: perPage, Length: end - start, Total: total},
+		}
+		for id := start; id < end; id++ {
+			result.Clients = append(result.Clients, &management.Client{ClientID: auth0.String(strconv.Itoa(id))})
+		}
+		response := httptest.NewRecorder()
+		response.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(response).Encode(result); err != nil {
+			return nil, err
+		}
+		return response.Result(), nil
+	})
+
+	client, err := management.New("example.auth0.com",
+		management.WithStaticToken("test-token"),
+		management.WithClient(&http.Client{Transport: transport}),
+	)
+	require.NoError(t, err)
+
+	renderer := testRenderer()
+	renderer.Format = display.OutputFormatJSON
+	cmd := listAppsCmd(&cli{api: &auth0.API{Client: client.Client}, renderer: renderer})
+	cmd.SetArgs([]string{"-n", strconv.Itoa(limit), "--json"})
+	require.NoError(t, cmd.Execute())
+
+	var applications []management.Client
+	require.NoError(t, json.Unmarshal(renderer.ResultWriter.(*bytes.Buffer).Bytes(), &applications))
+	require.Len(t, applications, limit)
+	for index, application := range applications {
+		require.Equal(t, strconv.Itoa(index), application.GetClientID(), "application at index %d", index)
 	}
 }
 
