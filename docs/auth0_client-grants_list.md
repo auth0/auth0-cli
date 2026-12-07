@@ -29,8 +29,12 @@ auth0 client-grants list [flags]
   auth0 client-grants ls --allow-any-organization=true
   auth0 client-grants ls -n 100 --json
   auth0 client-grants ls --csv
+
+  # Discover the query schema
   auth0 client-grants list --schema
   auth0 client-grants list --schema --json
+
+  # JSON query (for agents and automation)
   auth0 client-grants list --query '{"audience":"https://example.com/api"}'
   auth0 client-grants list --query '{"client_id":"<client-id>","per_page":50}' --json
 ```
@@ -70,6 +74,7 @@ auth0 client-grants list [flags]
 - [auth0 client-grants delete](auth0_client-grants_delete.md) - Delete a client grant
 - [auth0 client-grants list](auth0_client-grants_list.md) - List your client grants
 - [auth0 client-grants organizations](auth0_client-grants_organizations.md) - Manage organizations of a client grant
+- [auth0 client-grants search](auth0_client-grants_search.md) - Search your client grants (Early Access)
 - [auth0 client-grants show](auth0_client-grants_show.md) - Show a client grant
 - [auth0 client-grants update](auth0_client-grants_update.md) - Update a client grant
 
