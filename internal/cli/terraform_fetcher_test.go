@@ -1173,7 +1173,7 @@ func TestFlowResourceFetcher_FetchData(t *testing.T) {
 			&management.FlowList{
 				List: management.List{
 					Start: 0,
-					Limit: 1,
+					Limit: 50,
 					Total: 2,
 				},
 				Flows: []*management.Flow{
@@ -1237,6 +1237,46 @@ func TestFlowResourceFetcher_FetchData(t *testing.T) {
 		assert.Nil(t, data)
 	})
 
+	t.Run("it fetches every page", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		var items []*management.Flow
+		for i := 0; i < 51; i++ {
+			items = append(items, &management.Flow{
+				ID:   auth0.String(fmt.Sprintf("flow_%d", i)),
+				Name: auth0.String(fmt.Sprintf("Flow %d", i)),
+			})
+		}
+
+		flowAPI := mock.NewMockFlowAPI(ctrl)
+		gomock.InOrder(
+			flowAPI.EXPECT().
+				List(gomock.Any(), gomock.Any()).
+				Return(&management.FlowList{
+					List:  management.List{Start: 0, Limit: 50, Total: 51},
+					Flows: items[:50],
+				}, nil),
+			flowAPI.EXPECT().
+				List(gomock.Any(), gomock.Any()).
+				Return(&management.FlowList{
+					List:  management.List{Start: 50, Limit: 50, Total: 51},
+					Flows: items[50:],
+				}, nil),
+		)
+
+		fetcher := flowResourceFetcher{
+			api: &auth0.API{
+				Flow: flowAPI,
+			},
+		}
+
+		data, err := fetcher.FetchData(context.Background())
+		assert.NoError(t, err)
+		assert.Len(t, data, 51)
+		assert.Equal(t, importDataItem{ResourceName: "auth0_flow.flow_50", ImportID: "flow_50"}, data[len(data)-1])
+	})
+
 	t.Run("it returns an error if api call fails", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -1264,11 +1304,11 @@ func TestFlowVaultConnectionResourceFetcher_FetchData(t *testing.T) {
 
 		flowVaultAPI := mock.NewMockFlowVaultConnectionAPI(ctrl)
 		flowVaultAPI.EXPECT().
-			GetConnectionList(gomock.Any()).Return(
+			GetConnectionList(gomock.Any(), gomock.Any()).Return(
 			&management.FlowVaultConnectionList{
 				List: management.List{
 					Start: 0,
-					Limit: 1,
+					Limit: 50,
 					Total: 2,
 				},
 				Connections: []*management.FlowVaultConnection{
@@ -1311,7 +1351,7 @@ func TestFlowVaultConnectionResourceFetcher_FetchData(t *testing.T) {
 
 		flowVaultAPI := mock.NewMockFlowVaultConnectionAPI(ctrl)
 		flowVaultAPI.EXPECT().
-			GetConnectionList(gomock.Any()).Return(
+			GetConnectionList(gomock.Any(), gomock.Any()).Return(
 			&management.FlowVaultConnectionList{
 				List: management.List{
 					Start: 0,
@@ -1330,6 +1370,46 @@ func TestFlowVaultConnectionResourceFetcher_FetchData(t *testing.T) {
 		data, err := fetcher.FetchData(context.Background())
 		assert.NoError(t, err)
 		assert.Nil(t, data)
+	})
+
+	t.Run("it fetches every page", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		var items []*management.FlowVaultConnection
+		for i := 0; i < 51; i++ {
+			items = append(items, &management.FlowVaultConnection{
+				ID:   auth0.String(fmt.Sprintf("connection_%d", i)),
+				Name: auth0.String(fmt.Sprintf("Connection %d", i)),
+			})
+		}
+
+		flowVaultAPI := mock.NewMockFlowVaultConnectionAPI(ctrl)
+		gomock.InOrder(
+			flowVaultAPI.EXPECT().
+				GetConnectionList(gomock.Any(), gomock.Any()).
+				Return(&management.FlowVaultConnectionList{
+					List:        management.List{Start: 0, Limit: 50, Total: 51},
+					Connections: items[:50],
+				}, nil),
+			flowVaultAPI.EXPECT().
+				GetConnectionList(gomock.Any(), gomock.Any()).
+				Return(&management.FlowVaultConnectionList{
+					List:        management.List{Start: 50, Limit: 50, Total: 51},
+					Connections: items[50:],
+				}, nil),
+		)
+
+		fetcher := flowVaultConnectionResourceFetcher{
+			api: &auth0.API{
+				FlowVaultConnection: flowVaultAPI,
+			},
+		}
+
+		data, err := fetcher.FetchData(context.Background())
+		assert.NoError(t, err)
+		assert.Len(t, data, 51)
+		assert.Equal(t, importDataItem{ResourceName: "auth0_flow_vault_connection.connection_50", ImportID: "connection_50"}, data[len(data)-1])
 	})
 
 	t.Run("it returns an error if api call fails", func(t *testing.T) {
