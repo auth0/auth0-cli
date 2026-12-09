@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+# [v1.41.0](https://github.com/auth0/auth0-cli/tree/v1.41.0) (December 9, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.40.0...v1.41.0)
+
+### Added
+- Add `auth0 apps search`, `auth0 client-grants search`, and `auth0 orgs search` commands with filtering and sorting options (EA only) [#1784]
+
+### Fixed
+- Fix duplicate and skipped results in paginated list commands (`auth0 apps list`, `auth0 apis list`, `auth0 orgs list`, `auth0 roles list`, `auth0 users list`, and their sub-lists) when `--number` is above 100 and not a multiple of 100 [#1794]
+- Fix `auth0 logs list` and `auth0 logs tail` returning repeated and missing log events when `--number` is above 100 and not a multiple of 100 [#1774]
+- Fix `auth0 terraform generate` leaving out flows and flow vault connections beyond the first 50 [#1804]
+- Fix `auth0 acul dev --connected` not restoring the full original rendering settings (rendering mode, head tags, and other settings) on exit [#1799]
+
 # [v1.40.0](https://github.com/auth0/auth0-cli/tree/v1.40.0) (November 19, 2026)
 
 [Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.39.0...v1.40.0)
