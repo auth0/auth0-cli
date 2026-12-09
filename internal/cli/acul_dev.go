@@ -572,6 +572,9 @@ func fetchOriginalRenderings(ctx context.Context, cli *cli, screensToWatch []str
 		if err != nil {
 			return nil, fmt.Errorf("failed to read rendering settings for '%s': %w", screen, err)
 		}
+		if r == nil {
+			r = &management.PromptRendering{} // Unconfigured screens return `{}`, which the SDK leaves as nil.
+		}
 		originals[screen] = r
 	}
 
@@ -609,8 +612,16 @@ func restoreOriginalRenderings(ctx context.Context, cli *cli, originals map[stri
 		configs = append(configs, config)
 	}
 
-	return cli.api.HTTPClient.Request(ctx, http.MethodPatch, cli.api.HTTPClient.URI("prompts", "rendering"),
-		map[string]interface{}{"configs": configs})
+	// The bulk endpoint accepts at most 20 configs per request.
+	for i := 0; i < len(configs); i += 20 {
+		end := min(i+20, len(configs))
+		if err := cli.api.HTTPClient.Request(ctx, http.MethodPatch, cli.api.HTTPClient.URI("prompts", "rendering"),
+			map[string]interface{}{"configs": configs[i:end]}); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func applyPromptRenderings(ctx context.Context, cli *cli, screenTagMap map[string][]interface{}, debugPrefix string) error {
