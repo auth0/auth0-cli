@@ -44,13 +44,22 @@ auth0 plugin info checkmate@1.0.0
   DESCRIPTION       Run a tenant security audit
   OWNER             CheckMate team https://example.com/checkmate/bugs
   REQUIRES          none
-  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, windows-x64
+  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64,
+                    linux-x64-musl, linux-arm64-musl, windows-x64
   PERMISSIONS       5 scopes, 1 host, 1 file path, 1 environment variable
-  PERMISSIONS HASH  sha256:9b991b1b3d0c523b4d7aa0f05b5e970f3621bae92d157d563a0458ba28a5b9a7
+  PERMISSIONS HASH  sha256:9b991b1b3d0c... (whole hash with --json)
   VERSIONS          1.1.0 (latest), 1.0.0
   INSTALLED         1.1.0
   APPROVED TENANTS  acme.us.auth0.com
+  REMOVED FIELDS    4 names at any depth, 2 paths (listed with --json)
+  COMMANDS          checkmate
+                      1  The command failed, for example the API refused a
+                         call
+                      2  The input was not valid
+                      3  The check found a problem
 ```
+
+This is the output in a terminal that is 80 columns wide. The values wrap at the width of the terminal, and a `PERMISSIONS HASH` that does not fit on a line is shortened to 12 characters of the digest, followed by `... (whole hash with --json)`. In a pipe or a script, nothing is wrapped or shortened, and the hash is whole.
 
 A few values need explaining:
 
@@ -58,11 +67,13 @@ A few values need explaining:
 - `VERSIONS` marks `(latest)` and `(revoked)`. A revoked version cannot be installed or run.
 - `INSTALLED` adds `(failed verification)` when the files on disk no longer match what was checked at install time. The message that comes with it tells you to reinstall.
 - `APPROVED TENANTS` adds `(different permissions)` to a tenant where you approved an older set of permissions than the ones shown.
+- `REMOVED FIELDS` counts the fields that the registry removes from every response, which `--json` lists.- A `SECRET FIELDS` row appears when the version asks to keep secret fields. It says that the feature is experimental, and it lists each path with its reason. The `PERMISSIONS` row then ends with the number of secret fields.
 - A `HOMEPAGE` row appears when the plugin sets one.
 - A `DEPRECATED` row appears when the registry marks the version as deprecated. The row shows the message, and `(use <replacement> instead)` when there is a replacement. A deprecated plugin keeps working.
+- A `COMMANDS` row lists the commands of the plugin, with the exit codes that each command documents. The codes come from the `plugin.json` of the installed copy, so the row says `Exit codes are shown once this version is installed.` for a version that you have not installed. A linked build shows its own codes.
 - For a plugin that you linked from a local build in dev mode, `info` describes the manifest of that build and adds a `LINKED` row.
 
-The `PERMISSIONS HASH` is the value that you pin in CI. See [Agent mode and automation](automation.md).
+The `PERMISSIONS HASH` is the value that you pin in CI. See [Agent mode and automation](automation.md). Pin the whole hash, which `--json` prints in `permissionsHash`, and not the shortened one.
 
 `auth0 plugin info checkmate --json` returns the same fields for scripts, including `permissionsHash`.
 
@@ -118,7 +129,7 @@ Approval is per tenant, so other tenants are asked at their next run. When the t
 
 With `--json`, `update` prints one entry for each plugin, with the keys `id`, `version`, `previousVersion`, `action`, `pinned` and `approvalRequired`. When they apply, it also prints `approveCommand`, `available` and `error`. The `action` is one of `installed`, `switched`, `unchanged`, `skipped`, `declined` or `failed`. A new version that was downloaded is reported as `installed`.
 
-Installing and updating need a current copy of the registry index. They fail when the registry cannot be reached and the saved copy is more than a day old. Searching and running a plugin fall back to the saved copy, and a plugin keeps running from it for up to 30 days. See [Troubleshooting](troubleshooting.md).
+Installing and updating need a current copy of the registry index. They fail when the registry cannot be reached and the saved copy is more than a day old. Searching and running a plugin fall back to the saved copy, and a plugin keeps running from it for up to 7 days after the last good refresh, unless the signed index sets another number of days. See [Troubleshooting](troubleshooting.md).
 
 ## Approve a tenant
 
@@ -128,11 +139,35 @@ A plugin runs on a tenant only after you approved its permissions there. Install
 auth0 plugin approve checkmate --tenant acme.us.auth0.com
 ```
 
-This needs a terminal. In agent mode, with `--no-input`, or in a script, it fails and prints the command to run, because only a person approves a plugin. `approve` always shows the full consent screen, even when you approved an older version. It also works for a plugin that you linked from a local build in dev mode. Without `--tenant` and without a default tenant, it fails with the reason `plugin_no_tenant`.
+This needs a terminal. In agent mode, with `--no-input`, or in a script, it fails with the reason `interactive_approval_required` and prints the command to run, because only a person approves a plugin. No consent screen is shown, and nothing is approved. `approve` always shows the full consent screen, even when you approved an older version. It also works for a plugin that you linked from a local build in dev mode. Without `--tenant` and without a default tenant, it fails with the reason `plugin_no_tenant`.
 
 ```text
  ▸    Approved auth0/checkmate 1.0.0 for acme.us.auth0.com.
 ```
+
+After the approval, `approve` checks the scopes that the plugin asks for against the scopes of your login on that tenant. An install with `--no-input` never showed this, so `approve` says it. When your login lacks a scope that the plugin asks for, the CLI prints a warning with the `auth0 login` command that adds it. The command is on a line of its own, so that you can copy it whole, and it keeps the scopes that your login already has:
+
+```text
+ ▸    Your login lacks 1 scope that the plugin asks for, so its calls that need them are denied:
+        read:signing_keys
+      Log in again with:
+
+        auth0 login --domain acme.us.auth0.com --scopes "read:grants,read:hooks,read:signing_keys"
+
+      The login line also asks for the optional scope read:hooks.
+```
+
+When only optional scopes are missing, the warning says that the plugin works without them:
+
+```text
+ ▸    The plugin can use 1 optional scope that your login lacks, and it works without it:
+        read:hooks
+      To add it, log in again with:
+
+        auth0 login --domain acme.us.auth0.com --scopes "read:grants,read:hooks"
+```
+
+The warning never undoes the approval and never starts a login. If you logged in with client credentials, it says that the application needs a grant for the scopes on the Auth0 Management API. In environment login mode it says that the scopes of your session could not be checked. A plugin that asks for no scopes gets no warning, and neither does a login that has them all. Install and update print the same warning.
 
 Approval is keyed to the permissions, not the version. A new version that asks for the same permissions needs no new approval. A version that asks for anything else stops with this message until you approve again:
 

@@ -46,7 +46,7 @@ auth0 plugin dev create checkmate --lang go --author "Platform team" --bugs http
 ```text
  ▸    Created auth0/checkmate in /home/you/checkmate (32 files).
  ▸    Next:
-  cd /home/you/checkmate
+  cd checkmate
   go mod tidy && go build -o checkmate .
   AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link
   auth0 plugin approve checkmate
@@ -57,7 +57,7 @@ auth0 plugin dev create checkmate --lang go --author "Platform team" --bugs http
 
 The last line is the CLI's own output. A GitHub release alone does not make the plugin installable, because the registry catalog also has to list it, as a separate step. See [Releasing a plugin](releasing.md).
 
-The path in this output is shortened. For a TypeScript project, pass `--lang ts`. The next steps then start with `bun install && bun run build`, and the release command is `bun run release minor`.
+The path in the first line is an example, and it is the absolute path of the directory. The `cd` line shows the directory as you gave it with `--dir`, or the name of the plugin when you gave none. For a TypeScript project, pass `--lang ts`. The next steps then start with `bun install && bun run build`, and the release command is `bun run release minor`.
 
 The name is the short name of the plugin. It starts with a lowercase letter and holds only lowercase letters, digits and hyphens. The plugin runs as `auth0 <name>`, so the name cannot be the name of a core command such as `apps`. The CLI refuses that name:
 
@@ -317,7 +317,6 @@ auth0 plugin dev link
 ```text
  ▸    Linked auth0/checkmate 0.1.0 from /home/you/checkmate. Run it with: auth0 checkmate
  ▸    Every run prints this line on stderr: Running the linked build of auth0/checkmate 0.1.0 from /home/you/checkmate. Its files are not checked against a release.
- ▸    The dev-policy.json in /home/you/checkmate is older than plugin.json, so it may not cover what the plugin declares now. Write it again with: auth0 plugin dev policy generate /home/you/checkmate --force
  ▸    auth0/checkmate is not approved on any tenant. Log in with auth0 login, then approve it in a terminal with: auth0 plugin approve auth0/checkmate --tenant <tenant>
 ```
 
@@ -329,7 +328,7 @@ auth0 plugin dev link ./checkmate --bin ./checkmate/dist/checkmate
 
 `link` runs the same manifest checks as `plugin dev validate`, and it refuses a manifest with a problem with the reason `plugin_link_invalid`. It also refuses a missing executable, and a dev policy that cannot be used, which includes a `--policy` file that exists but is not valid. The dev policy is explained [below](#the-dev-policy).
 
-The link is stored in `dev-links.json` in the plugins directory, which is listed in the [paths](reference.md#paths). The CLI reads `plugin.json` and the executable again on every run, so after a change you only rebuild. You link once. Linking the same plugin again replaces the link, and `auth0 plugin dev unlink checkmate` removes it. The build itself is never touched.
+The link is stored in `dev-links.json` in the plugins directory, which is listed in the [paths](reference.md#paths). The CLI reads `plugin.json` and the executable again on every run, so after a change you only rebuild. You link once. Linking the same plugin again replaces the link, and `auth0 plugin dev unlink checkmate` removes it and prints `Unlinked auth0/checkmate.`. The build itself is never touched.
 
 A linked plugin takes the place of an installed plugin with the same name. `auth0 plugin list` marks it:
 
@@ -455,23 +454,29 @@ A plugin runs on a tenant only after a person approves its permissions there. Ap
 auth0 plugin approve checkmate --tenant example.us.auth0.com
 ```
 
-The screen shows what the plugin asks for, and your answer is saved for that tenant. Each scope has the reason that the manifest gives for it:
+The screen shows what the plugin asks for, and your answer is saved for that tenant. Each scope has a line of its own, with the reason that the manifest gives for it indented below. The screen wraps at the width of your terminal:
 
 ```text
  ▸    auth0/checkmate 0.1.0  A plugin for the Auth0 CLI
 
 This plugin asks to use your Auth0 tenant example.us.auth0.com:
 
-  Auth0 API    read:clients    Reads clients through the Management API to run the example check.
-               read:clients    Reads clients through the Management API to show one client in the example report.
-  Interactive  no
+Auth0 API scopes
+  read:clients
+      Reads clients through the Management API to run the example check.
+  read:clients
+      Reads clients through the Management API to show one client in the example
+      report.
 
-Each command runs with only the permissions it needs. Hosts and files are declared by the publisher and are not enforced by the CLI.
+Interactive  no
+
+Each command runs with only the permissions it needs. Hosts and files are
+declared by the publisher and are not enforced by the CLI.
 
 Approve for example.us.auth0.com? [y/N/d]  (d shows the exact scopes)
 ```
 
-The rows are `Auth0 API`, `More fields`, `Hosts`, `Files`, `Environment` and `Interactive`. A scope that you declare with `"optional": true` shows `(used if available)` after its reason. A scope that the registry lists only as a field scope, which shows more fields of calls that other scopes already allow, appears under `More fields`. You do not mark a field scope in the manifest, because the registry decides it. Type `d` to see the scope names without the reasons, with `(optional)` after an optional scope. Rows for hosts, files and environment variables appear only when the manifest declares them.
+The sections are `Secret fields`, `Auth0 API scopes`, `More fields`, `Hosts`, `Files` and `Environment`, followed by the `Interactive` line. `Secret fields` appears only for a plugin that asks to keep secret fields, see [Secret fields](#secret-fields-experimental), and it comes first. A scope that you declare with `"optional": true` shows `(used if available)` after its reason. A scope that the registry lists only as a field scope, which shows more fields of calls that other scopes already allow, appears under `More fields`. You do not mark a field scope in the manifest, because the registry decides it. Type `d` to see the scope names without the reasons, one for each line, with `(optional)` after an optional scope. When the plugin asks for secret fields, `d` lists the secret paths too, under `Secret paths`. Sections for hosts, files and environment variables appear only when the manifest declares them.
 
 `approve` refuses to run without a terminal, in agent mode and with `--no-input`. It reports that only a person can approve a plugin, and it prints the command to run in a terminal:
 
@@ -481,7 +486,9 @@ The rows are `Auth0 API`, `More fields`, `Hosts`, `Files`, `Environment` and `In
  ▸    Only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant example.us.auth0.com.
 ```
 
-Approvals are kept per tenant, so the command also needs a tenant. Pass `--tenant`, or use the default tenant.
+Approvals are kept per tenant, so the command also needs a tenant. Pass `--tenant`, or use the default tenant. The error has the reason `interactive_approval_required`.
+
+After a successful approval, the command checks the scopes of the plugin against your login and prints a warning with the `auth0 login` command that adds the missing ones, see [Approve a tenant](managing.md#approve-a-tenant).
 
 For a linked plugin, `approve` also prints the rules of the dev policy before it asks, so you can see what each scope allows:
 
@@ -513,7 +520,10 @@ With no dev policy at the path the link uses (`dev-policy.json` next to `plugin.
 If the plugin makes a call that the dev policy does not allow, the proxy denies it, and the summary at the end of the run says what to change. When no rule matches the call, the summary prints a rule that you can add:
 
 ```text
- ▸    Plugin auth0/checkmate: 1 API call was denied (GET /api/v2/stats/daily). Review permissions.scopes in plugin.json. Add to /home/you/checkmate/dev-policy.json: { "method": "GET", "path": "/api/v2/stats/daily", "anyOf": ["<scope>"] } (use {id} where the path has an id)
+ ▸    Plugin auth0/checkmate: 1 API call was denied:
+        GET /api/v2/stats/daily
+      Review permissions.scopes in plugin.json.
+      Add to /home/you/checkmate/dev-policy.json: { "method": "GET", "path": "/api/v2/stats/daily", "anyOf": ["<scope>"] } (use {id} where the path has an id)
 ```
 
 Replace `<scope>` with the scope that should allow the call, and declare that scope in `plugin.json`. When a rule matches but the command did not declare the scope, the summary names the scope, and says to declare it under `permissions.scopes` in `plugin.json`. If the path has characters that a rule cannot hold, the summary says to add a rule for the call without printing a ready-made one. A change to `dev-policy.json`, or to the permissions in `plugin.json`, needs a new `auth0 plugin approve`.
@@ -533,14 +543,26 @@ You can see the hash that the CLI computes from your manifest with `auth0 plugin
   DESCRIPTION       A plugin for the Auth0 CLI
   OWNER             Platform team https://github.com/acme/checkmate/issues
   REQUIRES          none
-  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, windows-x64
+  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64,
+                    linux-x64-musl, linux-arm64-musl, windows-x64
   PERMISSIONS       2 scopes, 0 hosts, 0 file paths, 0 environment variables
-  PERMISSIONS HASH  sha256:1e3a138289aaa28f8a84cf640d7b8497c0021318204f670af000fdabe3c9f908
+  PERMISSIONS HASH  sha256:1e3a138289aa... (whole hash with --json)
   VERSIONS
   INSTALLED         no
   APPROVED TENANTS  example.us.auth0.com
   LINKED            yes, a local build runs in place of any installed copy
+  COMMANDS          checkmate
+                      1  The command failed, for example the API refused a
+                         call
+                      2  The input was not valid
+                      3  The check found a problem
+                    report show
+                      1  The command failed, for example the client does not
+                         exist
+                      2  The input was not valid
 ```
+
+This is the output in a terminal that is 80 columns wide. The values wrap at the width of the terminal, and a hash that does not fit on a line is shortened to 12 characters of the digest, followed by `... (whole hash with --json)`. Copy the whole hash from `auth0 plugin info checkmate --json`, from the `permissionsHash` key. In a pipe or a script, nothing is wrapped or shortened, and the hash is whole.
 
 After you add another scope to a command, the same command shows one more scope and a different hash. That is why a changed scope needs a new `plugin approve`. Changing only the description or the timeout leaves the hash as it was.
 
@@ -569,14 +591,20 @@ The flags you list under `flags` in `plugin.json` appear in `auth0 <name> --help
 ```text
 A plugin for the Auth0 CLI
 
-Management API scopes: read:clients
+Management API scopes:
+  read:clients
 Timeout: 5m
 Output: --json, --json-compact, agent mode
+
+Exit codes:
+  1  The command failed, for example the API refused a call
+  2  The input was not valid
+  3  The check found a problem
 
 ...
 ```
 
-A command that is not the root command runs as `auth0 <name> <command>`. The CLI passes the command name to your plugin as its first argument. For a command of several words, such as `report show`, it passes each word as its own argument, in order, see [Nested commands](#nested-commands). Type the command name directly after the plugin name. If a flag comes first, the CLI may not find the command. A call of the root command that has the name of one of its subcommands among its arguments, before a bare `--`, is refused with the reason `plugin_ambiguous_subcommand`, because it is not clear which command was meant. Write `--flag=value`, or put the argument after `--`.
+A command that is not the root command runs as `auth0 <name> <command>`. The CLI passes the command name to your plugin as its first argument. For a command of several words, such as `report show`, it passes each word as its own argument, in order, see [Nested commands](#nested-commands). Type the command name directly after the plugin name. If a flag comes first, the CLI may not find the command. A call of a command that has the name of one of its subcommands among its arguments, before a bare `--`, is refused with the reason `plugin_ambiguous_subcommand`, because it is not clear which command was meant. Write `--flag=value`, or put the argument after `--`. See [A flag before a command name](#a-flag-before-a-command-name).
 
 ### Environment
 
@@ -589,6 +617,7 @@ The plugin gets a small environment, and nothing else is inherited. These variab
 | `AUTH0_PLUGIN_CA_CERT` | A PEM file with the certificate of the proxy. |
 | `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` | The same certificate file, for runtimes that read these variables. |
 | `AUTH0_PLUGIN_TENANT` | The tenant the run is for. |
+| `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the running command that the session has, separated by spaces. It is advice only, see [Optional scopes](#optional-scopes). |
 | `AUTH0_PLUGIN_JSON`, `AUTH0_PLUGIN_JSON_COMPACT`, `AUTH0_PLUGIN_CSV` | `true` or `false`, from the output flags. Agent mode turns `AUTH0_PLUGIN_JSON` on. |
 | `AUTH0_PLUGIN_AGENT_MODE`, `AUTH0_PLUGIN_NO_INPUT`, `AUTH0_PLUGIN_NO_COLOR`, `AUTH0_PLUGIN_DEBUG` | `true` or `false`, from the global flags. |
 
@@ -623,7 +652,7 @@ The error is one line on stderr. It is shown here on several lines. These fields
 
 The CLI maps a code that cannot be used as an exit code. A code above 255, or a negative one, which Windows can report, is mapped into the range 1 to 255 with ((code - 1) mod 255) + 1, so that a failure never turns into success. A code that the CLI could not read exits with 1. A plugin that a signal ended exits with 128 plus the number of the signal. The CLI exits with 130 when the user interrupts it.
 
-The starter projects use 0 for success, 1 when the command fails, 2 when the arguments are wrong and 3 when the check found a problem. List the codes your command uses under `exitCodes` in `plugin.json`. Each entry has a `code` from 1 to 255 and a `meaning`. The CLI does not use the list to decide anything, and the current CLI does not show it either, so write it for the people who read the manifest.
+The starter projects use 0 for success, 1 when the command fails, 2 when the arguments are wrong and 3 when the check found a problem. List the codes your command uses under `exitCodes` in `plugin.json`. Each entry has a `code` from 1 to 255 and a `meaning`. The CLI does not use the list to decide anything, and it is not part of the approval. It does show the list: `auth0 plugin info` prints it under `COMMANDS`, the help of the command has an `Exit codes:` section, and `auth0 commands --json` has an `exitCodes` key for the command. So write the meanings for the people who run the command and the people who read the manifest.
 
 ### Timeouts and stopping
 
@@ -668,7 +697,11 @@ Auth0 can also answer 403 itself. When the body has the `errorCode` `insufficien
 The starter projects print `error: the CLI blocked this call.`, then the message, then the command that approves the new permissions, `auth0 plugin approve <name>`, for a denial of the proxy. After the run, the CLI also prints one summary on stderr. It counts the calls that were denied, and it says separately which calls Auth0 refused for another reason:
 
 ```text
- ▸    Plugin auth0/checkmate: 1 API call was denied (read:users for GET /api/v2/users). Review permissions.scopes in plugin.json. 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients/abc: 404 <errorCode>, "<message>").
+ ▸    Plugin auth0/checkmate: 1 API call was denied:
+        read:users for GET /api/v2/users
+      Review permissions.scopes in plugin.json.
+      1 API call was refused by Auth0, not a scope problem:
+        GET /api/v2/hooks: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead."
 ```
 
 Each refused call shows the method, the path, the status, the error code and the message of Auth0, when the body has them. The [reference](reference.md#proxy-error-codes) lists every error code that the proxy returns.
@@ -681,7 +714,7 @@ In JSON and agent mode, a failed run lists the same calls in `details.deniedCall
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, and `refused` for any other refusal of Auth0. |
+| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, and `refused` for any other 401 or 403 answer of Auth0. |
 | `method`, `path` | The call. |
 | `scope` | The scope that would have allowed the call, for `scope` entries when it is known. |
 | `status`, `errorCode`, `message` | What Auth0 answered, for a call that it refused. Not set for a call that the proxy denied. |
@@ -705,6 +738,7 @@ Each command declares what it needs under `permissions` in `plugin.json`:
 | `env` | Yes | Names of environment variables from the user's environment that the command may read. Names that start with `AUTH0_` are refused. |
 | `hosts` | No | Hosts the plugin says it contacts. Each one needs a `reason`. |
 | `files` | No | Paths the plugin says it reads or writes. Each one needs `access` (`read` or `write`) and a `reason`. |
+| `secrets` | Yes | Experimental. Response fields that the proxy removes as secret and that the command asks to keep. Each one needs a `path` and a `reason`. See [Secret fields](#secret-fields-experimental). |
 
 A scope is an object, not a string. The `reason` is shown on the consent screen next to the scope, so write it for the person who approves the plugin. It is up to 200 characters, and it cannot contain the phrase `(used if available)` in any letter case, because the consent screen adds that phrase itself. A scope name can appear once for each command.
 
@@ -723,13 +757,36 @@ The consent screen shows the union of the permissions of all commands. At run ti
 
 Set `"optional": true` on a scope when the plugin still works, with less in its results, if the user's login does not have it. The consent screen marks it with `(used if available)`, and `d` shows it as `(optional)`. The install and approve commands then say that the login lacks an optional scope, and that the plugin works without it, instead of saying that its calls are denied.
 
-An optional scope is declared to the proxy like any other, so the proxy allows the call. If the login does not have the scope, Auth0 answers the call with a 403 and the `errorCode` `insufficient_scope`, see [Errors you can get back](#errors-you-can-get-back). The CLI does not tell your plugin which scopes the login has, so your code has to handle that answer.
+An optional scope is declared to the proxy like any other, so the proxy allows the call. If the login does not have the scope, Auth0 answers the call with a 403 and the `errorCode` `insufficient_scope`, see [Errors you can get back](#errors-you-can-get-back). The CLI tells your plugin which of its declared scopes the login has, in the variable `AUTH0_PLUGIN_GRANTED_SCOPES`. The value lists the scope names of the running command that the session has, separated by spaces. It is unset when the CLI does not know the scopes of the session, and it is empty when the session has none of them. Your plugin can read it to skip a call that it knows Auth0 would refuse, and it must treat the value as advice only. It never carries a token, the scopes are those of the session when the run starts, and the proxy and Auth0 still decide every call. Your code has to handle the `insufficient_scope` answer anyway.
 
 An optional scope is part of what the person approves. Adding or removing the flag counts as a change of permissions, and the person approves the plugin again.
 
 ### Field scopes
 
 Some scopes only show more fields of a call that another scope already allows. For example, a scope can add the options of a connection to the answer of the call that lists connections. The registry knows which scopes work like this. You declare such a scope in `permissions.scopes` in the same way as any other. There is no field scope key in the manifest. The consent screen lists the scopes that the registry marks as field scopes under `More fields`, apart from the scopes that open calls on their own. A field scope allows only the calls that list it in the scope table, so declaring it does not open any other call. In a dev policy, you write that as `fieldScopes` on a rule, see [The dev policy](#the-dev-policy).
+
+### Secret fields (experimental)
+
+The proxy removes secret fields, such as `client_secret` and `encryption_key`, from every response, so a plugin never sees them. Most plugins never need one. Some checks do. A check of token encryption, for example, has to know whether an API has an encryption key at all, and the only way to know is to see the field. A command can ask to keep one such field with `permissions.secrets`:
+
+```json
+"secrets": [
+  {
+    "path": "$.resource_servers[*].token_encryption.encryption_key",
+    "reason": "The token encryption check needs to see that a public encryption key is configured for an API. It reads only whether the key is present, never its content."
+  }
+]
+```
+
+Use it only when the command cannot do its work without the real value. This feature is experimental. The plugin catalog reviews or refuses plugins that ask for it. Some rules help you to keep the request small and easy to approve:
+
+- Ask for one exact place and not a whole object. Keeping a member does not keep the members below it, and a member of the same name at another place stays removed.
+- Declare the path on the command that needs it. The proxy keeps the field for runs of that command only, so another command of your plugin never gets it.
+- Write the reason for the person who approves the plugin. The consent screen lists the paths first, under `Secret fields`, and `d` shows them again under `Secret paths`.
+- Read only what you must. Say in the reason what the plugin does with the value, and do not log it, print it or put it in a report.
+- A command has at most 10 paths. The syntax of a path is in [Secret fields by path](#secret-fields-by-path), and the fields of an entry are in the [reference](reference.md#secret-paths).
+
+A path only has an effect when the secret fields that apply would remove it. In a linked build, those are the built-in names and the ones in your dev policy. `plugin dev validate` tells you when a path would not be removed anyway, and when it cannot be used. See [Warnings](#warnings). The paths and their reasons are part of the approval, so adding, removing or changing one asks for a new `plugin approve`.
 
 ## Add a command
 
@@ -756,9 +813,53 @@ auth0 checkmate                 the root command
 auth0 checkmate report show     the command named "report show"
 ```
 
-A word that has no entry of its own, such as `report` above, is a help node. It exists only to hold the commands below it. `auth0 checkmate report` shows the list of its commands and the help, runs nothing, and needs no approval. A word that does have an entry, as the plugin name does, runs that command.
+A word that has no entry of its own, such as `report` above, is a help node. It exists only to hold the commands below it. `auth0 checkmate report` shows its own help, with the list of the commands below it, runs nothing, and needs no approval. The help of a word like this is not the help of the top command of the plugin:
 
-The CLI passes every word of the name to your plugin as its first arguments, in order, so your plugin finds its command from the start of its arguments. When two names both match the start of the arguments, such as `report` and `report show`, the longer one wins. Both starter projects do this in their command registry. Type the words directly after the plugin name, because the CLI may not find the command when a flag comes first.
+```text
+This command only groups the commands below it. Run one of them.
+
+Usage:
+  auth0 checkmate report <command> [flags]
+
+Available Commands:
+  show        Show one client of the tenant
+
+Flags:
+  -h, --help   Help for report.
+
+Global Flags:
+      --agent-mode      Output JSON, disable prompts and colors.
+                        Auto-enabled for AI agents; set
+                        AUTH0_AGENT_MODE=false to disable.
+      --debug           Enable debug mode.
+      --no-color        Disable colors.
+      --no-input        Disable interactivity.
+      --tenant string   Specific tenant to use.
+
+Use "auth0 checkmate report <command> --help" for more information about a command.
+```
+
+It shows the same help when you run it without `--help`. `auth0 checkmate report show --help` shows the help of that command, with its scopes, timeout and exit codes. A word that does have an entry, as the plugin name does, runs that command.
+
+The CLI passes every word of the name to your plugin as its first arguments, in order, so your plugin finds its command from the start of its arguments. When two names both match the start of the arguments, such as `report` and `report show`, the longer one wins. Both starter projects do this in their command registry. Type the words directly after the plugin name. A flag before the command name can make the call ambiguous, as the next part explains.
+
+#### A flag before a command name
+
+The CLI looks for the command after the flags that it knows. It does not know the flags of your plugin, and an unknown flag takes the next word as its value. In `auth0 checkmate --flag report`, the word `report` is then the value of `--flag`, and the root command would run with the arguments `--flag report`. A plugin that reads its arguments by the command words, as both starter projects do, would then run the `report` command, with the permissions that the person approved for the root command and not for `report`. The commands of one plugin have different scopes, so this must not happen.
+
+The CLI therefore refuses the call, before the plugin starts, with the reason `plugin_ambiguous_subcommand`:
+
+```text
+===  error
+
+ ▸    "report" is a command of auth0 checkmate, but it comes after a flag, so it cannot be told from the value of that flag. Type the command first (auth0 checkmate report ...), write the value of the flag as --flag=value, or put the argument after --.
+```
+
+The rule applies to every command that runs and has commands directly below it. That is the root command, and also a command such as `scan` that has `scan secrets` below it. It applies when an argument before a bare `--` has the name of one of those commands. The commands further down do not count, because a command between them and this one has to be named first. To fix a refused call:
+
+- Type the command first, as in `auth0 checkmate report --flag value`.
+- Join the flag and its value, as in `--flag=value`, so that the value is not a separate word.
+- Put the argument after a bare `--`. Everything after it goes to your plugin untouched, and the CLI does not read it as a command.
 
 ### Flag metadata
 
@@ -858,6 +959,15 @@ A warning does not make the manifest invalid, and the exit code stays 0. Warning
 
 - A scope that still has the placeholder reason `Replace this with the reason the plugin needs <scope>.` is reported once, as `scope <scope> still has the placeholder reason; replace it with why the plugin needs the scope`. The person who approves the plugin reads the reason, so replace it.
 - A declared scope that allows no route is reported as `scope <scope> allows no route in the scope table or the dev policy`. The check runs only when the directory has no usable dev policy and your CLI has a copy of the scope table that it downloaded before. Nothing goes to the network for it, and there is no warning when there is no copy.
+- A command that declares `permissions.secrets` gets one warning for the command, `<command>: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields.`
+- A secret path that the secret fields that apply would not remove gets a warning, because keeping it has no effect: `commands[0].permissions.secrets[1].path: $.foo.bar is not removed by the secret fields that apply, so keeping it has no effect. The registry may remove other fields than the dev policy.` The fields that apply are the built-in names and those of the `dev-policy.json` next to `plugin.json`. The registry may remove other fields, so this is advice.
+
+A secret path that is not valid is a problem and not a warning. The schema reports a path that does not start with `$.` or `$[*]` or that does not end in a name, and `plugin dev link` refuses such a manifest too. `plugin dev validate` also applies the checks of the registry to the path, such as the number of steps. Run it before you link, because a run stops with `plugin_secret_invalid` when the proxy cannot use a path.
+
+```text
+  PATH                                     PROBLEM
+  commands[0].permissions.secrets[0].path  'client_secret' does not match pattern '^\\$(\\[\\*\\])*\\.[A-Za-z0-9_-]+((\\[\\*\\])*\\.\\.?[A-Za-z0-9_-]+)*$'
+```
 
 ## Print the catalog record
 

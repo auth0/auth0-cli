@@ -46,15 +46,21 @@ auth0 plugin info checkmate
   DESCRIPTION       Run a tenant security audit
   OWNER             CheckMate team https://example.com/checkmate/bugs
   REQUIRES          none
-  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, windows-x64
+  PLATFORMS         darwin-arm64, darwin-x64, linux-x64, linux-arm64,
+                    linux-x64-musl, linux-arm64-musl, windows-x64
   PERMISSIONS       4 scopes, 1 host, 1 file path, 1 environment variable
-  PERMISSIONS HASH  sha256:9b991b1b3d0c523b4d7aa0f05b5e970f3621bae92d157d563a0458ba28a5b9a7
+  PERMISSIONS HASH  sha256:9b991b1b3d0c... (whole hash with --json)
   VERSIONS          1.0.0 (latest)
   INSTALLED         no
   APPROVED TENANTS  none
+  REMOVED FIELDS    4 names at any depth, 2 paths (listed with --json)
+  COMMANDS          checkmate
+                    Exit codes are shown once this version is installed.
 ```
 
-`OWNER` is the team to contact about the plugin. `PERMISSIONS` counts what the plugin declares, and the install shows you the full list. `PERMISSIONS HASH` is a fingerprint of those permissions, and it changes when they change. You can give a plugin as `checkmate`, as `auth0/checkmate`, or with a version as `checkmate@1.0.0`. The registry is called `auth0`, and it is the only one for now.
+This is the output in a terminal that is 80 columns wide. The values wrap at the width of the terminal, and a long `PERMISSIONS HASH` is shortened. In a pipe or a script, nothing is wrapped or shortened, and `--json` has the whole hash.
+
+`OWNER` is the team to contact about the plugin. `PERMISSIONS` counts what the plugin declares, and the install shows you the full list. `REMOVED FIELDS` counts the fields that the CLI removes from every response, and `COMMANDS` lists the commands of the plugin. `PERMISSIONS HASH` is a fingerprint of those permissions, and it changes when they change. You can give a plugin as `checkmate`, as `auth0/checkmate`, or with a version as `checkmate@1.0.0`. The registry is called `auth0`, and it is the only one for now.
 
 ## Install a plugin
 
@@ -70,25 +76,46 @@ The CLI checks the registry, shows you what the plugin asks for on the consent s
 
 This plugin asks to use your Auth0 tenant acme.us.auth0.com:
 
-  Auth0 API    read:clients        Check the settings of your applications.
-               read:connections    Check the settings of your connections.
-               read:users          Count users per connection. (used if available)
-  More fields  read:connections_options    Check connection options for weak settings.
-  Hosts        api.github.com    Check SDK versions.
-  Files        $CWD (write)    Save the report.
-  Environment  GITHUB_TOKEN    Call the GitHub API.
-  Interactive  no
+Auth0 API scopes
+  read:clients
+      Check the settings of your applications.
+  read:connections
+      Check the settings of your connections.
+  read:users  (used if available)
+      Count users per connection.
 
-Each command runs with only the permissions it needs. Hosts and files are declared by the publisher and are not enforced by the CLI.
+More fields
+  read:connections_options
+      Check connection options for weak settings.
+
+Hosts
+  api.github.com
+      Check SDK versions.
+
+Files
+  $CWD  (write)
+      Save the report.
+
+Environment
+  GITHUB_TOKEN
+      Call the GitHub API.
+
+Interactive  no
+
+Each command runs with only the permissions it needs. Hosts and files are
+declared by the publisher and are not enforced by the CLI.
 
 Approve for acme.us.auth0.com? [y/N/d]  (d shows the exact scopes)
 ```
 
-The last line of the consent screen names the tenant that you pass with `--tenant`, or your default tenant. Only a person at a terminal sees this prompt. Type `y` to approve, `d` to see the exact scope names, and anything else to decline. After `d`, the CLI lists the scopes and asks again with `[y/N]`:
+The last line of the consent screen names the tenant that you pass with `--tenant`, or your default tenant. Only a person at a terminal sees this prompt. Each permission has a line of its own, with its reason indented below it, so a long reason wraps at the width of your terminal and a script that reads the output sees one line for each reason. Type `y` to approve, `d` to see the exact scope names, and anything else to decline. After `d`, the CLI lists the scopes in alphabetical order, one for each line, without the reasons, and asks again with `[y/N]`:
 
 ```text
-  Exact scopes read:clients, read:connections, read:connections_options,
-               read:users (optional)
+Exact scopes
+  read:clients
+  read:connections
+  read:connections_options
+  read:users  (optional)
 
 Approve for acme.us.auth0.com? [y/N]
 ```
@@ -103,20 +130,41 @@ If the CLI has no tenant to ask about, because you passed no `--tenant` and have
 
 Each part of the screen means something different:
 
-| Row | What it means |
+| Section | What it means |
 | --- | --- |
-| Auth0 API | The Management API scopes the plugin may use, each with the reason that the plugin gives for it. The proxy that the CLI starts for the plugin refuses calls outside the scopes of the command that you ran. A scope marked `(used if available)` is optional, so the plugin still works if your login does not have it. A plugin with no scopes shows `Auth0 API  none`. |
+| Secret fields | Experimental, and shown first when the plugin asks for it. Response fields that the CLI otherwise removes from every response and that the plugin asks to keep, each with its reason. After `d`, the prompt says `(d shows the exact scopes and secret paths)`, and the paths are listed again under `Secret paths`. See [Security and trust model](security.md#secret-fields-that-a-command-keeps). |
+| Auth0 API scopes | The Management API scopes the plugin may use, each with the reason that the plugin gives for it. The proxy that the CLI starts for the plugin refuses calls outside the scopes of the command that you ran. A scope marked `(used if available)` is optional, so the plugin still works if your login does not have it. A plugin with no scopes shows `Auth0 API scopes  none`. |
 | More fields | Scopes that only show more fields of calls that other scopes already allow. The registry decides which scopes work this way. |
 | Hosts | Other hosts the plugin says it contacts, with the reason. |
 | Files | Paths the plugin says it reads or writes, with the reason. |
 | Environment | Environment variables the plugin asks to receive, with the reason. |
 | Interactive | `yes` when at least one command needs a terminal. |
 
-A row for hosts, files or environment variables appears only when the plugin declares some.
+A section for hosts, files or environment variables appears only when the plugin declares some.
 
 Hosts and files come from the plugin's publisher. The CLI does not enforce them. Scopes and environment variables are enforced. Read the reasons before you approve, and see [Security and trust model](security.md) for how each part is checked.
 
-After you answer `y`, the CLI downloads the file, checks it against the hash in the signed registry index (the list of plugins and versions that the CLI trusts), and installs it. If your login does not have the scopes the plugin asks for, the CLI warns you. The warning gives the `auth0 login` command that adds them. When only optional scopes are missing, the warning says so and says that the plugin works without them. If you logged in with client credentials, the warning says the application needs a grant for those scopes on the Auth0 Management API instead. The CLI never starts a login on its own.
+After you answer `y`, the CLI downloads the file, checks it against the hash in the signed registry index (the list of plugins and versions that the CLI trusts), and installs it. If your login does not have the scopes the plugin asks for, the CLI warns you. The warning gives the `auth0 login` command that adds them, on a line of its own so that you can copy it whole:
+
+```text
+ ▸    Your login lacks 1 scope that the plugin asks for, so its calls that need them are denied:
+        read:signing_keys
+      Log in again with:
+
+        auth0 login --domain acme.us.auth0.com --scopes "read:grants,read:signing_keys"
+```
+
+When only optional scopes are missing, the warning says so and says that the plugin works without them:
+
+```text
+ ▸    The plugin can use 1 optional scope that your login lacks, and it works without it:
+        read:hooks
+      To add it, log in again with:
+
+        auth0 login --domain acme.us.auth0.com --scopes "read:grants,read:hooks"
+```
+
+If you logged in with client credentials, the warning says the application needs a grant for those scopes on the Auth0 Management API instead. The CLI never starts a login on its own.
 
 An install that you approve ends with a line like this one. The approval is saved for this tenant only:
 
@@ -160,10 +208,13 @@ The plugin never sees your token. The CLI starts a local proxy for the run and g
 When the plugin finishes, the CLI prints one line if the proxy denied calls. This tells you when a plugin could not get data it asked for, even if the plugin hid the error:
 
 ```text
- ▸    Plugin auth0/checkmate: 2 API calls were denied (read:users for GET /api/v2/users, GET /oauth/token). Review permissions.scopes in plugin.json.
+ ▸    Plugin auth0/checkmate: 2 API calls were denied:
+        read:users for GET /api/v2/users
+        GET /oauth/token
+      Review permissions.scopes in plugin.json.
 ```
 
-The second call is outside `/api/v2`, so the proxy refuses it without checking scopes. The last sentence is written for the plugin's author. If you see this line, tell the owner listed as `OWNER` in `auth0 plugin info`. When Auth0 itself answered a call with an error that a scope does not fix, such as a 404 or a 429, the line has a second sentence that says the call was refused by Auth0, with its status.
+Each call has a line of its own. The second call is outside `/api/v2`, so the proxy refuses it without checking scopes. The last line is written for the plugin's author. If you see this summary, tell the owner listed as `OWNER` in `auth0 plugin info`. When Auth0 itself answered a call with a 401 or a 403 that a scope does not fix, the summary has a second part that lists the call as refused by Auth0, with its status. Other 4xx answers, such as a 404 or a 429, are normal answers that the plugin handles, so they are not listed.
 
 When the plugin exits with a code other than zero, `auth0` exits with the same code, so a script can tell a failed check from a failed call. The CLI prints no extra error line for it, because the plugin printed its own message.
 
@@ -173,7 +224,7 @@ The CLI reads its own flags wherever you put them: `--tenant`, `--debug`, `--no-
 
 A plugin can have commands of several words, such as `auth0 checkmate report show`. Type the words one after the other, directly after the plugin name. A word that is only a heading for the commands below it shows its list of commands when you run it.
 
-Type the name of a subcommand directly after the plugin name, as in `auth0 checkmate scan --path .`. The CLI refuses a call of the plugin's root command that has a subcommand name among its arguments, before a bare `--`, with the reason `plugin_ambiguous_subcommand`. A flag placed before the subcommand is the usual cause, because the CLI cannot tell the subcommand from the value of that flag.
+Type the name of a subcommand directly after the plugin name, as in `auth0 checkmate scan --path .`. The CLI refuses a call of a command that has the name of one of its subcommands among its arguments, before a bare `--`, with the reason `plugin_ambiguous_subcommand`. A flag placed before the subcommand is the usual cause, because the CLI cannot tell the subcommand from the value of that flag. If you see the refusal, type the subcommand first, or write the flag as `--flag=value`.
 
 The output flags work only when the plugin declares them. Asking for `--csv` from a command that does not declare it fails with the reason `plugin_output_unsupported`.
 
@@ -209,15 +260,27 @@ When the new version asks for different permissions, you approve them before the
 
 ```text
 auth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com
-  Added        scope read:connections    Check the settings of your connections.
-  Added        field scope read:connections_options    Check connection options for weak settings.
-  Removed      scope read:logs    Read recent logs.
-  Changed      scope read:users is now optional (used if available)
-  Added        host api.github.com    Check SDK versions.
-  Removed      host old.example.com    Old reason.
-  Added        command report show (not interactive)
-Each command runs with only the permissions it needs. Hosts and files are declared by the publisher and are not enforced by the CLI.
+
+Added    scope read:connections
+      Check the settings of your connections.
+Added    field scope read:connections_options
+      Check connection options for weak settings.
+Removed  scope read:logs
+      Read recent logs.
+Changed  scope read:users is now optional (used if available)
+Added    host api.github.com
+      Check SDK versions.
+Removed  host old.example.com
+      Old reason.
+Added    command report show  (not interactive)
+
+Each command runs with only the permissions it needs. Hosts and files are
+declared by the publisher and are not enforced by the CLI.
+
+Approve for acme.us.auth0.com? [y/N/d]  (d shows the exact scopes)
 ```
+
+The kind of change is padded to the same width, so the items line up. A change that has no reason, such as a scope that became optional, is one line. The reason of any other item is indented below it. Secret fields, if the version asks for any, come first, after a sentence that says the CLI otherwise removes them from responses.
 
 If you decline, the old version stays active and the command says so:
 
