@@ -61,7 +61,7 @@ The CLI keeps the last verified index on disk, and installed plugins can keep ru
 
 - The CLI does not trust the saved copy just because it is there. Each time it reads the saved copy, and without the network, it checks the chain of roots from the root built into the CLI, the signatures of the targets file, and the length and hash of the index. It then checks the schema, the expiry of the root, the targets file and the index, and that the index is not older than the newest one it accepted. Only the expiry of the timestamp and of the snapshot file is not checked at that point, because those files are short lived and there is no network to renew them. Signatures are always checked.
 - When a refresh fails because the registry cannot be reached, because it serves older metadata or an older index, because another auth0 process holds the lock of the cache, or because the timestamp it serves has expired, the CLI keeps using the last verified index. It shows a warning with the age of the index.
-- The time of the last refresh does not move in those cases. After 30 days without a good refresh, installed plugins stop until the index is refreshed.
+- The time of the last refresh does not move in those cases. After 7 days without a good refresh, installed plugins stop until the index is refreshed. The signed index can set another number of days with `offlineGraceDays`, and 7 is the default.
 - A signature, threshold, hash or length failure never falls back to the saved copy. An expired root, snapshot or targets file does not either, and neither does a cancelled command.
 
 ## Hashes and the lockfile
@@ -81,7 +81,7 @@ If you see a message that the installed copy "no longer matches what was verifie
 
 Before a plugin first runs on a tenant, a person has to approve its permissions for that tenant. The approval is recorded in `approvals.json`, with mode `0600`.
 
-- An approval is keyed to the tenant, the plugin and a hash of the permissions: the scopes with their reasons and whether each is optional, the hosts, files and environment variables, and each command's name and whether it is interactive. The version is not part of the key. A new release with the same permissions does not ask again.
+- An approval is keyed to the tenant, the plugin and a hash of the permissions: the scopes with their reasons and whether each is optional, the hosts, files and environment variables, the secret paths with their reasons, and each command's name and whether it is interactive. The version is not part of the key. A new release with the same permissions does not ask again.
 - A release with different permissions asks again. The update screen shows only what changed, and the old version stays active until the person approves.
 - Only a person at a terminal can approve, and the prompt is shown only there. Agent mode, `--no-input` and a session without a terminal all refuse to approve. `auth0 plugin approve` refuses in agent mode too.
 - CI can pin the permissions hash with `AUTH0_CLI_PLUGIN_APPROVALS`, for example `auth0/checkmate@sha256:<hash>`. A pin is read strictly and held in memory for the run. The CLI never writes a pin to disk.
@@ -107,7 +107,7 @@ Other protections on the proxy:
 - The proxy does not follow redirects. A redirect from the tenant returns `upstream_redirect`.
 - The proxy refreshes an expired token at most three times in one run.
 - A user login cannot be renewed silently. The proxy returns `session_expired` and tells the plugin, and you, to run `auth0 login`.
-- A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. Any other 4xx answer, including a 403 with another code and a 429, is passed through and is reported as a refusal that is not a scope problem. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
+- A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. A 401, or a 403 with another code, is passed through and is reported as a refusal that is not a scope problem. Other 4xx answers, such as a 404 or a 429, are passed through and are not listed. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
 
 ## Secret fields are removed
 
@@ -116,6 +116,15 @@ Before a response reaches the plugin, the proxy removes the members that the sig
 A member is removed with its value and is not set to `null`. The proxy tells the plugin which fields it removed in the response header `X-Auth0-CLI-Stripped`, as a sorted list of names without duplicates. The header holds names only, never values or paths, with at most 20 names, and the proxy never sends it to the tenant. A plugin can use it to tell a field that was removed on purpose from a field that is missing for another reason.
 
 A linked build in dev mode uses the built-in names plus the ones in its dev policy, in the same two forms.
+
+### Secret fields that a command keeps
+
+This part is experimental. A command can ask to keep a secret field when its check needs the real value, with an entry under `permissions.secrets` in its manifest. Each entry has a `path`, which is a secret path pattern such as `$.resource_servers[*].token_encryption.encryption_key`, and a `reason`. [Reference](reference.md#secret-paths) has the rules.
+
+- The proxy keeps the member at that path for runs of that command only. The plugin then gets the real value. Another command of the same plugin, and every other plugin, still gets the field removed. A member below the kept one, and a member of the same name at another place, are still removed.
+- The request is part of the approval. The consent screen lists the paths first, under `Secret fields`, with the reason of each, and `d` shows them again under `Secret paths`. A sentence above the paths says that the CLI otherwise removes these fields from responses. A new version that adds a path asks for a new approval, and the update screen names the added path as a secret field.
+- A person who approves should read these reasons with the most care. A plugin that gets a secret value can send it anywhere that its process can reach, and the CLI cannot stop that. See [What a plugin can still do](#what-a-plugin-can-still-do).
+- The manifest allows at most 10 paths for a command. The run does not start when the proxy cannot use a path, and the reason is `plugin_secret_invalid`.
 
 ## Dev mode and the dev policy
 
@@ -127,6 +136,7 @@ A plugin that an author links with `auth0 plugin dev link` is a local build that
 - The approval of a linked build covers the exact bytes of the file as well as the permissions in `plugin.json`. A change to the file, including one that the plugin makes itself, stops the next run until a person approves it again. A valid edit gives `plugin_not_approved`, and an edit that makes the file unusable gives `plugin_dev_policy_invalid` first.
 - `auth0 plugin approve` prints every rule of the file before it asks, and warns about rules that match any resource and about rules that let read scopes make a write call. This is how the person who approves sees what the build can do.
 - The file is read only for a linked build. An installed plugin or a plugin from the registry never reads `dev-policy.json`, and it still needs the signed registry index.
+- A linked build can keep secret paths too, with `permissions.secrets`. The proxy removes the built-in names and those of the dev policy, so a path can only keep a field that one of them removes. `plugin dev validate` warns when a path is not removed by the secret fields of the dev policy next to the manifest, because keeping it then has no effect. The registry may remove other fields than the dev policy does, so the warning is advice.
 - A tenant has one approval for each plugin, so approving the linked build replaces the approval of an installed copy of the same plugin on that tenant.
 
 Do not approve a linked build that you did not build or review yourself. Dev mode is meant for the machine of the author. Leave it off on machines where you only run installed plugins.
@@ -138,6 +148,7 @@ A plugin does not inherit your environment. It gets a short list of variables, a
 - The base list: `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, and the lowercase forms of the proxy variables. On Windows the list also has `SystemRoot`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PATHEXT` and `ComSpec`.
 - The proxy and certificate variables: `AUTH0_PLUGIN_DOMAIN`, `AUTH0_PLUGIN_MANAGEMENT_TOKEN`, `AUTH0_PLUGIN_CA_CERT`, `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`. The last two point to the run's CA file, so the usual SDKs trust the proxy.
 - The CLI flags, as `AUTH0_PLUGIN_TENANT` and one `AUTH0_PLUGIN_<FLAG>` for each CLI flag, such as `AUTH0_PLUGIN_JSON` or `AUTH0_PLUGIN_AGENT_MODE`.
+- `AUTH0_PLUGIN_GRANTED_SCOPES`, which lists the declared scopes of the running command that the session has. It holds scope names only and never a token. It is advice for the plugin, and the proxy still decides every call from the scopes that the command declared.
 - The variables that the command declares in `permissions.env`. The manifest rejects any name that starts with `AUTH0_`, and the runner drops those names too.
 
 The plugin never receives `AUTH0_CLIENT_SECRET`, `AUTH0_API_TOKEN`, the real access token, or any other `AUTH0_` variable from your shell. The loopback addresses are added to `NO_PROXY`, so the plugin reaches the proxy directly, even when you have a corporate proxy set.

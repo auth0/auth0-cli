@@ -55,10 +55,10 @@ checkmate 1.1.0 asks for permissions that are not approved, and an agent cannot 
 
 ### Approve and uninstall
 
-`auth0 plugin approve` needs a terminal. In agent mode, with `--no-input` and in a script, it exits with code 1 and returns the command that a person has to run as a JSON error:
+`auth0 plugin approve` needs a terminal. In agent mode, with `--no-input` and in a script, it exits with code 1 and returns the command that a person has to run as a JSON error. The error is a `validation` error with the reason `interactive_approval_required`, so a script can recognize it without reading the message:
 
 ```json
-{"error":{"code":"unknown","reason":"unclassified","message":"only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com"}}
+{"error":{"code":"validation","reason":"interactive_approval_required","message":"only a person can approve a plugin. Run this in a terminal: auth0 plugin approve auth0/checkmate --tenant acme.us.auth0.com"}}
 ```
 
 `auth0 plugin uninstall` in agent mode requires `--force`, like other destructive commands. Without it, the command fails and removes nothing.
@@ -92,7 +92,7 @@ A plugin that runs past its timeout is stopped along with its child processes, a
 {"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 5s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}}}
 ```
 
-In agent mode the CLI does not print the line about denied API calls. A failed run carries those calls in `details.deniedCalls` instead. Each entry has a `kind`, the `method` and `path` of the call, and a `count`. A `scope` entry is a call that the proxy denied, or that Auth0 refused because the login lacks a scope, and it names the `scope` that would have allowed it. A `refused` entry is any other 4xx answer of Auth0, with its `status`, `errorCode` and `message`, which declaring a scope does not fix. The list is empty when nothing was denied, and the key is missing when no proxy ran. This is what an agent needs to tell a missing scope from a refusal of Auth0:
+In agent mode the CLI does not print the line about denied API calls. A failed run carries those calls in `details.deniedCalls` instead. Each entry has a `kind`, the `method` and `path` of the call, and a `count`. A `scope` entry is a call that the proxy denied, or that Auth0 refused because the login lacks a scope, and it names the `scope` that would have allowed it. A `refused` entry is any other 401 or 403 answer of Auth0, with its `status`, `errorCode` and `message`, which declaring a scope does not fix. The list is empty when nothing was denied, and the key is missing when no proxy ran. This is what an agent needs to tell a missing scope from a refusal of Auth0:
 
 ```json
 {"kind":"scope","method":"GET","path":"/api/v2/users","scope":"read:users","count":1}

@@ -29,7 +29,7 @@ When you run `auth0 <plugin>`, the CLI checks things in a fixed order and stops 
 | --- | --- | --- |
 | No reason. The message names `AUTH0_CLI_PLUGINS_DISABLED`. | Plugins are turned off on this machine. | Unset the variable, or set it to `false`. Any value other than `true` or `false` also turns plugins off. |
 | `plugin_verification_failed` | A file of the installed plugin no longer matches what was checked at install time, so the plugin does not run. | Reinstall it with `auth0 plugin install <name>`. |
-| `plugin_registry_unavailable` | The registry index is missing, expired, or older than the 30 days an installed plugin may run on a saved copy. A build linked in dev mode does not use the registry index, so it does not give this error. | Reconnect, then run `auth0 plugin search` to refresh the index. |
+| `plugin_registry_unavailable` | The registry index is missing, expired, or older than the 7 days an installed plugin may run on a saved copy, or the number of days that the signed index sets. A build linked in dev mode does not use the registry index, so it does not give this error. | Reconnect, then run `auth0 plugin search` to refresh the index. |
 | `plugin_dev_policy_missing` | A linked plugin has no dev policy at the path its link uses. | See [A linked plugin and its dev policy](#a-linked-plugin-and-its-dev-policy). |
 | `plugin_dev_policy_invalid` | The dev policy of a linked plugin cannot be used. | See [A linked plugin and its dev policy](#a-linked-plugin-and-its-dev-policy). |
 | `plugin_revoked` | The registry revoked this version. | Run `auth0 plugin update <name>`. |
@@ -39,12 +39,13 @@ When you run `auth0 <plugin>`, the CLI checks things in a fixed order and stops 
 | `plugin_approvals_damaged` | `approvals.json` cannot be read. | Remove the file named in the message, then approve again. The CLI does not delete it on its own. |
 | `plugin_approval_check` | The approval check failed for another reason. The message says why. | Read the message and fix the value it names. |
 | `plugin_no_tenant` | The CLI does not know which tenant to use. | Pass `--tenant <tenant>`, or log in with `auth0 login`. |
+| `plugin_secret_invalid` | The secret paths that the command asks to keep under `permissions.secrets` cannot be used, so the run did not start. The message names the plugin and the command and not the path. | Tell the plugin's owner. The owner runs `auth0 plugin dev validate` to find the path, see [Secret paths](reference.md#secret-paths). |
 | `plugin_session_unavailable` | There is no usable session for the tenant. | Run `auth0 login`. |
 | `plugin_tenant_mismatch` | The session is for a different tenant than the one the plugin is approved for. | Pass `--tenant` for the approved tenant, or approve the plugin for the tenant you are logged in to. |
 | `plugin_timeout_invalid` | The timeout in the plugin's manifest is not a usable duration. | Tell the plugin's owner. `auth0 plugin info` shows who that is. |
 | `plugin_command_missing` | The plugin has no command with that name any more. | Run it again. If it persists, reinstall the plugin. |
 | `plugin_changed` | The plugin changed on disk while the CLI was opening the session. For a linked build this includes `dev-policy.json`. | Run the command again. |
-| `plugin_ambiguous_subcommand` | A call of the root command has a subcommand name among its arguments, before a bare `--`, so the CLI cannot tell which command you meant. | Type the subcommand first, write the flag as `--flag=value`, or put the argument after `--`. |
+| `plugin_ambiguous_subcommand` | A call of a command that runs and has subcommands, such as the root command, has a subcommand name among its arguments, before a bare `--`. For example, `auth0 checkmate --flag scan` is refused, because `scan` may be the value of `--flag`, and the root command must not run with the permissions of `scan`. The CLI cannot tell which command you meant. | Type the subcommand first, write the flag as `--flag=value`, or put the argument after `--`. See [Nested commands](building.md#nested-commands). |
 
 ### Not approved
 
@@ -92,7 +93,7 @@ The CLI uses the saved copy in the same way when the registry serves older metad
  ▸    The registry has not been re-signed since 2026-10-01T00:00:00Z (using the cached index from 9 days ago)
 ```
 
-In all of these cases the time of the last refresh does not change, so the saved copy keeps its age. A plugin keeps running on the saved copy for up to 30 days after the last good refresh. After that, it stops with `plugin_registry_unavailable`:
+In all of these cases the time of the last refresh does not change, so the saved copy keeps its age. A plugin keeps running on the saved copy for up to 7 days after the last good refresh, or the number of days that the signed index sets with `offlineGraceDays`. After that, it stops with `plugin_registry_unavailable`:
 
 ```text
  ▸    checkmate 1.0.0 was not run, because the registry index cannot be trusted: The registry index was last refreshed 44 days ago, so installed plugins cannot run until it is refreshed. Reconnect and run: auth0 plugin search.
@@ -117,6 +118,7 @@ These errors have a reason:
 | `plugin_not_installed` | `update`, `uninstall` or `approve` named a plugin that is not installed. | Install it first, or check the spelling. The message lists the installed plugins, or says that none are installed. |
 | `plugin_update_target` | `plugin update` was run with no name and without `--all`. | Give one name, or use `--all`. |
 | `plugin_no_tenant` | `approve` has no tenant to approve the plugin for. | Pass `--tenant <tenant>`, or log in with `auth0 login`. |
+| `interactive_approval_required` | `approve` ran where nobody can answer: in agent mode, with `--no-input`, or without a terminal. The message is `only a person can approve a plugin. Run this in a terminal:` followed by the `auth0 plugin approve` command to run. Nothing was approved, and no consent screen was shown. | Run the command from the message in a terminal. |
 
 Install works without a tenant. It installs the plugin and tells you to approve it later. An update that asks for new permissions and has no tenant to ask about keeps the installed version, and it says so.
 
@@ -151,7 +153,6 @@ Some messages come from the approvals and the lockfile. They have no reason, so 
 | --- | --- | --- |
 | `The plugin approvals file is damaged.` | `approvals.json` cannot be read, so the CLI does not treat it as empty. The message names the file. | Remove the file that the message names, then approve the plugin again. |
 | `The plugin lockfile is damaged.` | `plugins.lock.json` cannot be read. The CLI never replaces it on its own. | Remove the `plugins` folder described in [Managing plugins](managing.md), then install again. |
-| `only a person can approve a plugin.` | `approve` ran where nobody can answer, such as agent mode or `--no-input`. | Run the command shown in the message in a terminal. |
 | `this is a destructive command; re-run with --force` | `uninstall` ran in agent mode without `--force`. | Add `--force`, or run the command in a terminal. |
 
 An invalid `AUTH0_CLI_PLUGIN_APPROVALS` value is also an error. Its reason is `local_validation`. The message is `The value of AUTH0_CLI_PLUGIN_APPROVALS is not valid.` followed by the entry that is wrong, and the form it must have. Each entry is `registry/name@sha256:<hash>`, separated by commas. See [Agent mode and automation](automation.md).
@@ -172,19 +173,23 @@ When the plugin starts and then fails, the error has the code `plugin`. The reas
 If the CLI printed that the proxy denied API calls, the plugin asked for something that its manifest does not declare:
 
 ```text
- ▸    Plugin auth0/checkmate: 2 API calls were denied (read:users for GET /api/v2/users, GET /oauth/token). Review permissions.scopes in plugin.json.
+ ▸    Plugin auth0/checkmate: 2 API calls were denied:
+        read:users for GET /api/v2/users
+        GET /oauth/token
+      Review permissions.scopes in plugin.json.
 ```
 
 The plugin may still have finished. The line is written for the plugin's author, so pass it to the owner listed as `OWNER` in `auth0 plugin info`. In agent mode the line is not printed, and a failed run lists the same calls in `details.deniedCalls`. With `--json` the line is still printed, and `details.deniedCalls` has the same calls.
 
-The line can also say that Auth0 refused calls because your session lacks a scope. In that case, run the `auth0 login` command that the install warning gave you, with the scopes it lists.
+The summary can also say that Auth0 refused calls because your session lacks a scope, with a line such as `Auth0 also refused 2 calls because your session lacks a scope.` In that case, run the `auth0 login` command that the install warning gave you, with the scopes it lists.
 
 ### Calls that Auth0 refused
 
-A call can also fail because Auth0 answered it with an error, and a scope does not fix that. The summary then has a second sentence, and the failed run lists the call with `kind` `refused` in `details.deniedCalls`:
+A call can also fail because Auth0 answered it with an error, and a scope does not fix that. The summary then has a second part with one line for each call, and the failed run lists the call with `kind` `refused` in `details.deniedCalls`:
 
 ```text
- ▸    Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem (GET /api/v2/clients/abc: 404 <errorCode>, "<message>").
+ ▸    Plugin auth0/checkmate: 1 API call was refused by Auth0, not a scope problem:
+        GET /api/v2/hooks: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead."
 ```
 
 The proxy tells two kinds of 403 apart. A 403 with the error code `insufficient_scope` is about scopes. Either the proxy denied the call because the command did not declare the scope, or Auth0 refused it because your login does not have the scope. Any other 403, and a 401, reaches the plugin as it is and is listed in the summary as refused by Auth0, with the message of Auth0 that says what is wrong. Any other 4xx answer of Auth0, such as a 404 for something the tenant does not have or a 429 for too many requests, also reaches the plugin as it is, but it is a normal answer that the plugin handles and is not listed. Wait and run again for a 429. For a refusal, the plugin's owner can help.
@@ -234,7 +239,10 @@ Run `auth0 plugin dev validate` in the plugin directory to see the problems, the
 **A denied call.** When a linked plugin makes a call that the dev policy does not allow, the summary after the run says what to change:
 
 ```text
- ▸    Plugin auth0/checkmate: 1 API call was denied (GET /api/v2/stats/daily). Review permissions.scopes in plugin.json. Add to /home/you/checkmate/dev-policy.json: { "method": "GET", "path": "/api/v2/stats/daily", "anyOf": ["<scope>"] } (use {id} where the path has an id)
+ ▸    Plugin auth0/checkmate: 1 API call was denied:
+        GET /api/v2/stats/daily
+      Review permissions.scopes in plugin.json.
+      Add to /home/you/checkmate/dev-policy.json: { "method": "GET", "path": "/api/v2/stats/daily", "anyOf": ["<scope>"] } (use {id} where the path has an id)
 ```
 
 - `Add to <file>: { ... }` means no rule matched the call. Add that rule to the file, with the scope that should allow it in place of `<scope>`, and use `{id}` for the parts of the path that change. The scope must also be declared in `plugin.json`. Then approve the plugin again.

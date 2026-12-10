@@ -114,7 +114,7 @@
         data: [{
           label: 'Checks', lines: [
             ok('auth0/checkmate 1.0.0 is not on the revocation list'),
-            ok('the index is not expired and is inside the 30 day offline grace period'),
+            ok('the index is not expired and is inside the 7 day offline grace period'),
             note('A copy older than 24 hours is refreshed for up to 10 seconds. If that fails, the saved copy runs with a warning while it is still inside the grace period.')]
         }]
       };
@@ -255,7 +255,7 @@
                   ok('auth0/checkmate 1.0.0 is not on the revocation list'),
                   ok('an archive exists for this OS and CPU'),
                   ok('the engines range accepts this CLI version'),
-                  note('The cache also lets installed plugins run offline for up to 30 days, with a warning.')]
+                  note('The cache also lets installed plugins run offline for up to 7 days, with a warning.')]
               }]
             },
             {
@@ -877,7 +877,7 @@
               text: 'Only a person can approve. The installed copy is checked first, then the refusal comes before the consent screen and nothing is written. There is no `--yes` flag that approves.',
               data: [{
                 label: 'Message (agent mode, stderr)', lines: [
-                  '{"error":{"code":"unknown","reason":"unclassified","message":"only a person can approve a plugin. Run this in a terminal: ' + APPROVE + OTHER + '"}}',
+                  '{"error":{"code":"validation","reason":"interactive_approval_required","message":"only a person can approve a plugin. Run this in a terminal: ' + APPROVE + OTHER + '"}}',
                   note('Without a terminal in human mode: "Only a person can approve a plugin. Run this in a terminal: ..."')]
               }]
             },
@@ -968,7 +968,7 @@
               actors: ['user', 'cli'], from: 'user', to: 'cli', label: 'approve, in agent mode', status: 'fail',
               title: 'The agent cannot approve it either',
               text: 'The installed copy is checked first. Then the refusal comes before the consent screen, so nothing is written. A person approves in a terminal, or a pipeline pins the permissions with `AUTH0_CLI_PLUGIN_APPROVALS` (see the CI flow).',
-              data: [{ label: 'stderr', lines: ['{"error":{"code":"unknown","reason":"unclassified","message":"only a person can approve a plugin. Run this in a terminal: ' + APPROVE + TENANT + '"}}'] }]
+              data: [{ label: 'stderr', lines: ['{"error":{"code":"validation","reason":"interactive_approval_required","message":"only a person can approve a plugin. Run this in a terminal: ' + APPROVE + TENANT + '"}}'] }]
             }
           ]
         },

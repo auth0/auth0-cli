@@ -36,7 +36,7 @@ The manifest is a JSON object for `apiVersion` 1. The commands `plugin dev creat
 | `name` | Yes | One to three words separated by a single space, such as `scan` or `scan secrets`. Each word is lowercase letters, digits and hyphens, and starts with a letter. A command with the name of the plugin is the root command, which is always one word, and it runs as `auth0 <name>`. Any other command runs as `auth0 <name> <command>`, so `scan secrets` runs as `auth0 <name> scan secrets`. Full names are unique within the manifest. A name can be the start of another one, so `scan` and `scan secrets` can both be commands. The list is flat, so every command keeps its own flags, permissions, timeout and output. |
 | `description` | Yes | At least one character. Shown in the help of the command. |
 | `flags` | No | A list of flags. See [Flag](#flag). |
-| `exitCodes` | No | A list of objects with `code`, an integer from 1 to 255, and `meaning`, up to 200 characters. A code appears once per command. This is documentation for people who read the manifest. The CLI checks the list, but it does not use it to decide anything and it is not part of the approval. |
+| `exitCodes` | No | A list of objects with `code`, an integer from 1 to 255, and `meaning`, up to 200 characters. A code appears once per command. This is documentation for the people who run the command and read the manifest. The CLI checks the list and shows it in `auth0 plugin info` under `COMMANDS`, in an `Exit codes:` section of the help of the command, and in `auth0 commands --json`. It does not use the list to decide anything and it is not part of the approval. |
 | `interactive` | No | `true` when the command needs a terminal. The default is `false`. |
 | `timeout` | No | A Go duration greater than zero, such as `30s` or `10m`. When it is missing, the default of the registry index applies, which is `10m` unless the index sets another value. |
 | `output` | No | An object with the booleans `json`, `csv` and `agentMode`. Only the modes that are `true` are allowed. A missing `output` allows no mode. |
@@ -66,10 +66,11 @@ Every list is optional, and so is `permissions` itself. A command that leaves th
 | `hosts` | No | A list of objects with `host` and `reason`. `host` is a lowercase host name with no scheme, port or path. A single `*.` at the start is allowed, and it must be followed by at least two labels, such as `*.amazonaws.com`. |
 | `files` | No | A list of objects with `path`, `access` and `reason`. `access` is `read` or `write`. |
 | `env` | No | A list of objects with `name` and `reason`. `name` is an uppercase environment variable name. A name that starts with `AUTH0_`, in any case, is refused. |
+| `secrets` | No | Experimental. A list of objects with `path` and `reason`. Each entry asks to keep one response field that the proxy otherwise removes as secret, for runs of this command only. `path` is a secret path pattern, such as `$.resource_servers[*].token_encryption.encryption_key`. A command has at most 10 entries, and a path appears once for each command, without regard to case. See [Secret paths](#secret-paths). |
 
-Every `reason` and every `path` is free text. It must have at least one character, and it cannot hold control characters or the Unicode line and paragraph separators. A reason has at most 200 characters, and a path at most 1024. The consent screen shows the reasons, so write them for the person who approves the plugin.
+Every `reason`, and the `path` of a file, is free text. It must have at least one character, and it cannot hold control characters or the Unicode line and paragraph separators. A reason has at most 200 characters, and the path of a file at most 1024. The `path` of a secret is not free text. It follows the grammar in [Secret paths](#secret-paths) and has at most 300 characters. The consent screen shows the reasons, so write them for the person who approves the plugin.
 
-Hosts and files are declared, not enforced. Scopes and environment variables are enforced: the proxy checks scopes at run time, and only the declared environment variables reach the plugin.
+Hosts and files are declared, not enforced. Scopes and environment variables are enforced: the proxy checks scopes at run time, and only the declared environment variables reach the plugin. A secret path is enforced too. It lets the proxy leave one field in the responses of the command that declares it, and it changes nothing for any other command.
 
 ### Scope
 
@@ -85,15 +86,42 @@ A scope is an object. A reason is required, because the person who approves the 
 {"name": "read:clients", "reason": "List the clients to find the one to report on"}
 ```
 
-An optional scope is requested like any other, and the proxy allows its calls. When the session was not granted it, Auth0 answers such a call with `insufficient_scope`. The CLI does not fail the run for that, and it never starts a login by itself. The `auth0 login` line that adds the scope is printed when you install, update or approve the plugin, not during a run. A refused call shows up in the summary of denied calls and in `details.deniedCalls`. The consent screen marks an optional scope with `(used if available)`.
+An optional scope is requested like any other, and the proxy allows its calls. When the session was not granted it, Auth0 answers such a call with `insufficient_scope`. The CLI does not fail the run for that, and it never starts a login by itself. The `auth0 login` line that adds the scope is printed when you install, update or approve the plugin, not during a run. A refused call shows up in the summary of denied calls and in `details.deniedCalls`. The plugin can read `AUTH0_PLUGIN_GRANTED_SCOPES` to see which of its declared scopes the session has. The consent screen marks an optional scope with `(used if available)`.
 
 A field scope shows more fields of a call that another scope already allows. An example is `read:connections_options` on `GET /api/v2/connections/{id}`. You declare it in the same list as any other scope, and the manifest has no extra key for it. The scope table of the registry lists, for each route, the scopes that allow it in `anyOf` and the field scopes in `fieldScopes`. A field scope allows only the routes that list it, and it opens no other route. A dev policy uses the same form. `plugin dev validate` warns about a declared scope that allows no route.
 
 A scope that appears in several commands can have a different reason or `optional` value in each. The plugin is then asked for the scope as required when any of its entries is not optional.
 
+### Secret paths
+
+Experimental. The proxy removes the secret fields that the registry lists from every response, see [Secret fields are removed](contract.md#secret-fields-are-removed). A command can ask to keep one of them, for a check that needs the real value. Each entry of `permissions.secrets` is an object with these fields:
+
+| Field | Required | Rules |
+| --- | --- | --- |
+| `path` | Yes | A secret path pattern with at most 300 characters. It starts with `$.` or `$[*]` and ends in a name. A name has only ASCII letters, digits, underscores and hyphens. A step is `.name`, `[*]` or `..name`, as [Secret fields by path](building.md#secret-fields-by-path) explains. A bare name, and a path that starts with `..`, are refused. |
+| `reason` | Yes | Why the plugin needs the value, with 1 to 200 characters. |
+
+```json
+{
+  "path": "$.resource_servers[*].token_encryption.encryption_key",
+  "reason": "The token encryption check needs to see that a public encryption key is configured for an API. It reads only whether the key is present, never its content."
+}
+```
+
+A command has at most 10 secret paths, and a path appears once for each command, without regard to case. Two commands can ask for the same path.
+
+- **What it does.** For a run of the command that declares the path, the proxy leaves the member at that path in the response, with its value. Every other command of the plugin, and every other plugin, still gets the field removed.
+- **What it does not do.** Keeping a member does not keep what is below it. Keeping `$.options` leaves `$.options.client_secret` removed. A member of the same name at another place is also still removed.
+- **When it has an effect.** A path only matters when the registry would remove that field. A path that the secret fields do not cover changes nothing. `plugin dev validate` warns about it.
+- **Approval.** The paths and their reasons are part of the permissions that a person approves. The consent screen lists them first, under `Secret fields`, and `d` shows them again under `Secret paths`. Adding, removing or changing a path asks for a new approval.
+- **Catalog.** `plugin dev validate` warns that the plugin catalog reviews or refuses plugins that ask to keep secret fields.
+- **Failure.** A path that cannot be used stops the run before the plugin starts, with the reason `plugin_secret_invalid`.
+
+`auth0 plugin info` counts the secret paths in the `PERMISSIONS` row, and it lists them with their reasons in a `SECRET FIELDS` row. See [Building a plugin](building.md#secret-fields-experimental) for when to use them.
+
 ### What the approval covers
 
-The approval of a plugin is keyed on a hash of the permissions of all commands, and of each command's name and `interactive` value. For a scope, the hash includes the name, the reason and the `optional` value. The name of a command is its full name, with all its words. `auth0 plugin info` shows this hash as `PERMISSIONS HASH`. Changing any of these values asks for a new approval. Changing `description`, `flags`, `exitCodes`, `timeout`, `output` or `version` does not.
+The approval of a plugin is keyed on a hash of the permissions of all commands, and of each command's name and `interactive` value. For a scope, the hash includes the name, the reason and the `optional` value. For a secret path, it includes the path and the reason. The name of a command is its full name, with all its words. `auth0 plugin info` shows this hash as `PERMISSIONS HASH`. Changing any of these values asks for a new approval. Changing `description`, `flags`, `exitCodes`, `timeout`, `output` or `version` does not.
 
 ## Platforms
 
@@ -146,6 +174,7 @@ The CLI builds the environment of a plugin from three parts. Nothing else from y
 | `NODE_EXTRA_CA_CERTS` | The same file as `AUTH0_PLUGIN_CA_CERT`. |
 | `NO_PROXY`, `no_proxy` | The value from your environment, with the loopback addresses added, so that calls to the proxy do not go through a proxy of your own. |
 | `AUTH0_PLUGIN_TENANT` | The tenant that the run is for. |
+| `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the running command that the session has, separated by spaces. It is advice only. It is unset when the CLI does not know the scopes of the session, and empty when the session has none of them. It names only scopes that the command declared, and it never carries a token. |
 | `AUTH0_PLUGIN_JSON`, `AUTH0_PLUGIN_JSON_COMPACT`, `AUTH0_PLUGIN_CSV` | `true` or `false`, from the output flags. In agent mode, `AUTH0_PLUGIN_JSON` is `true`. |
 | `AUTH0_PLUGIN_AGENT_MODE`, `AUTH0_PLUGIN_NO_INPUT`, `AUTH0_PLUGIN_NO_COLOR`, `AUTH0_PLUGIN_DEBUG` | `true` or `false`, from the global flags. |
 
@@ -182,7 +211,7 @@ These commands need `AUTH0_CLI_PLUGIN_DEV_MODE=true`. [Building a plugin](buildi
 | `auth0 plugin dev create <name>` | `--lang`, `--author`, `--bugs`, `--id`, `--version`, `--description`, `--command`, `--command-description`, `--dir`, `--license`, `--scopes`, `--from`, `--json`, `--json-compact` | Writes a new project. It includes a starter `dev-policy.json` that is derived from `--scopes`: `read:X` adds `GET /api/v2/X` and `GET /api/v2/X/{id}`, `create:X` adds `POST /api/v2/X`, `update:X` adds `PATCH /api/v2/X/{id}`, and `delete:X` adds `DELETE /api/v2/X/{id}`. An underscore in `X` becomes a hyphen. |
 | `auth0 plugin dev validate [path]` | `--bin`, `--json`, `--json-compact` | Checks `plugin.json`. If a `dev-policy.json` sits next to it, the command also checks that the file is valid, that every scope a command declares has a rule, and that every rule allows at least one declared scope. A missing file is not a problem. The command also prints warnings, which do not make the check fail: a scope whose reason is still the placeholder text `Replace this with the reason the plugin needs <scope>.`, and, when there is no usable dev policy, a declared scope that allows no route in the scope table of the registry index that the CLI saved earlier. The warnings go to stderr, and the `--json` result has them in a `warnings` list. |
 | `auth0 plugin dev link [path]` | `--bin`, `--policy`, `--json`, `--json-compact` | Links a local build. `--policy <file>` names the dev policy to use instead of `dev-policy.json` in the plugin directory. A relative path is made absolute, and the link stores it. The command checks the policy when it links. A directory with no `dev-policy.json` is linked with a warning, and the plugin does not run until the file exists. A `dev-policy.json` that is older than `plugin.json` also gets a warning, because it may not cover what the plugin declares now. When an installed plugin has the same name, the link takes its place. The command warns about it, and the `--json` result has `replacesInstalled` set to `true`. |
-| `auth0 plugin dev unlink <name>` | | Removes the link. |
+| `auth0 plugin dev unlink <name>` | | Removes the link and prints `Unlinked <id>.`. With `--json` the result has `id` and `unlinked`. |
 | `auth0 plugin dev record <dir>` | | Prints the catalog version record of the plugin in the directory, as one JSON document: `id`, `version`, `engines`, `platforms`, `permissionsHash`, `permissions` and `commands`. It is built from `plugin.json` with the same code that the approval and the install use, so the record cannot disagree with the plugin. The artifacts are not in it, because they come from the build and the archive. The manifest must pass the checks of `plugin dev validate`. The command works offline and writes nothing. It has no `--json` flag, because the output is always JSON. |
 | `auth0 plugin dev policy generate [path]` | `--force`, `--json`, `--json-compact` | Writes `dev-policy.json` next to `plugin.json`, with a rule for every call that the declared scopes allow. A field scope counts, and it allows only the calls that list it. The rules come from the scope table of the registry index that the CLI saved earlier, so the command works offline but needs that copy. `auth0 plugin search` downloads it. In a build that embeds no trusted registry root, the index cannot be verified, so there is no copy and the command fails with `plugin_scope_table_unavailable`. The command does not replace an existing file unless you give `--force`. It fails when no declared scope allows any call, and it warns about a declared scope that allows no call. The file is readable by its owner only. The `--json` result has `path`, `rules` and `warnings`. |
 
@@ -268,12 +297,14 @@ The human summary that the CLI prints after a run is not changed. [Plugin contra
 | `plugin_revoked` | validation | The installed version was revoked in the registry. Update the plugin. |
 | `plugin_interactive` | validation | An interactive command ran with `--no-input`, in agent mode, or without a terminal. |
 | `plugin_output_unsupported` | validation | The command was asked for an output mode that its manifest does not declare. |
+| `interactive_approval_required` | validation | `plugin approve` ran where nobody can answer: in agent mode, with `--no-input`, or without a terminal. Only a person approves a plugin. The message has the command to run in a terminal. |
 | `plugin_not_approved` | validation | The plugin is not approved for the tenant, or its permissions changed since the last approval. For a linked build, a change to `dev-policy.json` counts too. |
 | `plugin_approvals_damaged` | validation | The approvals file cannot be read. |
 | `plugin_approval_check` | validation | The approvals could not be checked. |
 | `plugin_timeout_invalid` | validation | The timeout of the command cannot be used. |
+| `plugin_secret_invalid` | validation | The secret paths that the command asks to keep under `permissions.secrets` cannot be used, or there are more than the 10 that are allowed. The run did not start. The message names the plugin and the command, and not the path. |
 | `local_validation` | validation | A value that the CLI reads from the environment or the config cannot be used. For example, an entry of `AUTH0_CLI_PLUGIN_APPROVALS` is malformed. The message names the value. |
-| `plugin_ambiguous_subcommand` | usage | The root command was called with the name of one of its subcommands among its arguments, before a bare `--`. Put the command name first, or write the value as `--flag=value`. |
+| `plugin_ambiguous_subcommand` | usage | A command that runs and has commands below it, such as the root command, was called with the name of one of those commands among its arguments, before a bare `--`. The CLI cannot tell it from the value of a flag. Put the command name first, write the value as `--flag=value`, or put the argument after `--`. See [Nested commands](building.md#nested-commands). |
 | `plugin_session_unavailable` | auth | The run has no login session. Run `auth0 login`. |
 | `plugin_exit` | plugin | The plugin exited with a non-zero code. The CLI exits with the same code, as [Exit codes and errors](#exit-codes-and-errors) says, and the raw code is in `details.exitCode`. |
 | `plugin_timeout` | plugin | The plugin ran past its timeout, and the CLI stopped it. |
@@ -310,8 +341,8 @@ The proxy gives the plugin the answer of Auth0 as it is, with its status, header
 | Answer of Auth0 | What the plugin gets | What the CLI says |
 | --- | --- | --- |
 | 403 with the `errorCode` `insufficient_scope` | The answer of Auth0. | A scope problem. The summary names the scope to review in `permissions.scopes`, and the entry has the `kind` `scope`. |
-| Any other 4xx answer, such as a 403 with `hooks_not_allowed`, a 403 with a code the CLI does not know, or a 404 | The answer of Auth0. | A call that Auth0 refused and that is not a scope problem. The summary names the call, the status, and the code and message of Auth0, and gives no advice about scopes, because declaring a scope would not change it. The entry has the `kind` `refused`. |
-| 429 | The answer of Auth0, with `Retry-After` and the `X-RateLimit-*` headers unchanged. | The proxy never retries a call that was limited, so the plugin decides whether to wait and try again. Like any other 4xx answer, it is listed in the summary as a call that Auth0 refused. |
+| Any other 401 or 403 answer, such as a 403 with `hooks_not_allowed` or a 403 with a code the CLI does not know | The answer of Auth0. | A call that Auth0 refused and that is not a scope problem. The summary names the call, the status, and the code and message of Auth0, and gives no advice about scopes, because declaring a scope would not change it. The entry has the `kind` `refused`. |
+| 429 | The answer of Auth0, with `Retry-After` and the `X-RateLimit-*` headers unchanged. | The proxy never retries a call that was limited, so the plugin decides whether to wait and try again. It is a normal answer that the plugin handles, so it is not listed in the summary. |
 
 The CLI keeps no list of the error codes of Auth0. A plugin that needs to tell a feature that the tenant does not have from a real failure reads the `errorCode` and the `message` of the answer itself.
 

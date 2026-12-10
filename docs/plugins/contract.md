@@ -48,6 +48,7 @@ The plugin gets a small environment. Nothing else is inherited from the user.
 | `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` | The same file, for runtimes that read these variables. |
 | `NO_PROXY`, `no_proxy` | The value of the user, with the loopback addresses added, so that calls to the proxy skip a proxy of the user. |
 | `AUTH0_PLUGIN_TENANT` | The tenant that the run is for. |
+| `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the running command that the session has, separated by spaces. It is advice only. It is unset when the CLI does not know the scopes of the session, and empty when the session has none of them. It names only scopes that the command declared, and it never carries a token. |
 | `AUTH0_PLUGIN_JSON`, `AUTH0_PLUGIN_JSON_COMPACT`, `AUTH0_PLUGIN_CSV` | `true` or `false`, from the output flags. |
 | `AUTH0_PLUGIN_AGENT_MODE`, `AUTH0_PLUGIN_NO_INPUT`, `AUTH0_PLUGIN_NO_COLOR`, `AUTH0_PLUGIN_DEBUG` | `true` or `false`, from the global flags. |
 
@@ -113,6 +114,8 @@ When the proxy removes anything, it adds the header `X-Auth0-CLI-Stripped` to th
 
 A dev policy can add secret fields for a linked build, as a list of names or as an object with `anywhere` and `paths` that follows the same rules. [The dev policy](building.md#the-dev-policy) explains the file.
 
+A command can also ask to keep one of these fields, with `permissions.secrets` in its manifest. This is experimental. The proxy then leaves the member at that path in the responses of that command, and removes it for every other command. The request is part of what a person approves. See [Secret paths](reference.md#secret-paths).
+
 ## Scopes
 
 A scope is an object with a `name`, a required `reason` and an optional `optional` flag. Write the reason for the person who approves the plugin:
@@ -143,7 +146,7 @@ The exit code of your plugin is the exit code of the command.
 
 When the user asked for `--json`, `--json-compact` or agent mode, the CLI also prints an error object on stderr. For a plugin that exited, `reason` is `plugin_exit` and `details.exitCode` is the raw code of the plugin, so 300 shows as 300 while the process exits with 45. For other failures of a run, `details.exitCode` is the exit code of the CLI. `details.deniedCalls` lists the calls that the proxy denied or that Auth0 refused, with a `kind` of `scope` or `refused`. It is an empty list when nothing was denied. [Exit codes and errors](reference.md#exit-codes-and-errors) has the example and every key.
 
-In human output, the CLI prints nothing of its own when a plugin exits with a non-zero code, because the plugin has already printed its message. Print your own error text, and use the `exitCodes` list of the manifest to document what each code means. The CLI does not use that list to decide anything.
+In human output, the CLI prints nothing of its own when a plugin exits with a non-zero code, because the plugin has already printed its message. Print your own error text, and use the `exitCodes` list of the manifest to document what each code means. The CLI does not use that list to decide anything, but it shows it: `auth0 plugin info` prints it under `COMMANDS`, the help of the command has an `Exit codes:` section, and `auth0 commands --json` has an `exitCodes` list for the command. `auth0 plugin info` shows the exit codes only for an installed version or a linked build, because they come from `plugin.json` and not from the registry.
 
 ## Stopping a plugin
 
