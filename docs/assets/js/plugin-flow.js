@@ -56,21 +56,35 @@
       var APPROVE = 'auth0 plugin approve auth0/checkmate --tenant ';
       var RUN_CMD = 'auth0 checkmate --validators a --tenant ' + TENANT;
       var DEV = 'AUTH0_CLI_PLUGIN_DEV_MODE=true ';
-      var NOTICE = 'Each command runs with only the permissions it needs. Hosts and files are declared by the publisher and are not enforced by the CLI.';
-      var FIRST_SCREEN = [
+      var NOTICE_LINES = [
+        'Each command runs with only the permissions it needs. Hosts and files are',
+        'declared by the publisher and are not enforced by the CLI.'
+      ];
+      var FIRST_BODY = [
         'This plugin asks to use your Auth0 tenant ' + TENANT + ':',
         '',
-        '  Auth0 API    read:clients          Check application settings',
-        '               read:connections      Check connection settings',
-        '               read:tenant_settings  Check tenant settings',
-        '  Hosts        api.github.com    Check SDK versions against GitHub advisories',
-        '  Files        $CWD (write)    Save the audit report',
-        '  Interactive  no',
+        'Auth0 API scopes',
+        '  read:clients',
+        '      Check application settings.',
+        '  read:connections',
+        '      Check connection settings.',
+        '  read:tenant_settings',
+        '      Check tenant settings.',
         '',
-        NOTICE,
+        'Hosts',
+        '  api.github.com',
+        '      Check SDK versions against GitHub advisories.',
+        '',
+        'Files',
+        '  $CWD  (write)',
+        '      Save the audit report.',
+        '',
+        'Interactive  no'
+      ];
+      var FIRST_SCREEN = FIRST_BODY.concat([''], NOTICE_LINES, [
         '',
         'Approve for ' + TENANT + '? [y/N/d]  (d shows the exact scopes) y'
-      ];
+      ]);
       var FETCH_NOTE = 'Install and update need a current index. If it cannot be refreshed and the saved copy is out of date, the command fails and says what to run once you are online.';
       var AGENT_NOTE = 'In agent mode the CLI prints no human lines (they would be on stderr). The result is JSON on stdout and a failure is one JSON error on stderr.';
       // ---------------------------------------------------------------------------
@@ -265,7 +279,8 @@
               data: [{
                 label: 'Output (stderr and terminal)', lines: [
                   'auth0/checkmate 1.0.0  A plugin for the Auth0 CLI',
-                  'Download: 8.5 MB (darwin-arm64)'].concat(FIRST_SCREEN.slice(0, 8), [
+                  'Download: 8.5 MB (darwin-arm64)'].concat(FIRST_BODY, [''], NOTICE_LINES, [
+                    '',
                     'Approve for ' + TENANT + '? [y/N/d]  (d shows the exact scopes)'])
               }]
             },
@@ -438,9 +453,14 @@
               data: [{
                 label: 'Consent screen (example change)', lines: [
                   'auth0/checkmate 1.1.0 asks for different permissions on tenant ' + TENANT,
-                  '  Added        scope read:logs    Read recent logs',
-                  '  Added        host api.osv.dev    Look up known vulnerabilities',
-                  NOTICE,
+                  '',
+                  'Added    scope read:logs',
+                  '      Read recent logs.',
+                  'Added    host api.osv.dev',
+                  '      Look up known vulnerabilities.',
+                  '',
+                  NOTICE_LINES[0],
+                  NOTICE_LINES[1],
                   '',
                   'Approve for ' + TENANT + '? [y/N/d]  (d shows the exact scopes)']
               }]
@@ -516,8 +536,16 @@
               data: [{
                 label: 'Consent screen (example change)', lines: [
                   'auth0/checkmate 1.0.0 asks for different permissions on tenant ' + TENANT,
-                  '  Removed      scope read:logs    Read recent logs',
-                  '  Removed      host api.osv.dev    Look up known vulnerabilities',
+                  '',
+                  'Removed  scope read:logs',
+                  '      Read recent logs.',
+                  'Removed  host api.osv.dev',
+                  '      Look up known vulnerabilities.',
+                  '',
+                  NOTICE_LINES[0],
+                  NOTICE_LINES[1],
+                  '',
+                  'Approve for ' + TENANT + '? [y/N/d]  (d shows the exact scopes)',
                   note('Without a terminal, or in agent mode, the rollback still installs, no approval is recorded, and running it needs auth0 plugin approve.')]
               }]
             },
@@ -887,7 +915,8 @@
               text: 'The person runs `auth0 plugin approve auth0/checkmate --tenant ' + OTHER + '` and sees the full consent screen for that tenant.',
               data: [{
                 label: 'Output', lines: ['auth0/checkmate 1.0.0  A plugin for the Auth0 CLI', ''].concat(
-                  FIRST_SCREEN.slice(0, 8).map(function (l) { return l.replace(TENANT, OTHER); }),
+                  FIRST_BODY.map(function (l) { return l.replace(TENANT, OTHER); }),
+                  [''], NOTICE_LINES, [''],
                   ['Approve for ' + OTHER + '? [y/N/d]  (d shows the exact scopes)'])
               }]
             },
