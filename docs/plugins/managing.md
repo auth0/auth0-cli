@@ -27,7 +27,9 @@ auth0 plugin list
 
 If you linked a plugin from a local build in dev mode (the mode that turns on the author commands, see [Building a plugin](building.md)), a `LINKED` column appears. See [Building a plugin](building.md).
 
-The command also takes `--json` and `--csv`. The JSON entries have the keys `id`, `name`, `version`, `pinned`, `previous`, `sizeBytes` and `linked`.
+A version that is a prerelease shows its tag next to it, such as `1.2.0-beta.1 [beta]`. See [Beta versions](#beta-versions).
+
+The command also takes `--json` and `--csv`. The JSON entries have the keys `id`, `name`, `version`, `pinned`, `previous`, `sizeBytes`, `linked` and `stability`. In CSV, `Stability` is the last column, and the `Version` column holds the plain version without the tag.
 
 ## Look at a plugin
 
@@ -64,7 +66,7 @@ This is the output in a terminal that is 80 columns wide. The values wrap at the
 A few values need explaining:
 
 - `REQUIRES` is the range of CLI versions that the plugin works with. It reads `auth0-cli >=1.38.0` when the plugin sets one.
-- `VERSIONS` marks `(latest)` and `(revoked)`. A revoked version cannot be installed or run.
+- `VERSIONS` marks `(latest)` and `(revoked)`. A revoked version cannot be installed or run. A prerelease version also shows its tag, such as `1.2.0-beta.1 [beta]`, and so do `VERSION` and `INSTALLED`.
 - `INSTALLED` adds `(failed verification)` when the files on disk no longer match what was checked at install time. The message that comes with it tells you to reinstall.
 - `APPROVED TENANTS` adds `(different permissions)` to a tenant where you approved an older set of permissions than the ones shown.
 - `REMOVED FIELDS` counts the fields that the registry removes from every response, which `--json` lists.- A `SECRET FIELDS` row appears when the version asks to keep secret fields. It says that the feature is experimental, and it lists each path with its reason. The `PERMISSIONS` row then ends with the number of secret fields.
@@ -75,7 +77,7 @@ A few values need explaining:
 
 The `PERMISSIONS HASH` is the value that you pin in CI. See [Agent mode and automation](automation.md). Pin the whole hash, which `--json` prints in `permissionsHash`, and not the shortened one.
 
-`auth0 plugin info checkmate --json` returns the same fields for scripts, including `permissionsHash`.
+`auth0 plugin info checkmate --json` returns the same fields for scripts, including `permissionsHash` and `stability`.
 
 ## Install an exact version, or go back
 
@@ -101,7 +103,43 @@ The same command is how you go back. The CLI keeps the active version and the on
 
 A version older than the previous one is downloaded again. If the version that you switch to asks for different permissions than the active one, a terminal asks you to approve them first, as for an update. A version that the registry has revoked is refused, and the message gives the reason.
 
-`name@version` takes `MAJOR.MINOR.PATCH` only. A pre-release version such as `1.0.0-beta.1` is not accepted.
+`name@version` takes `MAJOR.MINOR.PATCH`, with an optional prerelease after a hyphen, such as `1.0.0-beta.1` or `1.0.0-rc.2`. It is pinned like any other exact version. A leading `v`, uppercase letters and build metadata such as `+build.5` are refused.
+
+## Beta versions
+
+A version with a prerelease part, such as `1.0.0-beta.1`, is a beta. There is no separate setting and no flag for it. The CLI works it out from the version. The tag shown next to the version is the first prerelease identifier when it is only lowercase letters, such as `beta`, `alpha` or `rc`. Otherwise the tag is the word `prerelease`. A stable version has no tag.
+
+```text
+  ID                VERSION              INSTALLED  DESCRIPTION
+  auth0/checkmate   1.0.0-beta.1 [beta]  no         Run a tenant security audit
+```
+
+The tag appears next to the version in `plugin search`, `plugin info` and `plugin list`. In `plugin info` it also appears next to the versions list and the installed version. The consent screen has one more line for a prerelease, `Stability  beta, not a stable release`. It asks for no extra confirmation.
+
+Versions are ordered by semantic version precedence, so `1.0.0-alpha` is lower than `1.0.0-beta.2`, which is lower than `1.0.0-beta.10`, then `1.0.0-rc.1`, then `1.0.0`. Numeric identifiers compare as numbers, and when the earlier identifiers are equal, the longer list is higher.
+
+The registry decides which version is the latest of a plugin, not the CLI. Without a version, `auth0 plugin install checkmate` installs the version that the registry marks as latest.
+
+The `--json` and `--csv` output of `plugin search`, `plugin list` and the `--json` output of `plugin info` have a `stability` field. It is `stable`, or the tag text, which is `beta`, `alpha`, `rc` or `prerelease`.
+
+## Choose a plugin from a list
+
+When you leave out the plugin on these commands, the CLI shows a list to pick from:
+
+| Command | List shown |
+| --- | --- |
+| `auth0 plugin install` | The plugins in the registry. Installed plugins are marked `(installed)`. |
+| `auth0 plugin info` | The plugins in the registry. |
+| `auth0 plugin update` without `--all` | The installed plugins. |
+| `auth0 plugin uninstall` | The installed plugins. |
+
+Each line shows the plugin ID, the version, the tag, and a short description. The list appears only when a prompt can run, which means in a terminal, not in agent mode and not with `--no-input`. Otherwise the command fails with a message such as this one:
+
+```text
+a plugin name or ID is required: for example auth0 plugin install checkmate. List the available plugins with auth0 plugin search
+```
+
+For `uninstall`, the last sentence is `List the installed plugins with auth0 plugin list`, and for `info` the example is `auth0 plugin info checkmate`. `plugin update` with no name and no `--all` keeps its own error, `give the name of one plugin, or use --all to update every plugin`. If the list is empty, the command prints `There are no plugins in the registry.`, `There are no installed plugins to update.` or `There are no installed plugins to uninstall.` and exits with code 0. Giving the plugin as an argument works as before. `auth0 plugin approve` still needs a name.
 
 ## Update
 
@@ -110,7 +148,7 @@ auth0 plugin update checkmate
 auth0 plugin update --all
 ```
 
-`update checkmate` moves the plugin to the latest version and clears its pin. `update --all` updates every plugin that is not pinned, and prints one line for each plugin:
+`update checkmate` moves the plugin to the latest version and clears its pin. It moves only when the latest version is higher than the installed one. So `1.0.0-beta.1` moves to `1.0.0-beta.2`, and a beta moves to the release with the same numbers, but a release is never moved to a lower prerelease. `update --all` updates every plugin that is not pinned, and prints one line for each plugin:
 
 ```text
  ▸    auth0/checkmate is pinned to 1.0.0 and was skipped. Version 1.1.0 is available: auth0 plugin update checkmate

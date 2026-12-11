@@ -40,8 +40,10 @@ The workflows listen to `main`. If your default branch has another name, change 
 
 The version lives in the `version` field of `plugin.json`. The tag is `v` followed by the version, and the archives carry the version in their names.
 
-- Use `MAJOR.MINOR.PATCH`, without a leading `v`. This is the only form the CLI installs. If a registry lists a version such as `1.0.0-rc.1`, `auth0 plugin install` refuses it, because the version is not in the form `MAJOR.MINOR.PATCH`.
-- The release command and the workflow accept a prerelease such as `1.0.0-rc.1` when you give the exact version, so you can publish one to GitHub for your own testing. They refuse build metadata such as `1.0.0+build.5`, because the tag and the archive names carry the version. The manifest schema accepts both forms.
+- Use `MAJOR.MINOR.PATCH` with an optional prerelease after a hyphen, such as `1.0.0` or `1.0.0-beta.1`, without a leading `v`. Prerelease identifiers are separated by dots and use lowercase letters, digits and hyphens, and numeric identifiers have no leading zeros. The whole version is at most 64 characters.
+- A version with a prerelease is shown to people as a beta, with a tag such as `[beta]`. The version alone decides this, so there is nothing else to set in `plugin.json`.
+- Versions are ordered by semantic version precedence, so `1.0.0-beta.2` is lower than `1.0.0-beta.10`, which is lower than `1.0.0-rc.1`, which is lower than `1.0.0`.
+- The release command and the workflow accept a prerelease such as `1.0.0-rc.1` when you give the exact version. They refuse build metadata such as `1.0.0+build.5`, and so does the CLI everywhere else, because the tag and the archive names carry the version.
 - In the TypeScript project, `package.json` may have a `version` too. If it does, it must match `plugin.json`, and the release command keeps the two in step.
 
 ## Start a release
