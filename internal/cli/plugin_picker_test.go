@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/auth0/auth0-cli/internal/plugins/devlink"
 	"github.com/auth0/auth0-cli/internal/plugins/registry"
 	"github.com/auth0/auth0-cli/internal/plugins/registry/registrytest"
 )
@@ -416,4 +417,29 @@ func TestPickers_NeedATerminal(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestWithLinkedChoices(t *testing.T) {
+	choices := []pluginChoice{
+		{label: "auth0/checkmate  1.0.0", id: "auth0/checkmate"},
+		{label: "auth0/other  2.0.0", id: "auth0/other"},
+	}
+
+	links := map[string]devlink.Link{
+		"auth0/checkmate": {},
+		"auth0/zeta":      {},
+		"auth0/alpha":     {},
+	}
+
+	got := withLinkedChoices(choices, links)
+
+	require.Len(t, got, 4)
+	assert.Equal(t, "auth0/checkmate  1.0.0  (linked)", got[0].label, "a listed plugin that is linked is marked")
+	assert.Equal(t, "auth0/other  2.0.0", got[1].label)
+	assert.Equal(t, "auth0/alpha  (linked)", got[2].label, "a linked plugin that the registry does not list is added, by ID")
+	assert.Equal(t, "auth0/alpha", got[2].id)
+	assert.Equal(t, "auth0/zeta", got[3].id)
+
+	assert.Empty(t, withLinkedChoices(nil, nil), "nothing linked adds nothing")
+	assert.Len(t, withLinkedChoices([]pluginChoice{{label: "a", id: "auth0/a"}}, nil), 1)
 }

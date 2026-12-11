@@ -129,7 +129,7 @@ When you leave out the plugin on these commands, the CLI shows a list to pick fr
 | Command | List shown |
 | --- | --- |
 | `auth0 plugin install` | The plugins in the registry. Installed plugins are marked `(installed)`. |
-| `auth0 plugin info` | The plugins in the registry. |
+| `auth0 plugin info` | The plugins in the registry. Plugins that you linked for development are marked `(linked)`, and a linked plugin that the registry does not list is added. |
 | `auth0 plugin update` without `--all` | The installed plugins. |
 | `auth0 plugin uninstall` | The installed plugins. |
 
