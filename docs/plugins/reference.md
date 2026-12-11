@@ -17,7 +17,7 @@ The manifest is a JSON object for `apiVersion` 1. The commands `plugin dev creat
 | --- | --- | --- |
 | `$schema` | No | A string. The URL of the schema that the manifest was written against. |
 | `id` | Yes | `registry/name`, in lowercase. Each part holds lowercase letters, digits and hyphens, and starts with a letter or a digit. The CLI knows one registry, `auth0`, so the ID is `auth0/<name>`. The name cannot be the name of a core command such as `apps`. |
-| `version` | Yes | `MAJOR.MINOR.PATCH` with an optional prerelease after a hyphen, such as `1.2.0` or `1.2.0-beta.1`, and no leading `v`. Prerelease identifiers are separated by dots and use lowercase letters, digits and hyphens, and numeric identifiers have no leading zeros. Build metadata such as `+build.5` and uppercase letters are refused. The whole version is at most 64 characters. A version with a prerelease is a beta, and the CLI shows it with a tag such as `[beta]`. See [Managing plugins](managing.md#beta-versions). |
+| `version` | Yes | `MAJOR.MINOR.PATCH` with an optional prerelease after a hyphen, such as `1.2.0` or `1.2.0-beta.1`, and no leading `v`. Prerelease identifiers are separated by dots and use lowercase letters, digits and hyphens, and numeric identifiers have no leading zeros. Build metadata such as `+build.5` and uppercase letters are refused. Each of the three numbers has at most 19 digits. The whole version is at most 64 characters. A version with a prerelease is a beta, and the CLI shows it with a tag such as `[beta]`. See [Managing plugins](managing.md#beta-versions). |
 | `apiVersion` | Yes | The integer `1`. |
 | `description` | Yes | One line of 1 to 120 characters, with no line breaks. |
 | `homepage` | No | An HTTPS URL of the home page of the plugin. |
