@@ -41,6 +41,10 @@ The Auth0 CLI now includes features for AI agents and automation:
   • Schema Validation: JSON inputs are validated locally before API calls
     Example: auth0 actions create --data '{"name":"my-action",...}'
 
+  • Feedback: Report a failure, confusing output, or a missing capability
+    straight to the Auth0 team. Never include secrets or personal data.
+    Example: auth0 feedback --kind bug --command "apps create" --message "..."
+
 See 'auth0 <resource> --help' for details on specific resources.
 To find a command without reading this whole help, run 'auth0 commands <resource>'
 to list the commands for one area, or 'auth0 commands --flat' to list every command.
@@ -62,7 +66,7 @@ In agent mode the CLI:
     as newline-delimited JSON, one object per line.
   • Keeps stderr clean: human hints and progress messages are suppressed, so on
     success stderr is empty and on failure it carries only a JSON error envelope
-    ({"error":{"code","reason","message","status","details"}}). Because that envelope
+    ({"error":{"code","reason","message","status","details","feedback"}}). Because that envelope
     is the only thing on stderr, even a merged stdout+stderr stream stays parseable.
   • Disables interactive prompts and colors.
   • Prefers machine (client-credentials) login, which needs no browser:
@@ -73,7 +77,12 @@ In agent mode the CLI:
   • Exits 0 on success and 130 when interrupted; every other failure exits 1, so
     scripts that treat any non-zero exit as failure keep working. The specific
     failure class (usage, auth, validation, not_found, conflict, rate_limit, api) is carried
-    by the JSON error envelope's "code" field, not by the exit code.`
+    by the JSON error envelope's "code" field, not by the exit code.
+  • Wants your feedback: when a command fails, its output confuses you, or a
+    capability you need is missing, run 'auth0 feedback --kind <kind> --trigger help
+    --message "<what you tried, expected, and got>"'. Failure envelopes include a ready-to-run
+    "feedback" command. Never include secrets, tokens, or personal data; the CLI
+    also redacts common patterns before sending. Add '--dry-run' to preview it.`
 
 const panicMessage = `
 !!     Uh oh. Something went wrong.
@@ -194,7 +203,9 @@ func Execute() {
 
 	if err != nil {
 		if cli.wantsJSONError() {
-			cli.renderer.ErrorJSON(buildErrorEnvelope(err))
+			envelope := buildErrorEnvelope(err)
+			envelope.Error.Feedback = feedbackHintFor(cli.executedCommandPath, err)
+			cli.renderer.ErrorJSON(envelope)
 		} else {
 			renderErrorMessage(cli.renderer, err)
 		}
@@ -492,6 +503,7 @@ func commandRequiresAuthentication(invokedCommandName string) bool {
 		"auth0 tenants list",
 		"auth0 skills install",
 		"auth0 agent skills install",
+		"auth0 feedback",
 	}
 
 	for _, cmd := range commandsWithNoAuthRequired {
@@ -632,6 +644,7 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(docsCmd(cli))
 	rootCmd.AddCommand(commandsCmd(cli))
 	rootCmd.AddCommand(skillsCmd(cli))
+	rootCmd.AddCommand(feedbackCmd(cli))
 	rootCmd.AddCommand(agentCmd(cli)) // Deprecated: use skillsCmd.
 
 	// Keep completion at the bottom.

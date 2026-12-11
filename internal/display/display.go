@@ -109,13 +109,15 @@ type ErrorEnvelope struct {
 // structured JSON bag of extra context an agent can act on (for example the
 // field-level validation failures of a rejected `--data` payload, or the "did you
 // mean" candidates for a mistyped command under the "suggestions" key); it is
-// omitted when empty.
+// omitted when empty. Feedback, when set, is a ready-to-run 'auth0 feedback'
+// command an agent can fill in to report the failure to the Auth0 team.
 type ErrorBody struct {
-	Code    string          `json:"code"`
-	Reason  string          `json:"reason,omitempty"`
-	Message string          `json:"message"`
-	Status  int             `json:"status,omitempty"`
-	Details json.RawMessage `json:"details,omitempty"`
+	Code     string          `json:"code"`
+	Reason   string          `json:"reason,omitempty"`
+	Message  string          `json:"message"`
+	Status   int             `json:"status,omitempty"`
+	Details  json.RawMessage `json:"details,omitempty"`
+	Feedback string          `json:"feedback,omitempty"`
 }
 
 // ErrorJSON writes the error envelope as a single compact JSON line to stderr,
