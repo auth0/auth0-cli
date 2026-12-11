@@ -53,18 +53,31 @@ var helperModes = map[string]func(args []string){
 	// Beat <dir> [ignore-term] writes the first beat to <dir>/beat and its process
 	// number to <dir>/ready, then rewrites <dir>/beat every few milliseconds with
 	// a counter. The first beat comes before ready, so a test that stops the
-	// process as soon as it is ready always finds a beat. It ends by itself after a
-	// while, in case a test leaves it behind.
+	// process as soon as it is ready always finds a beat. The counter has a fixed
+	// width and is written over the old one without truncating the file, so that a
+	// reader never sees an empty file, not even when the process is killed in the
+	// middle of a beat. It ends by itself after a while, in case a test leaves it
+	// behind.
 	"beat": func(args []string) {
 		if len(args) > 1 && args[1] == "ignore-term" {
 			ignoreStop()
 		}
 
-		_ = os.WriteFile(filepath.Join(args[0], "beat"), []byte("0"), 0o600)
+		beat, err := os.OpenFile(filepath.Join(args[0], "beat"), os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return
+		}
+
+		defer beat.Close()
+
+		if _, err := beat.WriteAt([]byte(fmt.Sprintf("%08d", 0)), 0); err != nil {
+			return
+		}
+
 		_ = os.WriteFile(filepath.Join(args[0], "ready"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 		for i := 0; i < 1000; i++ {
-			if err := os.WriteFile(filepath.Join(args[0], "beat"), []byte(strconv.Itoa(i)), 0o600); err != nil {
+			if _, err := beat.WriteAt([]byte(fmt.Sprintf("%08d", i)), 0); err != nil {
 				return
 			}
 
