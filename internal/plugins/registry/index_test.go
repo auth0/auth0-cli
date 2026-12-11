@@ -106,6 +106,10 @@ func TestIndexSchema(t *testing.T) {
 			assert.Equal(t, follow(manifest, path), follow(index, path), name)
 		}
 
+		for _, keyword := range []string{"type", "pattern", "maxLength"} {
+			assert.Equal(t, follow(manifest, []any{"properties", "version", keyword}), follow(index, []any{"$defs", "version", keyword}), "version "+keyword)
+		}
+
 		manifestEngines := follow(manifest, []any{"properties", "engines", "properties", "auth0-cli"})
 		indexEngines := follow(index, []any{"$defs", "versionRecord", "properties", "engines", "properties", "auth0-cli"})
 		assert.Equal(t, manifestEngines, indexEngines)
@@ -338,7 +342,11 @@ func TestParseIndex_Invalid(t *testing.T) {
 		{name: "a plugin without an id", mutate: removeValue("plugins", 0, "id"), wantErrs: []string{"plugins[0].id: required field is missing"}},
 		{name: "a plugin id without a registry", mutate: setValue("checkmate", "plugins", 0, "id"), wantErrs: []string{"plugins[0].id:"}},
 		{name: "a version that is not semver", mutate: setValue("1.0", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
-		{name: "a prerelease version", mutate: setValue("1.0.0-beta.1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a prerelease version in uppercase", mutate: setValue("1.0.0-BETA.1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a prerelease version with a leading zero identifier", mutate: setValue("1.0.0-beta.01", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a prerelease version with an empty identifier", mutate: setValue("1.0.0-beta..1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a prerelease version with build metadata", mutate: setValue("1.0.0-beta.1+abc", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a version of 65 characters", mutate: setValue("1.0.0-"+strings.Repeat("a", 59), versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:", "maxLength"}},
 		{name: "a version with build metadata", mutate: setValue("1.0.0+abc", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a linux artifact without libc", mutate: removeValue(versionPath("artifacts", 1, "libc")...), wantErrs: []string{"plugins[0].versions[0].artifacts[1].libc: required field is missing"}},
 		{name: "a macOS artifact with libc", mutate: setValue("glibc", versionPath("artifacts", 0, "libc")...), wantErrs: []string{"plugins[0].versions[0].artifacts[0].libc:"}},
@@ -897,6 +905,8 @@ func TestParseIndex_ContractVectors(t *testing.T) {
 		"invalid-secret-path":       {"does not match pattern"},
 		"permissions-hash-mismatch": {"does not match"},
 		"unsafe-text":               {"does not match pattern", "maxLength"},
+		"invalid-version":           {"does not match pattern"},
+		"version-too-long":          {"maxLength: got 65, want 64"},
 		"text-too-long":             {"maxLength: got 201, want 200"},
 		"optional-mark-in-reason":   {"'not' failed"},
 	}

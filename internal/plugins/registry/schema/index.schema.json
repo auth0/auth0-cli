@@ -113,9 +113,10 @@
       "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
     },
     "version": {
-      "description": "Plugin version as strict semver without a leading v. The registry only lists stable versions, so a prerelease or build suffix is not allowed.",
+      "description": "Plugin version as strict semver without a leading v. It is MAJOR.MINOR.PATCH with an optional prerelease such as 1.0.0-beta.1. Prerelease identifiers use lowercase letters, digits and hyphens, build metadata is not allowed, and the whole version is at most 64 characters. It is the same rule as the version of the manifest.",
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*))*))?$"
     },
     "identifier": {
       "type": "string",
@@ -163,7 +164,7 @@
         },
         "homepage": { "$ref": "#/$defs/httpsURL" },
         "latest": {
-          "description": "Newest version of the plugin.",
+          "description": "The version of the plugin that the registry marks as latest, and that the CLI installs when no version is given. The registry decides it, so it is not always the highest version.",
           "$ref": "#/$defs/version"
         },
         "versions": {
