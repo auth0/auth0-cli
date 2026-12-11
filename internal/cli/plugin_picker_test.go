@@ -443,3 +443,20 @@ func TestWithLinkedChoices(t *testing.T) {
 	assert.Empty(t, withLinkedChoices(nil, nil), "nothing linked adds nothing")
 	assert.Len(t, withLinkedChoices([]pluginChoice{{label: "a", id: "auth0/a"}}, nil), 1)
 }
+
+func TestPickers_ReportAServiceError(t *testing.T) {
+	for _, command := range []string{"install", "info", "update", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			p := newPickerEnv(t)
+			p.Terminal = false
+
+			broken := errors.New("the plugin directory cannot be used")
+			p.cli.plugins = func() (*pluginService, error) { return nil, broken }
+
+			err := p.run("plugin", command)
+
+			require.ErrorIs(t, err, broken, "the error of the service is not hidden behind a missing name")
+			assert.Empty(t, p.offered)
+		})
+	}
+}
