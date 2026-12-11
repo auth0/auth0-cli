@@ -51,7 +51,8 @@ func Seal(record registry.VersionRecord) registry.VersionRecord {
 }
 
 // NewPlugin returns a valid plugin with the given versions, whose latest version
-// is the last one.
+// is the last one. The catalog decides the latest version of a real plugin, so
+// pass the versions in the order that a test needs.
 func NewPlugin(id string, versions ...registry.VersionRecord) registry.Plugin {
 	plugin := registry.Plugin{
 		ID:          id,
