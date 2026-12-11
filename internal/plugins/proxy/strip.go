@@ -19,6 +19,19 @@ const maxJSONDepth = 10000
 // maxJSONDepth.
 var errTooDeep = fmt.Errorf("not valid JSON: nested more than %d levels deep", maxJSONDepth)
 
+// tokenError is the error for a token the decoder could not read. Since Go 1.27
+// the decoder stops at the same depth as maxJSONDepth, before the checks here
+// do, so its depth error becomes errTooDeep and the caller sees one error.
+func tokenError(err error) error {
+	var syntaxErr *json.SyntaxError
+
+	if errors.As(err, &syntaxErr) && strings.Contains(syntaxErr.Error(), "exceeded max depth") {
+		return errTooDeep
+	}
+
+	return fmt.Errorf("not valid JSON: %w", err)
+}
+
 // pathStep is one step of the path from the root of a body to a member: the
 // name of a member, or any item of an array.
 type pathStep struct {
@@ -249,7 +262,7 @@ func stripSecretsCounting(body []byte, policy *Policy) ([]byte, []string, int, e
 	for !done {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("not valid JSON: %w", err)
+			return nil, nil, 0, tokenError(err)
 		}
 
 		switch token := token.(type) {
@@ -382,7 +395,7 @@ func skipValue(decoder *json.Decoder, outer int) error {
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return fmt.Errorf("not valid JSON: %w", err)
+			return tokenError(err)
 		}
 
 		if delim, ok := token.(json.Delim); ok {
