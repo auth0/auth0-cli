@@ -89,6 +89,10 @@ func TestBuildFeedbackNormalizesStructuredFields(t *testing.T) {
 	assert.Equal(t, "create failed for [REDACTED_EMAIL]", result.Message)
 	assert.Equal(t, map[string]int{"email": 1}, result.Redactions)
 	assert.Equal(t, feedbackSchemaVersion, result.SchemaVersion)
+
+	skillResult, err := buildFeedback(feedbackTestRoot(), feedbackInputs{Kind: "docs", Trigger: "skill", Message: "skill guidance was out of date"})
+	require.NoError(t, err)
+	assert.Equal(t, "skill", skillResult.Trigger)
 	assert.NotEmpty(t, result.ID)
 }
 
@@ -117,13 +121,14 @@ func TestFeedbackPropertiesAreDenseAndStructured(t *testing.T) {
 	result, err := buildFeedback(feedbackTestRoot(), validFeedbackInputs())
 	require.NoError(t, err)
 
-	props := feedbackProperties(&cli{}, result)
+	result.Tenant = "acme.us.auth0.com"
+	props := feedbackProperties(&cli{tenant: "acme.us.auth0.com"}, result)
 
 	for _, key := range []string{
 		"feedback_schema_version", "feedback_id", "feedback_kind", "feedback_impact",
 		"feedback_trigger", "feedback_command", "feedback_error_code", "feedback_error_reason",
 		"feedback_message", "feedback_message_length", "feedback_truncated", "feedback_redacted",
-		"feedback_redaction_count", "feedback_redactions", "agent_client", "ci", "interactive",
+		"feedback_redaction_count", "feedback_redactions", "agent_client", "ci", "interactive", "tenant",
 	} {
 		assert.NotEmpty(t, props[key], "property %q must always be set so the Snowflake column is dense", key)
 	}
@@ -132,7 +137,7 @@ func TestFeedbackPropertiesAreDenseAndStructured(t *testing.T) {
 	assert.Equal(t, "none", props["feedback_command"])
 	assert.Equal(t, "false", props["feedback_redacted"])
 	assert.Equal(t, "0", props["feedback_redaction_count"])
-	assert.NotContains(t, props, "tenant", "feedback must not carry the tenant")
+	assert.Equal(t, "acme.us.auth0.com", props["tenant"], "feedback must be attributed to the authenticated tenant")
 }
 
 func TestFeedbackHintFor(t *testing.T) {
@@ -168,6 +173,14 @@ func TestFeedbackHintFor(t *testing.T) {
 		assert.Empty(t, feedbackHintFor("auth0 apps create", errors.New("x")))
 	})
 
+	t.Run("no hint when the failure means there is no valid login", func(t *testing.T) {
+		assert.Empty(t, feedbackHintFor("auth0 apps list", authError{err: errors.New("x"), reason: "not_logged_in"}))
+	})
+
+	t.Run("hint for a 403 from the API, which has a valid login", func(t *testing.T) {
+		assert.NotEmpty(t, feedbackHintFor("auth0 apps list", authError{err: errors.New("x"), reason: "forbidden"}))
+	})
+
 	t.Run("no hint without an error", func(t *testing.T) {
 		assert.Empty(t, feedbackHintFor("auth0 apps create", nil))
 	})
@@ -191,7 +204,7 @@ func TestErrorEnvelopeCarriesFeedbackHint(t *testing.T) {
 
 func TestFeedbackDryRunSendsNothing(t *testing.T) {
 	var stdout bytes.Buffer
-	c := &cli{renderer: &display.Renderer{
+	c := &cli{tenant: "acme.us.auth0.com", renderer: &display.Renderer{
 		MessageWriter: &bytes.Buffer{},
 		ResultWriter:  &stdout,
 		Format:        display.OutputFormatJSON,
@@ -210,10 +223,34 @@ func TestFeedbackDryRunSendsNothing(t *testing.T) {
 	assert.Equal(t, "dry_run", got.Status)
 	assert.Equal(t, "token [REDACTED_JWT] leaked", got.Message)
 	assert.Equal(t, 1, got.Redactions["jwt"])
+	assert.Equal(t, "acme.us.auth0.com", got.Tenant, "the preview shows which tenant the feedback is attributed to")
 }
 
-func TestFeedbackRequiresNoAuthentication(t *testing.T) {
-	assert.False(t, commandRequiresAuthentication("auth0 feedback"))
+func TestFeedbackRequiresAuthentication(t *testing.T) {
+	assert.True(t, commandRequiresAuthentication("auth0 feedback"), "anonymous feedback is not accepted")
+
+	t.Run("refuses to build or send without a tenant", func(t *testing.T) {
+		c := &cli{renderer: &display.Renderer{MessageWriter: &bytes.Buffer{}, ResultWriter: &bytes.Buffer{}}}
+		inputs := validFeedbackInputs()
+		inputs.DryRun = true
+
+		err := runFeedback(t.Context(), c, feedbackTestRoot(), inputs)
+
+		require.Error(t, err)
+		assert.Equal(t, "auth", errorClass(err))
+		assert.Equal(t, "not_logged_in", errorReason(err))
+	})
+}
+
+func TestFeedbackIdentity(t *testing.T) {
+	c := &cli{tenant: "acme.us.auth0.com"}
+	c.Config.InstallID = "install-123"
+	assert.Equal(t, "install-123", feedbackIdentity(c))
+
+	// Env auth mode never reads the config, so there is no install ID to reuse.
+	t.Setenv(authModeEnvVar, authModeEnv)
+	envAuth := &cli{tenant: "acme.us.auth0.com"}
+	assert.Equal(t, "tenant:acme.us.auth0.com", feedbackIdentity(envAuth))
 }
 
 func TestAgentModeHelpMentionsFeedback(t *testing.T) {

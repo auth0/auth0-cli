@@ -40,8 +40,9 @@ var (
 
 	// Triggers: what prompted the feedback. "error" is set by the
 	// ready-to-run hint in the JSON error envelope, which measures whether that
-	// nudge works; "help" by the agent-mode help text; "manual" otherwise.
-	feedbackTriggers = []string{"manual", "error", "help"}
+	// nudge works; "help" by the agent-mode help text; "skill" by the Auth0
+	// agent skill's guidance; "manual" otherwise.
+	feedbackTriggers = []string{"manual", "error", "help", "skill"}
 
 	// Error codes mirror the coarse classes errorClass can return.
 	feedbackErrorCodes = []string{"usage", "auth", "validation", "not_found", "conflict", "rate_limit", "api", "network", "unknown"}
@@ -127,6 +128,7 @@ type feedbackResult struct {
 	Status        string         `json:"status"`
 	ID            string         `json:"id"`
 	SchemaVersion string         `json:"schema_version"`
+	Tenant        string         `json:"tenant"`
 	Kind          string         `json:"kind"`
 	Impact        string         `json:"impact,omitempty"`
 	Trigger       string         `json:"trigger"`
@@ -148,6 +150,7 @@ func (r *feedbackResult) KeyValues() [][]string {
 	kvs := [][]string{
 		{"STATUS", r.Status},
 		{"ID", r.ID},
+		{"TENANT", r.Tenant},
 		{"KIND", r.Kind},
 	}
 	for _, kv := range [][]string{
@@ -181,6 +184,8 @@ func feedbackCmd(cli *cli) *cobra.Command {
 			"redacts common patterns (emails, JWTs, bearer tokens, API keys, client secrets, IP addresses, " +
 			"phone numbers, card numbers, home-directory paths and URL query strings) and reports what it removed. " +
 			"Use '--dry-run' to see the exact payload without sending it.\n\n" +
+			"Requires an authenticated tenant (run 'auth0 login' first). Feedback is attributed to that tenant " +
+			"so the Auth0 team can follow up; anonymous feedback is not accepted.\n\n" +
 			"Feedback is sent through the CLI's usage analytics and respects the same opt-out: " +
 			"it is disabled when AUTH0_CLI_ANALYTICS=false.",
 		Example: `  auth0 feedback --kind bug --impact blocked --command "apps create" --error-code validation \
@@ -210,10 +215,20 @@ func feedbackCmd(cli *cli) *cobra.Command {
 }
 
 func runFeedback(ctx context.Context, cli *cli, root *cobra.Command, inputs feedbackInputs) error {
+	// The command sits behind the root auth gate; this guard keeps feedback from
+	// ever being built, previewed or sent without an authenticated tenant.
+	if strings.TrimSpace(cli.tenant) == "" {
+		return authError{
+			err:    errors.New("feedback requires an authenticated tenant: run 'auth0 login' first"),
+			reason: "not_logged_in",
+		}
+	}
+
 	result, err := buildFeedback(root, inputs)
 	if err != nil {
 		return err
 	}
+	result.Tenant = cli.tenant
 
 	if inputs.DryRun {
 		result.Status = "dry_run"
@@ -332,9 +347,9 @@ func canonicalFeedbackCommand(root *cobra.Command, raw string) (string, error) {
 	return found.CommandPath(), nil
 }
 
-// feedbackProperties builds the Heap event properties. The invocation context
-// (agent client, CI, interactivity) is the same set command-run events carry, so
-// feedback can be joined to usage without sending anything new about the user.
+// feedbackProperties builds the Heap event properties. The tenant and invocation
+// context (agent client, CI, interactivity) use the same keys as command-run
+// events, so feedback joins to usage and to the customer that owns the tenant.
 //
 // Every property is always present (absent values are "none") and, apart from
 // feedback_message, drawn from a closed or shape-checked set, so the Heap Connect
@@ -347,6 +362,7 @@ func feedbackProperties(cli *cli, result *feedbackResult) map[string]string {
 	}
 
 	return mergeProperties(contextTrackingProperties(cli), map[string]string{
+		"tenant":                   result.Tenant,
 		"feedback_schema_version":  result.SchemaVersion,
 		"feedback_id":              result.ID,
 		"feedback_kind":            result.Kind,
@@ -364,14 +380,14 @@ func feedbackProperties(cli *cli, result *feedbackResult) map[string]string {
 	})
 }
 
-// feedbackIdentity reuses the install ID that command-run events use. When there
-// is none (env auth, or no config yet), a random per-submission ID is used rather
-// than anything derived from the machine or user.
+// feedbackIdentity reuses the install ID that command-run events use. Env auth
+// mode has no install ID (it never reads the config file), so it falls back to
+// the authenticated tenant; feedback is never sent without one.
 func feedbackIdentity(cli *cli) string {
 	if id := resolveInstallIDForTracking(cli); id != "" {
 		return id
 	}
-	return "anonymous-" + uuid.NewString()
+	return "tenant:" + cli.tenant
 }
 
 // feedbackHintFor returns a ready-to-run 'auth0 feedback' command for the JSON
@@ -382,6 +398,12 @@ func feedbackHintFor(commandPath string, err error) string {
 		return ""
 	}
 	if strings.HasPrefix(commandPath, "auth0 feedback") {
+		return ""
+	}
+	// Feedback requires a valid login, so don't suggest it for failures that mean
+	// there isn't one; it would fail the same way. A 403 ("forbidden") comes from
+	// the API with a valid token, so it still gets the hint.
+	if errorClass(err) == "auth" && errorReason(err) != "forbidden" {
 		return ""
 	}
 

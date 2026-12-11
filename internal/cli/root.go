@@ -503,7 +503,6 @@ func commandRequiresAuthentication(invokedCommandName string) bool {
 		"auth0 tenants list",
 		"auth0 skills install",
 		"auth0 agent skills install",
-		"auth0 feedback",
 	}
 
 	for _, cmd := range commandsWithNoAuthRequired {

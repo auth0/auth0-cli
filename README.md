@@ -423,7 +423,7 @@ auth0 feedback --kind bug --impact blocked --command "apps create" --error-code 
   --message "apps create --data rejected a valid callbacks array; expected it to accept a list of URLs"
 ```
 
-In agent mode, failure envelopes carry a ready-to-run `feedback` command pre-filled with the failing command and error code. Everything except `--message` is a closed set (`--kind`, `--impact`, `--error-code`, `--trigger`) or a validated command path. Before sending, the CLI redacts common secrets and personal data (emails, JWTs, bearer tokens, API keys, client secrets, IP addresses, phone and card numbers, home-directory paths, URL query strings) and reports what it removed; `--dry-run` prints the exact payload without sending it. Feedback goes through usage analytics and is disabled when `AUTH0_CLI_ANALYTICS=false`.
+In agent mode, failure envelopes carry a ready-to-run `feedback` command pre-filled with the failing command and error code. Everything except `--message` is a closed set (`--kind`, `--impact`, `--error-code`, `--trigger`) or a validated command path. Before sending, the CLI redacts common secrets and personal data (emails, JWTs, bearer tokens, API keys, client secrets, IP addresses, phone and card numbers, home-directory paths, URL query strings) and reports what it removed; `--dry-run` prints the exact payload without sending it. Feedback requires an authenticated tenant (`auth0 login` or env auth) and is attributed to it, so the Auth0 team can follow up; anonymous feedback is not accepted. It goes through usage analytics and is disabled when `AUTH0_CLI_ANALYTICS=false`.
 
 ### Authentication without the keychain or a writable config (sandboxes and CI)
 
@@ -489,7 +489,7 @@ Usage data points are collected during use of this CLI. This includes the CLI ve
 
 Auth0 uses this data to understand how the tool is used, to prioritize the features, enhancements and fixes that matter most to our users, and to attribute usage to a tenant for support and product purposes.
 
-Feedback sent with `auth0 feedback` is collected the same way: the redacted message and its structured fields, plus the same version, operating system and invoker context. It does not include the tenant domain.
+Feedback sent with `auth0 feedback` is collected the same way: the redacted message and its structured fields, plus the same version, operating system, invoker context, and the domain of the authenticated tenant.
 
 To **opt-out** of this collection, set the `AUTH0_CLI_ANALYTICS` environment variable to `false`. This also disables `auth0 feedback`.
 

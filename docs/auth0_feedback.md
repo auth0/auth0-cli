@@ -10,6 +10,8 @@ Built for AI agents as well as people: if a command failed unexpectedly, its out
 
 Never include secrets, tokens, passwords, or personal data. Before anything is sent, the CLI redacts common patterns (emails, JWTs, bearer tokens, API keys, client secrets, IP addresses, phone numbers, card numbers, home-directory paths and URL query strings) and reports what it removed. Use '--dry-run' to see the exact payload without sending it.
 
+Requires an authenticated tenant (run 'auth0 login' first). Feedback is attributed to that tenant so the Auth0 team can follow up; anonymous feedback is not accepted.
+
 Feedback is sent through the CLI's usage analytics and respects the same opt-out: it is disabled when AUTH0_CLI_ANALYTICS=false.
 
 ## Usage
@@ -40,7 +42,7 @@ auth0 feedback [flags]
       --json-compact          Output in compact json format.
   -k, --kind string           Category of the feedback: bug, confusing, missing-feature, docs, praise, other.
   -m, --message string        What you were trying to do, what you expected, and what happened (10-1000 characters). Do not include secrets, tokens, or personal data; common patterns are redacted before sending.
-      --trigger string        What prompted this feedback: manual, error, help. (default "manual")
+      --trigger string        What prompted this feedback: manual, error, help, skill. (default "manual")
 ```
 
 
