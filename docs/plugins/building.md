@@ -91,7 +91,7 @@ Windows keeps some names for devices. A name such as `con`, `prn`, `aux`, `nul`,
 | `--author` | none, required | The team or person that owns the plugin. It becomes `owner.team` in `plugin.json`. |
 | `--bugs` | none, required | An HTTPS URL where people report problems. It becomes `owner.bugs`. |
 | `--id` | `auth0/<name>` | The plugin ID. The CLI knows one registry, `auth0`, so the ID must be `auth0/` followed by the name. Another value is refused. |
-| `--version` | `0.1.0` | The first version, as `MAJOR.MINOR.PATCH`. |
+| `--version` | `0.1.0` | The first version, as `MAJOR.MINOR.PATCH` with an optional prerelease such as `-beta.1`. |
 | `--description` | `A plugin for the Auth0 CLI` | One line, up to 120 characters. |
 | `--command` | the name of the plugin | The name of the first command. When it equals the plugin name, it runs as `auth0 <name>`. Otherwise it runs as `auth0 <name> <command>`. |
 | `--command-description` | the plugin description | What the first command does. |

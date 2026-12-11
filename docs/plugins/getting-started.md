@@ -28,6 +28,8 @@ auth0 plugin search
   auth0/checkmate   1.0.0    no         Run a tenant security audit
 ```
 
+A plugin whose version is a prerelease shows a tag next to it, such as `1.0.0-beta.1 [beta]`. See [Beta versions](managing.md#beta-versions).
+
 Add a word to filter the list. The word is matched against the plugin ID and the description, and the case does not matter:
 
 ```bash
@@ -67,6 +69,8 @@ This is the output in a terminal that is 80 columns wide. The values wrap at the
 ```bash
 auth0 plugin install checkmate
 ```
+
+In a terminal, you can leave out the name and pick the plugin from a list instead.
 
 The CLI checks the registry, shows you what the plugin asks for on the consent screen (the list of permissions that you approve or decline), and downloads the plugin only after you agree:
 

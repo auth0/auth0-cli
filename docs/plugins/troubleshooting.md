@@ -113,9 +113,10 @@ These errors have a reason:
 
 | Reason | What it means | What to do |
 | --- | --- | --- |
-| `plugin_reference` | The plugin name or version is not valid. | Names use lowercase letters, digits and hyphens, and start with a letter or digit. A version has the form `MAJOR.MINOR.PATCH`. To install an exact version, use `auth0 plugin install name@version`. |
+| `plugin_reference` | The plugin name or version is not valid. | Names use lowercase letters, digits and hyphens, and start with a letter or digit. A version has the form `MAJOR.MINOR.PATCH`, with an optional prerelease such as `-beta.1`. Build metadata, uppercase letters and a leading `v` are refused. To install an exact version, use `auth0 plugin install name@version`. |
 | `plugin_name_reserved` | The plugin has the name of a core command. | The plugin cannot be installed under that name. The message says `auth0 already has a command named "<name>". Plugin names cannot shadow core commands`. |
 | `plugin_not_installed` | `update`, `uninstall` or `approve` named a plugin that is not installed. | Install it first, or check the spelling. The message lists the installed plugins, or says that none are installed. |
+| `missing_required_args` | `plugin install`, `plugin info` or `plugin uninstall` was run without a plugin where no list can be shown: there is no terminal, `--no-input` is set, or the CLI is in agent mode. | Give the name or ID of the plugin. `auth0 plugin search` lists the plugins of the registry and `auth0 plugin list` the installed ones. |
 | `plugin_update_target` | `plugin update` was run with no name and without `--all`. | Give one name, or use `--all`. |
 | `plugin_no_tenant` | `approve` has no tenant to approve the plugin for. | Pass `--tenant <tenant>`, or log in with `auth0 login`. |
 | `interactive_approval_required` | `approve` ran where nobody can answer: in agent mode, with `--no-input`, or without a terminal. The message is `only a person can approve a plugin. Run this in a terminal:` followed by the `auth0 plugin approve` command to run. Nothing was approved, and no consent screen was shown. | Run the command from the message in a terminal. |
