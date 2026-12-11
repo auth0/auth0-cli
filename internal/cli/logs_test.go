@@ -154,6 +154,48 @@ API Operation              Update branding settings                             
 
 		assert.Equal(t, "log_id:[354234 TO *] AND (type:f)", request.URL.Query().Get("q"))
 	})
+
+	t.Run("it shows a single new log when the tail started with no logs", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		logsAPI := mock.NewMockLogAPI(ctrl)
+		gomock.InOrder(
+			logsAPI.EXPECT().
+				List(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return([]*management.Log{}, nil),
+			logsAPI.EXPECT().
+				List(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return([]*management.Log{
+					{
+						ID:          auth0.String("354234"),
+						LogID:       auth0.String("354234"),
+						Type:        auth0.String("sapi"),
+						Description: auth0.String("Update branding settings"),
+					},
+				}, nil),
+			logsAPI.EXPECT().
+				List(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(nil, fmt.Errorf("generic error")),
+		)
+
+		result := &syncBuffer{}
+		cli := &cli{
+			renderer: &display.Renderer{
+				Tenant:        "auth0-cli-tests.eu.auth0.com",
+				MessageWriter: &syncBuffer{},
+				ResultWriter:  result,
+			},
+			api: &auth0.API{Log: logsAPI},
+		}
+
+		cmd := tailLogsCmd(cli)
+		cmd.SetArgs([]string{"--filter", "user_id:123"})
+		err := cmd.Execute()
+
+		assert.NoError(t, err)
+		assert.Contains(t, result.buf.String(), "Update branding settings")
+	})
 }
 
 func TestTailLogsQuery(t *testing.T) {
