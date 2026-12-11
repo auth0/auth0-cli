@@ -547,7 +547,6 @@ var trickyStrings = []string{
 	"delete\x7f",
 	"unicode é世界😀",
 	"separators\u2028\u2029",
-	"invalid utf8 \xff\xfe end",
 }
 
 func TestAppendJSONString(t *testing.T) {
@@ -556,6 +555,13 @@ func TestAppendJSONString(t *testing.T) {
 			assert.Equal(t, string(encodeWithoutHTMLEscaping(t, value)), string(appendJSONString(nil, value)))
 		})
 	}
+
+	// The consent hash needs one form for invalid UTF-8 that does not depend on
+	// the Go version: every bad byte is the escape \ufffd. Go 1.27 writes the
+	// replacement character itself in encoding/json, so this is not compared to it.
+	t.Run("escapes every invalid byte as the replacement character", func(t *testing.T) {
+		assert.Equal(t, `"invalid utf8 \ufffd\ufffd end"`, string(appendJSONString(nil, "invalid utf8 \xff\xfe end")))
+	})
 }
 
 func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
@@ -570,7 +576,7 @@ func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
 						{Name: "read:users", Reason: trickyStrings[9]},
 					},
 					Hosts: []HostPermission{{Host: "example.com", Reason: trickyStrings[4]}},
-					Files: []FilePermission{{Path: trickyStrings[10], Access: FileAccessWrite, Reason: trickyStrings[11]}},
+					Files: []FilePermission{{Path: trickyStrings[10], Access: FileAccessWrite, Reason: trickyStrings[9]}},
 					Env:   []EnvPermission{{Name: "HOME", Reason: trickyStrings[6]}},
 				},
 			},
