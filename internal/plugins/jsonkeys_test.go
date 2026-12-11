@@ -60,11 +60,11 @@ func TestRejectDuplicateKeys_MalformedInput(t *testing.T) {
 		})
 	}
 
-	t.Run("a very deeply nested document does not overflow the stack", func(t *testing.T) {
+	t.Run("a very deeply nested document is refused without overflowing the stack", func(t *testing.T) {
 		depth := 2_000_000
 		data := strings.Repeat("[", depth) + strings.Repeat("]", depth)
 
-		assert.NotPanics(t, func() { assert.NoError(t, RejectDuplicateKeys([]byte(data))) })
+		assert.NotPanics(t, func() { assert.Error(t, RejectDuplicateKeys([]byte(data))) })
 	})
 }
 
