@@ -57,7 +57,7 @@ deps: ## Download dependencies
 
 $(GO_BIN)/golangci-lint:
 	${call print, "Installing golangci-lint"}
-	@go install -v github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+	@go install -v github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
 $(GO_BIN)/govulncheck:
 	${call print, "Installing go vulnerability checker"}
