@@ -133,7 +133,7 @@ func (e *entry) validate(id string) error {
 	switch {
 	case e == nil:
 		return errors.New("the entry is empty")
-	case !idPattern.MatchString(id):
+	case plugins.ValidateID(id) != nil:
 		return errors.New("the key is not a plugin ID in the form registry/name")
 	case e.Registry+"/"+e.Name != id:
 		return errors.New("registry and name do not match the key")

@@ -46,6 +46,8 @@ func TestParsePinsRejectsMalformedEntries(t *testing.T) {
 		{name: "missing @", value: id + hashA},
 		{name: "name without registry", value: "checkmate@" + hashA},
 		{name: "uppercase ID", value: "Auth0/checkmate@" + hashA},
+		{name: "ID that is a device name on Windows", value: "auth0/con@" + hashA},
+		{name: "ID with a registry that is a device name on Windows", value: "com1/checkmate@" + hashA},
 		{name: "truncated hash", value: id + "@" + hashA[:len(hashA)-1]},
 		{name: "no hash prefix", value: id + "@" + hashA[len("sha256:"):]},
 		{name: "trailing comma", value: id + "@" + hashA + ",", entry: `""`},
