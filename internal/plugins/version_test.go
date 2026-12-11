@@ -319,7 +319,8 @@ func TestPluginVersion_Tag(t *testing.T) {
 
 	t.Run("text that is not a plugin version has no tag", func(t *testing.T) {
 		assert.Empty(t, VersionTag("1.0.0-BETA.1"))
-		assert.Equal(t, "stable", VersionStability("not a version"))
+		assert.Empty(t, VersionStability("not a version"))
+		assert.Empty(t, VersionStability(""))
 	})
 }
 
