@@ -1,0 +1,70 @@
+import { CheckError, UsageError } from "../lib/errors";
+import { parseFlags } from "../lib/flags";
+import { collect } from "../lib/paginate";
+import type { Command } from "./types";
+
+// This is the sample command. To add your own, copy this file, change the name,
+// the help and the code in run, add it to commands/index.ts, and add the command
+// to plugin.json with the scopes it needs.
+export const clients: Command = {
+  name: "__COMMAND__",
+  help: "List the clients of the tenant and check their names",
+
+  // It lists the clients, and fails the check when two clients have the same
+  // name. It needs the read:clients scope, which plugin.json declares for the
+  // command.
+  //
+  // Its exit codes are listed under exitCodes in plugin.json: 1 when the command
+  // fails, 2 when the input is not valid and 3 when the check finds a problem. The
+  // CLI passes them on, so a script that runs `auth0` sees them.
+  async run({ args, out, signal, client }) {
+    // The default is the one under flags in plugin.json. The CLI shows it in its
+    // help but does not apply it, so the plugin has to.
+    const { values } = parseFlags(args, { format: { type: "string", default: "table" } });
+    const format = values.format;
+
+    // The CLI shows the allowed values in its help but does not check them, so
+    // the plugin does.
+    if (format !== "table" && format !== "json") {
+      throw new UsageError(`--format must be table or json, not "${format}"`);
+    }
+
+    // Ask only for the two fields the command prints. The result is a page that
+    // walks every page when it is iterated.
+    const page = await client().clients.list(
+      { fields: "client_id,name", include_fields: true, per_page: 50 },
+      { abortSignal: signal },
+    );
+    const items = await collect(page);
+
+    // The result is printed before the check, so it is there even when the check
+    // fails.
+    if (out.json || format === "json") {
+      out.printJson(items);
+    } else if (items.length === 0) {
+      out.note("No clients found.");
+    } else {
+      out.printTable(
+        ["CLIENT ID", "NAME"],
+        items.map((c) => [c.client_id ?? "", c.name ?? ""]),
+      );
+    }
+
+    const repeated = repeatedNames(items.map((c) => c.name ?? ""));
+    if (repeated.length > 0) {
+      throw new CheckError(`check failed: these client names are used more than once: ${repeated.join(", ")}`);
+    }
+  },
+};
+
+/** Returns the names that appear more than once, quoted and sorted. */
+function repeatedNames(names: string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const name of names) {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts]
+    .filter(([, count]) => count > 1)
+    .map(([name]) => JSON.stringify(name))
+    .sort();
+}
