@@ -1446,3 +1446,29 @@ func TestStabilityLine(t *testing.T) {
 		assert.NotContains(t, out.String(), "Stability")
 	})
 }
+
+func TestUpdateScreenNamesNestedCommandsByTheirFullName(t *testing.T) {
+	permissions := plugins.Permissions{Scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: "List the clients"}}}
+	oldCommands := []plugins.ConsentCommand{{Name: "checkmate"}, {Name: "scan"}, {Name: "report show"}}
+	oldHash := plugins.ConsentHash(plugins.NormalizePermissions(permissions), oldCommands)
+
+	updated := approvals.Request{
+		ID:      id,
+		Version: "1.1.0",
+		Old:     &permissions,
+		New:     permissions,
+
+		OldCommands: oldCommands,
+		NewCommands: []plugins.ConsentCommand{{Name: "checkmate"}, {Name: "scan"}, {Name: "scan secrets", Interactive: true}, {Name: "export all json"}},
+	}
+
+	c, _, out := newConsenter(t, person, "n")
+	require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, oldHash))
+
+	require.ErrorIs(t, c.Ask(t.Context(), updated), approvals.ErrDeclined)
+	assert.Equal(t, "\nauth0/checkmate 1.1.0 asks for different permissions on tenant acme.us.auth0.com\n\n"+
+		updateItem("Added", "command", "scan secrets", "(interactive)", "")+
+		updateItem("Added", "command", "export all json", "(not interactive)", "")+
+		updateItem("Removed", "command", "report show", "", "")+
+		"\n"+notEnforced, out.String())
+}
