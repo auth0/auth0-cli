@@ -32,10 +32,18 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
+	return newFixtureWithKeys(t, registrytest.KeyMLDSA44)
+}
+
+// newFixtureWithKeys is like newFixture, with a repository that signs with keys of
+// the given type.
+func newFixtureWithKeys(t *testing.T, keyType registrytest.KeyType) *fixture {
+	t.Helper()
+
 	f := &fixture{
 		t:      t,
 		server: registrytest.NewServer(t),
-		repo:   registrytest.NewRepo(t),
+		repo:   registrytest.NewRepoWithKeys(t, keyType),
 		dir:    filepath.Join(t.TempDir(), "registries", "auth0"),
 	}
 

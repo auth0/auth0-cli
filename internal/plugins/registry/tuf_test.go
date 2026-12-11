@@ -124,6 +124,36 @@ func TestTUF_SigningKeyRotation(t *testing.T) {
 	})
 }
 
+func TestTUF_KeyTypes(t *testing.T) {
+	tests := []struct {
+		name    string
+		keyType registrytest.KeyType
+	}{
+		{name: "ML-DSA-44, the keys of the production registry", keyType: registrytest.KeyMLDSA44},
+		{name: "Ed25519, because the client trusts the types that the root declares", keyType: registrytest.KeyEd25519},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixtureWithKeys(t, test.keyType)
+			client := refreshedAt(t, f, tufBase)
+
+			f.repo.RotateKey(registrytest.RoleRoot)
+			f.repo.RotateKey(registrytest.RoleTargets)
+			f.repo.RotateKey(registrytest.RoleSnapshot)
+			f.repo.RotateKey(registrytest.RoleTimestamp)
+			f.publish(f.builder().SetVersion(2))
+
+			index, err := client.Refresh(context.Background())
+			require.NoError(t, err, "the client that only knew the first root follows the rotation")
+			assert.Equal(t, 2, index.Version)
+
+			_, _, err = client.Load(t.Context())
+			require.NoError(t, err, "the cache verifies through the chain of roots")
+		})
+	}
+}
+
 func TestTUF_RootChain(t *testing.T) {
 	f := newFixture(t)
 	f.repo.RotateKey(registrytest.RoleRoot)
