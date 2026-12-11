@@ -576,6 +576,7 @@ func renderFirst(tenant string, req Request, width int) string {
 	}
 
 	s.line("Interactive", interactive)
+	s.stability(req)
 	s.footer()
 
 	return s.text.String()
@@ -599,9 +600,19 @@ func renderChange(tenant string, req Request, width int) string {
 	s.changes(req)
 
 	s.text.WriteString("\n")
+	s.stability(req)
 	s.footer()
 
 	return s.text.String()
+}
+
+// stability adds the line that tells a prerelease from a release, and adds
+// nothing for a stable version. The line is information, not a question: it does
+// not change what the person is asked to approve.
+func (s *screen) stability(req Request) {
+	if tag := plugins.VersionTag(req.Version); tag != "" {
+		s.line("Stability", tag+", not a stable release")
+	}
 }
 
 // showsChange reports whether the screen of an update has anything to show.

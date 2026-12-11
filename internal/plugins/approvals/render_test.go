@@ -1393,3 +1393,56 @@ func TestPromptNamesSecretPathsOnlyWhenTheExactViewHasThem(t *testing.T) {
 
 	assert.Equal(t, []string{promptWithD}, prompter.prompts, "the secret paths did not change, so the exact view does not list them")
 }
+
+func TestStabilityLine(t *testing.T) {
+	scopes := plugins.Permissions{Scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: "List the clients"}}}
+	commands := []plugins.ConsentCommand{{Name: "checkmate"}}
+
+	t.Run("the first screen names the stability of a prerelease", func(t *testing.T) {
+		tests := []struct {
+			version string
+			want    string
+		}{
+			{"1.0.0-beta.1", "Stability  beta, not a stable release\n"},
+			{"1.0.0-rc.2", "Stability  rc, not a stable release\n"},
+			{"1.0.0-0", "Stability  prerelease, not a stable release\n"},
+		}
+
+		for _, test := range tests {
+			c, _, out := newConsenter(t, person, "n")
+
+			require.ErrorIs(t, c.Ask(t.Context(), approvals.Request{ID: id, Version: test.version, New: scopes, NewCommands: commands}), approvals.ErrDeclined)
+			assert.Equal(t, firstHeader+
+				"Auth0 API scopes\n"+item("read:clients", "", "List the clients")+
+				"\nInteractive  no\n\n"+test.want+firstFooter, out.String(), test.version)
+		}
+	})
+
+	t.Run("the first screen of a release has no stability line", func(t *testing.T) {
+		c, _, out := newConsenter(t, person, "n")
+
+		require.ErrorIs(t, c.Ask(t.Context(), approvals.Request{ID: id, Version: "1.0.0", New: scopes, NewCommands: commands}), approvals.ErrDeclined)
+		assert.NotContains(t, out.String(), "Stability")
+	})
+
+	t.Run("the screen of an update names the stability of a prerelease", func(t *testing.T) {
+		old := plugins.Permissions{}
+		oldHash := plugins.ConsentHash(plugins.NormalizePermissions(old), commands)
+
+		c, _, out := newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, oldHash))
+
+		request := approvals.Request{ID: id, Version: "1.1.0-beta.2", Old: &old, OldCommands: commands, New: scopes, NewCommands: commands}
+		require.ErrorIs(t, c.Ask(t.Context(), request), approvals.ErrDeclined)
+		assert.Equal(t, "\nauth0/checkmate 1.1.0-beta.2 asks for different permissions on tenant acme.us.auth0.com\n\n"+
+			updateItem("Added", "scope", "read:clients", "", "List the clients")+
+			"\nStability  beta, not a stable release\n\n"+notEnforced, out.String())
+
+		c, _, out = newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, oldHash))
+
+		request.Version = "1.1.0"
+		require.ErrorIs(t, c.Ask(t.Context(), request), approvals.ErrDeclined)
+		assert.NotContains(t, out.String(), "Stability")
+	})
+}
