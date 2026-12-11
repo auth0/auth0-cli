@@ -400,6 +400,39 @@ func TestPluginHintLine(t *testing.T) {
 			installed: "1.0.0",
 		},
 		{
+			name:      "a newer beta",
+			index:     index("1.0.0-beta.2", nil, record("1.0.0-beta.1"), record("1.0.0-beta.2")),
+			installed: "1.0.0-beta.1",
+			want:      "checkmate 1.0.0-beta.2 is available. Run: auth0 plugin update checkmate",
+		},
+		{
+			name:      "a beta that is newer by number, not by text",
+			index:     index("1.0.0-beta.10", nil, record("1.0.0-beta.2"), record("1.0.0-beta.10")),
+			installed: "1.0.0-beta.2",
+			want:      "checkmate 1.0.0-beta.10 is available. Run: auth0 plugin update checkmate",
+		},
+		{
+			name:      "the release of an installed beta",
+			index:     index("1.0.0", nil, record("1.0.0-beta.2"), record("1.0.0")),
+			installed: "1.0.0-beta.2",
+			want:      "checkmate 1.0.0 is available. Run: auth0 plugin update checkmate",
+		},
+		{
+			name:      "a prerelease that is lower than the installed release",
+			index:     index("1.0.0-rc.1", nil, record("1.0.0"), record("1.0.0-rc.1")),
+			installed: "1.0.0",
+		},
+		{
+			name:      "the same beta",
+			index:     index("1.0.0-beta.1", nil, record("1.0.0-beta.1")),
+			installed: "1.0.0-beta.1",
+		},
+		{
+			name:      "a version in uppercase",
+			index:     index("1.1.0-BETA.1", nil, record("1.1.0-BETA.1")),
+			installed: "1.0.0",
+		},
+		{
 			name:      "an installed version that is newer than the latest",
 			index:     index("1.0.0", nil, record("1.0.0")),
 			installed: "1.2.0",

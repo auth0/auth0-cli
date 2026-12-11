@@ -180,9 +180,9 @@ func newerRunnableVersion(index *registry.Index, cliVersion, id, installed strin
 		return ""
 	}
 
-	newest, _ := plugins.ParseVersion(latest)
-
-	if current, valid := plugins.ParseVersion(installed); !valid || newest.Compare(current) <= 0 {
+	// A version that is not a plugin version sorts below every version, so an
+	// installed one that is not valid never gets a hint.
+	if _, valid := plugins.ParsePluginVersion(installed); !valid || plugins.ComparePluginVersions(latest, installed) <= 0 {
 		return ""
 	}
 
@@ -200,8 +200,7 @@ func runnableLatest(index *registry.Index, cliVersion, id string) (string, bool)
 		return "", false
 	}
 
-	latest, valid := plugins.ParseVersion(listed.Latest)
-	if !valid || latest.String() != listed.Latest {
+	if _, valid := plugins.ParsePluginVersion(listed.Latest); !valid {
 		return "", false
 	}
 
