@@ -210,31 +210,53 @@ func listPluginCmd(cli *cli) *cobra.Command {
 
 func infoPluginCmd(cli *cli) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "info <plugin>",
-		Args:  cobra.ExactArgs(1),
+		Use:   "info [plugin]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Show what a plugin is and what it asks to do",
 		Long: "Show the owner, requirements, platforms, permissions and versions of a plugin, whether it is installed, and the tenants where it is approved. " +
 			"It also shows the secret fields that the plugin asks to read, the fields that the registry removes from responses, and the commands of the plugin.\n\n" +
 			"The exit codes of each command come from the plugin.json of the installed copy, so they are shown when the shown version is installed.\n\n" +
-			"The plugin can be given as `name`, `auth0/name` or `name@version`. Without a version, the latest one is shown.",
+			"The plugin can be given as `name`, `auth0/name` or `name@version`. Without a version, the latest one is shown. " +
+			"In a terminal, leaving the plugin out shows a list of the plugins in the registry to choose from.",
 		Example: `  auth0 plugin info checkmate
   auth0 plugin info auth0/checkmate
   auth0 plugin info checkmate@1.0.0
   auth0 plugin info checkmate --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ref, err := parsePluginRef(args[0])
-			if err != nil {
-				return validationError{err: err, reason: "plugin_reference"}
+			var ref pluginRef
+
+			if len(args) == 1 {
+				var err error
+				if ref, err = parsePluginRef(args[0]); err != nil {
+					return validationError{err: err, reason: "plugin_reference"}
+				}
 			}
 
 			svc, err := cli.getPlugins()
 			if err != nil {
+				if len(args) == 0 {
+					return missingPluginError("auth0 plugin info checkmate", needsSearch)
+				}
+
 				return err
+			}
+
+			if len(args) == 0 && !svc.canPick(cmd, cli) {
+				return missingPluginError("auth0 plugin info checkmate", needsSearch)
 			}
 
 			index, err := loadPluginIndex(cmd.Context(), cli, svc)
 			if err != nil {
 				return err
+			}
+
+			if len(args) == 0 {
+				picked, ok, err := pickInfoPlugin(cli, svc, index)
+				if err != nil || !ok {
+					return err
+				}
+
+				ref = picked
 			}
 
 			view, err := buildPluginInfo(cmd, cli, svc, index, ref)
@@ -285,7 +307,7 @@ func buildPluginInfo(cmd *cobra.Command, cli *cli, svc *pluginService, index *re
 			available = append(available, record.Version)
 		}
 
-		return nil, &store.NotAvailableError{ID: ref.ID, Version: ref.Version, Available: available}
+		return nil, &store.NotAvailableError{ID: ref.ID, Version: ref.Version, Latest: plugin.Latest, Available: available}
 	}
 
 	record := records[n]
@@ -411,14 +433,13 @@ func installedPluginView(cli *cli, svc *pluginService, id string) (installedPlug
 	}, nil
 }
 
-// sortVersionRecords orders versions from the highest to the lowest.
+// sortVersionRecords orders versions from the highest to the lowest by semantic
+// version precedence, so a prerelease comes after the release with the same
+// numbers.
 func sortVersionRecords(records []registry.VersionRecord) {
 	slices.SortStableFunc(records, func(a, b registry.VersionRecord) int {
-		left, leftOK := plugins.ParseVersion(a.Version)
-		right, rightOK := plugins.ParseVersion(b.Version)
-
-		if leftOK && rightOK {
-			return right.Compare(left)
+		if order := plugins.ComparePluginVersions(b.Version, a.Version); order != 0 {
+			return order
 		}
 
 		return strings.Compare(b.Version, a.Version)
@@ -427,27 +448,38 @@ func sortVersionRecords(records []registry.VersionRecord) {
 
 func installPluginCmd(cli *cli) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "install <plugin>",
-		Args:  cobra.ExactArgs(1),
+		Use:   "install [plugin]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Install a plugin",
 		Long: "Install a plugin from the signed registry. The plugin can be given as `name`, `auth0/name` or `name@version`. " +
 			"Installing an exact version pins the plugin, so that `auth0 plugin update --all` leaves it alone.\n\n" +
 			"In a terminal, the permissions that the plugin asks for are shown first, and the plugin is approved for the tenant when you agree. " +
 			"Without a terminal, with `--no-input` and in agent mode, the plugin is installed without an approval, and the command to approve it in a terminal is printed. " +
 			"Only a person approves a plugin.\n\n" +
+			"In a terminal, leaving the plugin out shows a list of the plugins in the registry to choose from.\n\n" +
 			"Installing needs a current copy of the registry index, so it fails when the registry cannot be reached and the saved copy is out of date.",
 		Example: `  auth0 plugin install checkmate
   auth0 plugin install auth0/checkmate
   auth0 plugin install checkmate@1.0.0 --tenant acme.us.auth0.com
   auth0 plugin install checkmate --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ref, err := parsePluginRef(args[0])
-			if err != nil {
-				return validationError{err: err, reason: "plugin_reference"}
-			}
+			var ref pluginRef
 
-			if err := checkPluginNameAvailable(cmd.Root(), ref.Name); err != nil {
-				return err
+			retry := "auth0 plugin install"
+
+			if len(args) == 1 {
+				var err error
+				if ref, err = parsePluginRef(args[0]); err != nil {
+					return validationError{err: err, reason: "plugin_reference"}
+				}
+
+				if err := checkPluginNameAvailable(cmd.Root(), ref.Name); err != nil {
+					return err
+				}
+
+				retry += " " + args[0]
+			} else if !canPickPlugin(cmd, cli) {
+				return missingPluginError("auth0 plugin install checkmate", needsSearch)
 			}
 
 			svc, err := changePluginService(cmd, cli)
@@ -455,9 +487,18 @@ func installPluginCmd(cli *cli) *cobra.Command {
 				return err
 			}
 
-			index, err := freshPluginIndex(cmd.Context(), svc, "installing a plugin", "auth0 plugin install "+args[0])
+			index, err := freshPluginIndex(cmd.Context(), svc, "installing a plugin", retry)
 			if err != nil {
 				return err
+			}
+
+			if len(args) == 0 {
+				picked, ok, err := pickInstallPlugin(cmd, cli, svc, index)
+				if err != nil || !ok {
+					return err
+				}
+
+				ref = picked
 			}
 
 			op := newPluginOperation(cmd, cli, svc, index)
@@ -504,13 +545,22 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 			"When the new version asks for other permissions than the installed one, you are asked to approve what changed. " +
 			"Without a terminal, with `--no-input` and in agent mode, the installed version stays active, and the command says why. " +
 			"The update of a named plugin fails then, and `--all` fails when some plugin could not be updated.\n\n" +
+			"In a terminal, leaving the plugin out without `--all` shows a list of the installed plugins to choose from.\n\n" +
 			"Updating needs a current copy of the registry index, so it fails when the registry cannot be reached and the saved copy is out of date.",
 		Example: `  auth0 plugin update checkmate
   auth0 plugin update --all
   auth0 plugin update --all --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if all == (len(args) == 1) {
-				return validationError{err: errors.New("give the name of one plugin, or use --all to update every plugin"), reason: "plugin_update_target"}
+			// With a name and with --all, and with neither when no picker can be shown,
+			// the command says what to give.
+			targetError := validationError{err: errors.New("give the name of one plugin, or use --all to update every plugin"), reason: "plugin_update_target"}
+
+			if all && len(args) == 1 {
+				return targetError
+			}
+
+			if !all && len(args) == 0 && !canPickPlugin(cmd, cli) {
+				return targetError
 			}
 
 			var ref pluginRef
@@ -525,6 +575,15 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 			svc, err := changePluginService(cmd, cli)
 			if err != nil {
 				return err
+			}
+
+			if !all && len(args) == 0 {
+				picked, ok, err := pickInstalledPlugin(cli, svc, "There are no installed plugins to update.")
+				if err != nil || !ok {
+					return err
+				}
+
+				ref = picked
 			}
 
 			retry := "auth0 plugin update --all"
@@ -558,26 +617,48 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 
 func uninstallPluginCmd(cli *cli) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "uninstall <plugin>",
+		Use:     "uninstall [plugin]",
 		Aliases: []string{"remove"},
-		Args:    cobra.ExactArgs(1),
+		Args:    cobra.MaximumNArgs(1),
 		Short:   "Uninstall a plugin",
 		Long: "Uninstall a plugin: every version of it, its entry in the lockfile and the approvals on every tenant are removed, and the space that was freed is printed.\n\n" +
+			"In a terminal, leaving the plugin out shows a list of the installed plugins to choose from.\n\n" +
 			"This works without the registry. To uninstall without being asked to confirm, use the `--force` flag.",
 		Example: `  auth0 plugin uninstall checkmate
   auth0 plugin remove checkmate
   auth0 plugin uninstall checkmate --force`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ref, err := parsePluginName(args[0], "uninstall")
-			if err != nil {
-				return err
+			var ref pluginRef
+
+			if len(args) == 1 {
+				var err error
+				if ref, err = parsePluginName(args[0], "uninstall"); err != nil {
+					return err
+				}
 			}
 
 			// Uninstalling must work on a machine where plugins are turned off, where
 			// the registry cannot be reached and where the approval pins are wrong.
 			svc, err := cli.getPlugins()
 			if err != nil {
+				if len(args) == 0 {
+					return missingPluginError("auth0 plugin uninstall checkmate", needsList)
+				}
+
 				return err
+			}
+
+			if len(args) == 0 {
+				if !svc.canPick(cmd, cli) {
+					return missingPluginError("auth0 plugin uninstall checkmate", needsList)
+				}
+
+				picked, ok, err := pickInstalledPlugin(cli, svc, "There are no installed plugins to uninstall.")
+				if err != nil || !ok {
+					return err
+				}
+
+				ref = picked
 			}
 
 			if _, err := requireInstalled(svc.store, ref); err != nil {
@@ -1454,6 +1535,11 @@ type pluginService struct {
 	// Confirmer asks the person a yes or no question. When it is nil, the prompt
 	// of the CLI is used. Tests set it for the same reason.
 	confirmer func(message string) bool
+
+	// Picker asks the person to choose one of the lines of a plugin picker, and
+	// returns the line that was chosen. When it is nil, the select prompt of the
+	// CLI is used. Tests set it for the same reason.
+	picker func(labels []string) (string, error)
 }
 
 // canPrompt reports whether a person can answer at the terminal of the command.
@@ -1648,7 +1734,8 @@ func (r pluginRef) String() string {
 
 // parsePluginRef reads [registry/]name[@version]. The registry can only be the
 // built-in one, the name must be a valid plugin name, and the version must be
-// MAJOR.MINOR.PATCH, written the way the registry writes it.
+// MAJOR.MINOR.PATCH with an optional lowercase prerelease such as -beta.1, written
+// the way the registry writes it.
 func parsePluginRef(value string) (pluginRef, error) {
 	if value == "" {
 		return pluginRef{}, errors.New("a plugin name is required, for example: auth0 plugin info checkmate")
@@ -1671,9 +1758,8 @@ func parsePluginRef(value string) (pluginRef, error) {
 	}
 
 	if hasVersion {
-		parsed, ok := plugins.ParseVersion(version)
-		if !ok || parsed.String() != version {
-			return pluginRef{}, fmt.Errorf("%q is not a valid version: use MAJOR.MINOR.PATCH, for example %s@1.0.0", version, name)
+		if _, ok := plugins.ParsePluginVersion(version); !ok {
+			return pluginRef{}, fmt.Errorf("%q is not a valid version: use MAJOR.MINOR.PATCH with an optional lowercase prerelease, for example %s@1.0.0 or %s@1.0.0-beta.1", version, name, name)
 		}
 	}
 

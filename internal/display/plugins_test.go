@@ -82,31 +82,45 @@ func TestPluginSearchView(t *testing.T) {
 		name     string
 		result   PluginSearchResult
 		wantRow  []string
+		wantCSV  []string // Nil means the row of the table plus the stability.
 		wantJSON string
 	}{
 		{
 			name:     "empty",
 			result:   PluginSearchResult{},
 			wantRow:  []string{"", "", "no", ""},
-			wantJSON: `{"id":"","name":"","version":"","installed":false,"description":"","deprecated":null}`,
+			wantJSON: `{"id":"","name":"","version":"","stability":"","installed":false,"description":"","deprecated":null}`,
 		},
 		{
 			name:     "installed",
-			result:   PluginSearchResult{ID: "auth0/checkmate", Name: "checkmate", Version: "1.2.0", Installed: true, Description: "Audits a tenant"},
+			result:   PluginSearchResult{ID: "auth0/checkmate", Name: "checkmate", Version: "1.2.0", Stability: "stable", Installed: true, Description: "Audits a tenant"},
 			wantRow:  []string{"auth0/checkmate", "1.2.0", "yes", "Audits a tenant"},
-			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.2.0","installed":true,"description":"Audits a tenant","deprecated":null}`,
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.2.0","stability":"stable","installed":true,"description":"Audits a tenant","deprecated":null}`,
+		},
+		{
+			name:     "a beta has its tag after the version",
+			result:   PluginSearchResult{ID: "auth0/checkmate", Name: "checkmate", Version: "1.0.0-beta.1", Stability: "beta", Description: "Audits a tenant"},
+			wantRow:  []string{"auth0/checkmate", "1.0.0-beta.1 [beta]", "no", "Audits a tenant"},
+			wantCSV:  []string{"auth0/checkmate", "1.0.0-beta.1", "no", "Audits a tenant", "beta"},
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0-beta.1","stability":"beta","installed":false,"description":"Audits a tenant","deprecated":null}`,
+		},
+		{
+			name:    "a prerelease without letters is tagged as a prerelease",
+			result:  PluginSearchResult{ID: "auth0/checkmate", Version: "1.0.0-0", Stability: "prerelease"},
+			wantRow: []string{"auth0/checkmate", "1.0.0-0 [prerelease]", "no", ""},
+			wantCSV: []string{"auth0/checkmate", "1.0.0-0", "no", "", "prerelease"},
 		},
 		{
 			name:     "deprecated with and without a replacement",
-			result:   PluginSearchResult{ID: "auth0/old", Name: "old", Version: "1.0.0", Description: "Old", Deprecated: &PluginDeprecation{Message: "Gone", Replacement: "auth0/new"}},
+			result:   PluginSearchResult{ID: "auth0/old", Name: "old", Version: "1.0.0", Stability: "stable", Description: "Old", Deprecated: &PluginDeprecation{Message: "Gone", Replacement: "auth0/new"}},
 			wantRow:  []string{"auth0/old", "1.0.0", "no", "(deprecated) Old"},
-			wantJSON: `{"id":"auth0/old","name":"old","version":"1.0.0","installed":false,"description":"Old","deprecated":{"message":"Gone","replacement":"auth0/new"}}`,
+			wantJSON: `{"id":"auth0/old","name":"old","version":"1.0.0","stability":"stable","installed":false,"description":"Old","deprecated":{"message":"Gone","replacement":"auth0/new"}}`,
 		},
 		{
 			name:     "deprecated without a replacement",
-			result:   PluginSearchResult{ID: "auth0/old", Name: "old", Version: "1.0.0", Deprecated: &PluginDeprecation{Message: "Gone"}},
+			result:   PluginSearchResult{ID: "auth0/old", Name: "old", Version: "1.0.0", Stability: "stable", Deprecated: &PluginDeprecation{Message: "Gone"}},
 			wantRow:  []string{"auth0/old", "1.0.0", "no", "(deprecated) "},
-			wantJSON: `{"id":"auth0/old","name":"old","version":"1.0.0","installed":false,"description":"","deprecated":{"message":"Gone"}}`,
+			wantJSON: `{"id":"auth0/old","name":"old","version":"1.0.0","stability":"stable","installed":false,"description":"","deprecated":{"message":"Gone"}}`,
 		},
 		{
 			name:    "hostile text is cleaned in the row",
@@ -117,10 +131,20 @@ func TestPluginSearchView(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			view := &pluginSearchView{test.result}
+			view := &pluginSearchView{PluginSearchResult: test.result}
 
 			assert.Equal(t, []string{"ID", "Version", "Installed", "Description"}, view.AsTableHeader())
 			assert.Equal(t, test.wantRow, view.AsTableRow())
+
+			// CSV keeps the version as it is and adds the stability as the last column.
+			csv := &pluginSearchView{PluginSearchResult: test.result, csv: true}
+			wantCSV := test.wantCSV
+			if wantCSV == nil {
+				wantCSV = append(append([]string{}, test.wantRow...), test.result.Stability)
+			}
+
+			assert.Equal(t, []string{"ID", "Version", "Installed", "Description", "Stability"}, csv.AsTableHeader())
+			assert.Equal(t, wantCSV, csv.AsTableRow())
 
 			if test.wantJSON != "" {
 				assert.JSONEq(t, test.wantJSON, jsonOf(t, view))
@@ -139,19 +163,27 @@ func TestPluginListView(t *testing.T) {
 		name     string
 		entry    PluginListEntry
 		wantRow  []string
+		wantCSV  []string // Nil means the row of the table plus the stability.
 		wantJSON string
 	}{
 		{
 			name:     "empty",
 			entry:    PluginListEntry{},
 			wantRow:  []string{"", "", "no", "", "0 B"},
-			wantJSON: `{"id":"","name":"","version":"","pinned":false,"previous":"","sizeBytes":0}`,
+			wantJSON: `{"id":"","name":"","version":"","stability":"","pinned":false,"previous":"","sizeBytes":0}`,
 		},
 		{
 			name:     "pinned with a previous version",
-			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "2.0.0", Pinned: true, Previous: "1.0.0", SizeBytes: 90_500_000},
+			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "2.0.0", Stability: "stable", Pinned: true, Previous: "1.0.0", SizeBytes: 90_500_000},
 			wantRow:  []string{"auth0/checkmate", "2.0.0", "yes", "1.0.0", "90.5 MB"},
-			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"2.0.0","pinned":true,"previous":"1.0.0","sizeBytes":90500000}`,
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"2.0.0","stability":"stable","pinned":true,"previous":"1.0.0","sizeBytes":90500000}`,
+		},
+		{
+			name:     "a beta has its tag after the version",
+			entry:    PluginListEntry{ID: "auth0/checkmate", Name: "checkmate", Version: "1.0.0-beta.2", Stability: "beta", Previous: "1.0.0-beta.1", SizeBytes: 1536},
+			wantRow:  []string{"auth0/checkmate", "1.0.0-beta.2 [beta]", "no", "1.0.0-beta.1", "1.5 kB"},
+			wantCSV:  []string{"auth0/checkmate", "1.0.0-beta.2", "no", "1.0.0-beta.1", "1.5 kB", "beta"},
+			wantJSON: `{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0-beta.2","stability":"beta","pinned":false,"previous":"1.0.0-beta.1","sizeBytes":1536}`,
 		},
 		{
 			name:    "hostile text is cleaned in the row",
@@ -162,10 +194,19 @@ func TestPluginListView(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			view := &pluginListView{test.entry}
+			view := &pluginListView{PluginListEntry: test.entry}
 
 			assert.Equal(t, []string{"ID", "Version", "Pinned", "Previous", "Size"}, view.AsTableHeader())
 			assert.Equal(t, test.wantRow, view.AsTableRow())
+
+			csv := &pluginListView{PluginListEntry: test.entry, csv: true}
+			wantCSV := test.wantCSV
+			if wantCSV == nil {
+				wantCSV = append(append([]string{}, test.wantRow...), test.entry.Stability)
+			}
+
+			assert.Equal(t, []string{"ID", "Version", "Pinned", "Previous", "Size", "Stability"}, csv.AsTableHeader())
+			assert.Equal(t, wantCSV, csv.AsTableRow())
 
 			if test.wantJSON != "" {
 				assert.JSONEq(t, test.wantJSON, jsonOf(t, view))
@@ -365,7 +406,7 @@ func TestPluginInfoView(t *testing.T) {
 	t.Run("the JSON object of an empty view has null and empty lists as the commands print them", func(t *testing.T) {
 		view := &pluginInfoView{PluginDetails: PluginDetails{Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}}}
 
-		assert.JSONEq(t, `{"id":"","version":"","description":"","owner":{"team":"","bugs":""},"homepage":"","requires":"","platforms":null,
+		assert.JSONEq(t, `{"id":"","version":"","stability":"","description":"","owner":{"team":"","bugs":""},"homepage":"","requires":"","platforms":null,
 			"permissions":{"scopes":0,"hosts":0,"files":0,"env":0,"secrets":0},"permissionsHash":"","versions":[],"installed":null,"deprecated":null,"approvedTenants":[],
 			"secrets":null,"removedFields":{"anywhere":null,"paths":null},"commands":null}`, jsonOf(t, view))
 	})
@@ -746,7 +787,7 @@ func TestRenderer_PluginSearchList(t *testing.T) {
 		r, stdout, _ := pluginRenderer(OutputFormatCSV)
 		r.PluginSearchList(found)
 
-		assert.Equal(t, "ID,Version,Installed,Description\nauth0/checkmate,1.2.0,yes,Audits a tenant\nauth0/old,1.0.0,no,(deprecated) "+cleanPluginText+"\n", stdout.String())
+		assert.Equal(t, "ID,Version,Installed,Description,Stability\nauth0/checkmate,1.2.0,yes,Audits a tenant,stable\nauth0/old,1.0.0,no,(deprecated) "+cleanPluginText+",stable\n", stdout.String())
 	})
 
 	t.Run("says when there is nothing", func(t *testing.T) {
@@ -773,7 +814,7 @@ func TestRenderer_PluginList(t *testing.T) {
 		r, stdout, _ := pluginRenderer(OutputFormatCSV)
 		r.PluginList(installed)
 
-		assert.Equal(t, "ID,Version,Pinned,Previous,Size\nauth0/checkmate,2.0.0,yes,1.0.0,1.5 kB\n", stdout.String())
+		assert.Equal(t, "ID,Version,Pinned,Previous,Size,Stability\nauth0/checkmate,2.0.0,yes,1.0.0,1.5 kB,stable\n", stdout.String())
 	})
 
 	t.Run("says when nothing is installed", func(t *testing.T) {
@@ -837,4 +878,61 @@ func TestRenderer_PluginLines(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "\u202e")
 	assert.Contains(t, string(lines[1]), "Download: 90.5 MB (linux-x64)")
 	assert.Contains(t, string(lines[2]), "Uninstalled auth0/checkmate and freed 1.5 kB.")
+}
+
+func TestPluginInfoView_Beta(t *testing.T) {
+	details := PluginDetails{
+		ID:              "auth0/checkmate",
+		Version:         "1.0.0-beta.2",
+		Description:     "Audits a tenant",
+		Versions:        []PluginVersion{{Version: "1.0.0-beta.2", Latest: true}, {Version: "1.0.0-beta.1", Revoked: true}, {Version: "0.9.0"}},
+		Installed:       &PluginInstalled{Version: "1.0.0-beta.1", Verified: true},
+		ApprovedTenants: []PluginApproval{},
+	}
+
+	rows := map[string]string{}
+	for _, row := range (&pluginInfoView{PluginDetails: details}).KeyValues() {
+		rows[row[0]] = row[1]
+	}
+
+	assert.Equal(t, "1.0.0-beta.2 [beta]", rows["VERSION"])
+	assert.Equal(t, "1.0.0-beta.2 [beta] (latest), 1.0.0-beta.1 [beta] (revoked), 0.9.0", rows["VERSIONS"])
+	assert.Equal(t, "1.0.0-beta.1 [beta]", rows["INSTALLED"])
+}
+
+func TestRenderer_PluginStability(t *testing.T) {
+	t.Run("search, list and info say it in JSON", func(t *testing.T) {
+		r, stdout, _ := pluginRenderer(OutputFormatJSONCompact)
+		r.PluginSearchList([]PluginSearchResult{{ID: "auth0/a", Version: "1.0.0-beta.1"}, {ID: "auth0/b", Version: "2.0.0"}, {ID: "auth0/c", Version: "1.0.0-0"}})
+		assert.JSONEq(t, `[
+			{"id":"auth0/a","name":"","version":"1.0.0-beta.1","stability":"beta","installed":false,"description":"","deprecated":null},
+			{"id":"auth0/b","name":"","version":"2.0.0","stability":"stable","installed":false,"description":"","deprecated":null},
+			{"id":"auth0/c","name":"","version":"1.0.0-0","stability":"prerelease","installed":false,"description":"","deprecated":null}]`, stdout.String())
+
+		r, stdout, _ = pluginRenderer(OutputFormatJSONCompact)
+		r.PluginList([]PluginListEntry{{ID: "auth0/a", Version: "1.0.0-rc.1"}})
+		assert.JSONEq(t, `[{"id":"auth0/a","name":"","version":"1.0.0-rc.1","stability":"rc","pinned":false,"previous":"","sizeBytes":0}]`, stdout.String())
+
+		r, stdout, _ = pluginRenderer(OutputFormatJSON)
+		r.PluginInfo(PluginDetails{ID: "auth0/a", Version: "1.0.0-alpha.3", Versions: []PluginVersion{}, ApprovedTenants: []PluginApproval{}})
+		assert.Contains(t, stdout.String(), `"stability": "alpha"`)
+	})
+
+	t.Run("search and list put the stability in a column of its own in CSV", func(t *testing.T) {
+		r, stdout, _ := pluginRenderer(OutputFormatCSV)
+		r.PluginSearchList([]PluginSearchResult{{ID: "auth0/a", Version: "1.0.0-beta.1", Description: "A"}})
+		assert.Equal(t, "ID,Version,Installed,Description,Stability\nauth0/a,1.0.0-beta.1,no,A,beta\n", stdout.String())
+
+		r, stdout, _ = pluginRenderer(OutputFormatCSV)
+		r.PluginList([]PluginListEntry{{ID: "auth0/a", Version: "1.0.0-beta.1"}})
+		assert.Equal(t, "ID,Version,Pinned,Previous,Size,Stability\nauth0/a,1.0.0-beta.1,no,,0 B,beta\n", stdout.String())
+	})
+
+	t.Run("the table puts the tag after the version", func(t *testing.T) {
+		r, stdout, _ := pluginRenderer("")
+		r.PluginSearchList([]PluginSearchResult{{ID: "auth0/a", Version: "1.0.0-beta.1", Description: "A"}, {ID: "auth0/b", Version: "2.0.0", Description: "B"}})
+
+		assert.Contains(t, stdout.String(), "1.0.0-beta.1 [beta]")
+		assert.NotContains(t, stdout.String(), "2.0.0 [")
+	})
 }

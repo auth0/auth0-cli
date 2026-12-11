@@ -33,9 +33,13 @@ func (d *PluginDeprecation) text() string {
 
 // PluginSearchResult is one plugin found in the registry.
 type PluginSearchResult struct {
-	ID          string             `json:"id"`
-	Name        string             `json:"name"`
-	Version     string             `json:"version"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+
+	// Stability is "stable", or the tag of a prerelease version such as beta. The
+	// renderer works it out from the version.
+	Stability   string             `json:"stability"`
 	Installed   bool               `json:"installed"`
 	Description string             `json:"description"`
 	Deprecated  *PluginDeprecation `json:"deprecated"`
@@ -43,9 +47,13 @@ type PluginSearchResult struct {
 
 // PluginListEntry is one installed plugin.
 type PluginListEntry struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+
+	// Stability is "stable", or the tag of a prerelease version such as beta. The
+	// renderer works it out from the version.
+	Stability string `json:"stability"`
 	Pinned    bool   `json:"pinned"`
 	Previous  string `json:"previous"`
 	SizeBytes int64  `json:"sizeBytes"`
@@ -136,8 +144,12 @@ type PluginCommand struct {
 
 // PluginDetails is the detail of one version of a plugin.
 type PluginDetails struct {
-	ID              string             `json:"id"`
-	Version         string             `json:"version"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
+
+	// Stability is "stable", or the tag of a prerelease version such as beta. The
+	// renderer works it out from the version.
+	Stability       string             `json:"stability"`
 	Description     string             `json:"description"`
 	Owner           plugins.Owner      `json:"owner"`
 	Homepage        string             `json:"homepage"`
@@ -158,12 +170,33 @@ type PluginDetails struct {
 	Commands      []PluginCommand            `json:"commands"`
 }
 
+// taggedVersion returns the version as a person reads it: a prerelease has its
+// tag after it, as in 1.0.0-beta.1 [beta], and a stable version is as it is.
+func taggedVersion(version string) string {
+	text := plugins.SafeText(version)
+	if tag := plugins.VersionTag(version); tag != "" {
+		text += " [" + tag + "]"
+	}
+
+	return text
+}
+
+// pluginSearchView shows a table with the tag after the version. In CSV the
+// version stays as it is and the stability has a column of its own, so that a
+// script reads the same version as before.
 type pluginSearchView struct {
 	PluginSearchResult
+
+	csv bool
 }
 
 func (v *pluginSearchView) AsTableHeader() []string {
-	return []string{"ID", "Version", "Installed", "Description"}
+	header := []string{"ID", "Version", "Installed", "Description"}
+	if v.csv {
+		header = append(header, "Stability")
+	}
+
+	return header
 }
 
 func (v *pluginSearchView) AsTableRow() []string {
@@ -172,23 +205,40 @@ func (v *pluginSearchView) AsTableRow() []string {
 		description = "(deprecated) " + description
 	}
 
-	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Installed), plugins.SafeText(description)}
+	if v.csv {
+		return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Installed), plugins.SafeText(description), v.Stability}
+	}
+
+	return []string{plugins.SafeText(v.ID), taggedVersion(v.Version), yesNo(v.Installed), plugins.SafeText(description)}
 }
 
 func (v *pluginSearchView) Object() any {
 	return &v.PluginSearchResult
 }
 
+// pluginListView shows a table with the tag after the version. In CSV the version
+// stays as it is and the stability has a column of its own.
 type pluginListView struct {
 	PluginListEntry
+
+	csv bool
 }
 
 func (v *pluginListView) AsTableHeader() []string {
-	return []string{"ID", "Version", "Pinned", "Previous", "Size"}
+	header := []string{"ID", "Version", "Pinned", "Previous", "Size"}
+	if v.csv {
+		header = append(header, "Stability")
+	}
+
+	return header
 }
 
 func (v *pluginListView) AsTableRow() []string {
-	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Pinned), plugins.SafeText(v.Previous), formatSize(v.SizeBytes)}
+	if v.csv {
+		return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), yesNo(v.Pinned), plugins.SafeText(v.Previous), formatSize(v.SizeBytes), v.Stability}
+	}
+
+	return []string{plugins.SafeText(v.ID), taggedVersion(v.Version), yesNo(v.Pinned), plugins.SafeText(v.Previous), formatSize(v.SizeBytes)}
 }
 
 func (v *pluginListView) Object() any {
@@ -302,7 +352,7 @@ func (v *pluginInfoView) KeyValues() [][]string {
 	versions := make([]string, 0, len(v.Versions))
 
 	for _, version := range v.Versions {
-		entry := version.Version
+		entry := taggedVersion(version.Version)
 
 		switch {
 		case version.Latest && version.Revoked:
@@ -324,7 +374,7 @@ func (v *pluginInfoView) KeyValues() [][]string {
 	installed := "no"
 
 	if v.Installed != nil {
-		installed = v.Installed.Version
+		installed = taggedVersion(v.Installed.Version)
 		if !v.Installed.Verified {
 			installed += " (failed verification)"
 		}
@@ -334,7 +384,7 @@ func (v *pluginInfoView) KeyValues() [][]string {
 		{"ID", func(width int) string {
 			return strings.Join(styledLines(ansi.Cyan, plugins.SafeText(v.ID), width), "\n")
 		}},
-		plainRow("VERSION", v.Version),
+		plainRow("VERSION", taggedVersion(v.Version)),
 		plainRow("DESCRIPTION", v.Description),
 		plainRow("OWNER", v.Owner.Team+" "+v.Owner.Bugs),
 	}
@@ -504,7 +554,8 @@ func (r *Renderer) PluginSearchList(found []PluginSearchResult) {
 
 	results := make([]View, 0, len(found))
 	for _, plugin := range found {
-		results = append(results, &pluginSearchView{plugin})
+		plugin.Stability = plugins.VersionStability(plugin.Version)
+		results = append(results, &pluginSearchView{PluginSearchResult: plugin, csv: r.Format == OutputFormatCSV})
 	}
 
 	r.Results(results)
@@ -519,7 +570,8 @@ func (r *Renderer) PluginList(installed []PluginListEntry) {
 
 	results := make([]View, 0, len(installed))
 	for _, plugin := range installed {
-		results = append(results, &pluginListView{plugin})
+		plugin.Stability = plugins.VersionStability(plugin.Version)
+		results = append(results, &pluginListView{PluginListEntry: plugin, csv: r.Format == OutputFormatCSV})
 	}
 
 	r.Results(results)
@@ -527,6 +579,8 @@ func (r *Renderer) PluginList(installed []PluginListEntry) {
 
 // PluginInfo prints the detail of one version of a plugin.
 func (r *Renderer) PluginInfo(details PluginDetails) {
+	details.Stability = plugins.VersionStability(details.Version)
+
 	r.Result(&pluginInfoView{PluginDetails: details, width: plugins.TextWidth(r.ResultWriter)})
 }
 

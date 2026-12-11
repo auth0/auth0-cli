@@ -515,9 +515,9 @@ func TestSearchPluginCmd(t *testing.T) {
 		require.NoError(t, e.run("plugin", "search", "--json-compact"))
 
 		assert.JSONEq(t, `[
-			{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0","installed":false,"description":"Test plugin auth0/checkmate",
+			{"id":"auth0/checkmate","name":"checkmate","version":"1.0.0","stability":"stable","installed":false,"description":"Test plugin auth0/checkmate",
 			 "deprecated":{"message":"Use the new one.","replacement":"auth0/other"}},
-			{"id":"auth0/other","name":"other","version":"2.0.0","installed":false,"description":"Fine","deprecated":null}
+			{"id":"auth0/other","name":"other","version":"2.0.0","stability":"stable","installed":false,"description":"Fine","deprecated":null}
 		]`, e.stdout.String())
 		assert.Empty(t, e.stderr.String())
 	})
@@ -530,7 +530,7 @@ func TestSearchPluginCmd(t *testing.T) {
 		assert.Contains(t, e.stdout.String(), "(deprecated) Test plugin auth0/checkmate")
 
 		require.NoError(t, e.run("plugin", "search", "--csv"))
-		assert.Equal(t, "ID,Version,Installed,Description\nauth0/checkmate,1.0.0,no,(deprecated) Test plugin auth0/checkmate\n", e.stdout.String())
+		assert.Equal(t, "ID,Version,Installed,Description,Stability\nauth0/checkmate,1.0.0,no,(deprecated) Test plugin auth0/checkmate,stable\n", e.stdout.String())
 	})
 }
 
@@ -717,7 +717,8 @@ func TestListPluginCmd(t *testing.T) {
 		assert.Equal(t, "1.0.0", listed[0]["previous"])
 		assert.Equal(t, true, listed[0]["pinned"])
 		assert.Greater(t, listed[0]["sizeBytes"], float64(0))
-		assert.Len(t, listed[0], 6)
+		assert.Equal(t, "stable", listed[0]["stability"])
+		assert.Len(t, listed[0], 7)
 	})
 
 	t.Run("prints CSV", func(t *testing.T) {
@@ -727,7 +728,7 @@ func TestListPluginCmd(t *testing.T) {
 
 		require.NoError(t, e.run("plugin", "list", "--csv"))
 
-		assert.Regexp(t, `^ID,Version,Pinned,Previous,Size\nauth0/checkmate,1\.0\.0,yes,,[^,]+\n$`, e.stdout.String())
+		assert.Regexp(t, `^ID,Version,Pinned,Previous,Size,Stability\nauth0/checkmate,1\.0\.0,yes,,[^,]+,stable\n$`, e.stdout.String())
 	})
 }
 
@@ -793,6 +794,7 @@ func TestInfoPluginCmd(t *testing.T) {
 		assert.JSONEq(t, `{
 			"id": "auth0/checkmate",
 			"version": "2.0.0",
+			"stability": "stable",
 			"description": "Test plugin auth0/checkmate",
 			"owner": {"team": "Test team", "bugs": "https://example.com/bugs"},
 			"homepage": "",
@@ -1043,7 +1045,7 @@ func TestInfoPluginCmd_Errors(t *testing.T) {
 	}{
 		{"unknown plugin", []string{"nothing"}, "nothing is not listed in the auth0 registry"},
 		{"unknown version", []string{"checkmate@3.0.0"}, "checkmate 3.0.0 is not available in the auth0 registry"},
-		{"no argument", nil, "accepts 1 arg(s), received 0"},
+		{"no argument and no terminal", nil, "a plugin name or ID is required: for example auth0 plugin info checkmate. List the available plugins with auth0 plugin search"},
 		{"other registry", []string{"other/checkmate"}, `"other" is not a registry this CLI knows`},
 	}
 
@@ -1251,7 +1253,15 @@ func TestParsePluginRef(t *testing.T) {
 		{name: "second at sign", value: "checkmate@1.0.0@2.0.0", fails: "not a valid version"},
 		{name: "missing version", value: "checkmate@", fails: "not a valid version"},
 		{name: "leading v", value: "checkmate@v1.0.0", fails: "not a valid version"},
-		{name: "prerelease", value: "checkmate@1.0.0-beta.1", fails: "not a valid version"},
+		{name: "prerelease", value: "checkmate@1.0.0-beta.1", want: pluginRef{ID: "auth0/checkmate", Name: "checkmate", Version: "1.0.0-beta.1"}},
+		{name: "release candidate with the registry", value: "auth0/checkmate@2.0.0-rc.1", want: pluginRef{ID: "auth0/checkmate", Name: "checkmate", Version: "2.0.0-rc.1"}},
+		{name: "numeric and hyphenated prerelease", value: "checkmate@1.0.0-0.alpha-1.7", want: pluginRef{ID: "auth0/checkmate", Name: "checkmate", Version: "1.0.0-0.alpha-1.7"}},
+		{name: "uppercase prerelease", value: "checkmate@1.0.0-BETA.1", fails: "not a valid version"},
+		{name: "empty prerelease", value: "checkmate@1.0.0-", fails: "not a valid version"},
+		{name: "empty prerelease identifier", value: "checkmate@1.0.0-a..b", fails: "not a valid version"},
+		{name: "prerelease identifier with a leading zero", value: "checkmate@1.0.0-01", fails: "not a valid version"},
+		{name: "prerelease with build metadata", value: "checkmate@1.0.0-beta.1+build", fails: "not a valid version"},
+		{name: "version of 65 characters", value: "checkmate@1.0.0-" + strings.Repeat("a", 59), fails: "not a valid version"},
 		{name: "build metadata", value: "checkmate@1.0.0+build", fails: "not a valid version"},
 		{name: "leading zero", value: "checkmate@01.0.0", fails: "not a valid version"},
 		{name: "two parts", value: "checkmate@1.0", fails: "not a valid version"},
