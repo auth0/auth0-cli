@@ -145,7 +145,7 @@ func (e *entry) validate(id string) error {
 
 	for version, installed := range e.Versions {
 		if !isCanonicalVersion(version) {
-			return fmt.Errorf("versions[%q]: not a version in the form MAJOR.MINOR.PATCH", version)
+			return fmt.Errorf("versions[%q]: not a plugin version, which is MAJOR.MINOR.PATCH with an optional lowercase prerelease", version)
 		}
 
 		if err := installed.validate(); err != nil {

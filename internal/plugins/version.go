@@ -277,3 +277,145 @@ func EnginesSatisfied(constraint, cliVersion string) (bool, error) {
 
 	return true, nil
 }
+
+// maxPluginVersionLength is the longest plugin version that is accepted. It keeps
+// a version safe to use in a file path, a URL and a lockfile key.
+const maxPluginVersionLength = 64
+
+// prereleaseTag is the tag of a prerelease whose first identifier is not only
+// lowercase letters, such as 1.0.0-0 or 1.0.0-rc-1.
+const prereleaseTag = "prerelease"
+
+// stableStability is the stability of a version without a prerelease.
+const stableStability = "stable"
+
+// PluginVersion is the version of a plugin. It is MAJOR.MINOR.PATCH with an
+// optional prerelease, such as 1.0.0-beta.1, ordered by semantic version
+// precedence. A prerelease is lower than the release with the same numbers.
+//
+// Unlike Version, which reads the core of a CLI version and ignores the rest, a
+// PluginVersion is strict: it keeps the prerelease and accepts only the one way
+// of writing a version, so that its String is always the text that was parsed.
+type PluginVersion struct {
+	version engineVersion
+}
+
+// ParsePluginVersion reads a plugin version. It reports false for anything that
+// is not written exactly as MAJOR.MINOR.PATCH with an optional lowercase
+// prerelease. That includes a leading "v", build metadata, uppercase letters,
+// leading zeros, an empty prerelease or prerelease identifier, and a version
+// that is longer than 64 characters. The result is the gate before a version is
+// used in a path or a URL: its String always equals the input.
+func ParsePluginVersion(s string) (PluginVersion, bool) {
+	if s == "" || len(s) > maxPluginVersionLength || strings.ContainsFunc(s, func(r rune) bool { return r >= 'A' && r <= 'Z' }) {
+		return PluginVersion{}, false
+	}
+
+	version, ok := parseEngineVersion(s)
+	if !ok {
+		return PluginVersion{}, false
+	}
+
+	parsed := PluginVersion{version: version}
+	if parsed.String() != s {
+		return PluginVersion{}, false
+	}
+
+	return parsed, true
+}
+
+// String returns the version as it was written, without a leading "v".
+func (v PluginVersion) String() string {
+	text := v.version.core.String()
+	if len(v.version.prerelease) == 0 {
+		return text
+	}
+
+	return text + "-" + strings.Join(v.version.prerelease, ".")
+}
+
+// Compare returns -1, 0 or 1 when v is lower than, equal to or higher than other.
+// A prerelease is lower than the release with the same numbers, numeric
+// identifiers compare as numbers, and a longer list of identifiers is higher
+// when the earlier identifiers are equal, so 1.0.0-beta.2 is lower than
+// 1.0.0-beta.10, which is lower than 1.0.0.
+func (v PluginVersion) Compare(other PluginVersion) int {
+	return cmp.Or(v.version.core.Compare(other.version.core), comparePrerelease(v.version.prerelease, other.version.prerelease))
+}
+
+// IsPrerelease reports whether the version has a prerelease part.
+func (v PluginVersion) IsPrerelease() bool {
+	return len(v.version.prerelease) > 0
+}
+
+// Tag returns the label that the CLI shows next to a prerelease version. It is
+// the first prerelease identifier when that is only lowercase letters, such as
+// beta, alpha or rc, and the word prerelease otherwise, which includes the word
+// stable. A stable version has no tag.
+func (v PluginVersion) Tag() string {
+	if !v.IsPrerelease() {
+		return ""
+	}
+
+	// The word stable is the stability of a version without a prerelease, so a
+	// prerelease whose first identifier is that word is tagged as a prerelease.
+	first := v.version.prerelease[0]
+	if first != stableStability && strings.Trim(first, "abcdefghijklmnopqrstuvwxyz") == "" {
+		return first
+	}
+
+	return prereleaseTag
+}
+
+// Stability returns "stable" for a version without a prerelease, and the tag of
+// the version otherwise.
+func (v PluginVersion) Stability() string {
+	if tag := v.Tag(); tag != "" {
+		return tag
+	}
+
+	return stableStability
+}
+
+// ComparePluginVersions compares two plugin versions written as text. A string
+// that is not a plugin version is lower than every version, and two such strings
+// are equal.
+func ComparePluginVersions(a, b string) int {
+	left, leftOK := ParsePluginVersion(a)
+	right, rightOK := ParsePluginVersion(b)
+
+	switch {
+	case !leftOK && !rightOK:
+		return 0
+	case !leftOK:
+		return -1
+	case !rightOK:
+		return 1
+	default:
+		return left.Compare(right)
+	}
+}
+
+// VersionTag returns the tag of a plugin version written as text, which is empty
+// for a stable version and for text that is not a plugin version.
+func VersionTag(version string) string {
+	parsed, ok := ParsePluginVersion(version)
+	if !ok {
+		return ""
+	}
+
+	return parsed.Tag()
+}
+
+// VersionStability returns the stability of a plugin version written as text:
+// "stable", or the tag of the prerelease. Text that is not a plugin version is
+// reported as stable, because it carries no prerelease that the user needs to be
+// warned about; the registry never lists such a version.
+func VersionStability(version string) string {
+	parsed, ok := ParsePluginVersion(version)
+	if !ok {
+		return stableStability
+	}
+
+	return parsed.Stability()
+}
