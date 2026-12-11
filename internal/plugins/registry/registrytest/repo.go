@@ -6,6 +6,7 @@ package registrytest
 import (
 	"crypto"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,6 +36,20 @@ const targetName = "index.json"
 // another time. It is far enough away that no test depends on the clock.
 var farFuture = time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC)
 
+// KeyType is the type of the keys that a Repo signs with.
+type KeyType int
+
+// The key types of a test repository. The production registry signs with ML-DSA-44,
+// and the client accepts what the root declares, so the tests cover both.
+const (
+	// KeyMLDSA44 is the ML-DSA-44 key of the production registry.
+	KeyMLDSA44 KeyType = iota
+
+	// KeyEd25519 is an Ed25519 key, to show that the client does not depend on
+	// the type.
+	KeyEd25519
+)
+
 // Repo is the publisher of a test registry. It keeps the keys of a TUF
 // repository, which are fresh for every Repo, signs the metadata, and holds every
 // file it has produced, so that a test can serve any of them in any order.
@@ -48,7 +63,8 @@ type Repo struct {
 
 	// Keys are the private keys by name, and roleKeys the names of the keys that
 	// the root lists for each role. Retired holds the keys that were replaced.
-	keys     map[string]ed25519.PrivateKey
+	keys     map[string]crypto.Signer
+	keyType  KeyType
 	roleKeys map[string][]string
 	retired  map[string][]string
 	nextKey  int
@@ -64,15 +80,23 @@ type Repo struct {
 	files       map[string][]byte
 }
 
-// NewRepo returns a repository with fresh keys and a root of version 1 that
-// expires in 2099, like the metadata that it signs afterwards. Nothing is
+// NewRepo returns a repository with fresh ML-DSA-44 keys and a root of version 1
+// that expires in 2099, like the metadata that it signs afterwards. Nothing is
 // published until Server.Publish signs an index.
 func NewRepo(t testing.TB) *Repo {
 	t.Helper()
 
+	return NewRepoWithKeys(t, KeyMLDSA44)
+}
+
+// NewRepoWithKeys is like NewRepo, with keys of the given type.
+func NewRepoWithKeys(t testing.TB, keyType KeyType) *Repo {
+	t.Helper()
+
 	r := &Repo{
 		t:           t,
-		keys:        make(map[string]ed25519.PrivateKey),
+		keyType:     keyType,
+		keys:        make(map[string]crypto.Signer),
 		roleKeys:    make(map[string][]string),
 		retired:     make(map[string][]string),
 		expires:     make(map[string]time.Time),
@@ -233,10 +257,7 @@ func (r *Repo) addKey(role string) {
 
 	name := fmt.Sprintf("%s-%d", role, r.nextKey)
 
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		r.t.Fatalf("failed to generate a key: %v", err)
-	}
+	private := r.generateKey()
 
 	key, err := metadata.KeyFromPublicKey(private.Public())
 	if err != nil {
@@ -249,6 +270,32 @@ func (r *Repo) addKey(role string) {
 
 	r.keys[name] = private
 	r.roleKeys[role] = append(r.roleKeys[role], name)
+}
+
+// generateKey returns a fresh private key of the type of the repository.
+func (r *Repo) generateKey() crypto.Signer {
+	r.t.Helper()
+
+	switch r.keyType {
+	case KeyEd25519:
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			r.t.Fatalf("failed to generate a key: %v", err)
+		}
+
+		return private
+	case KeyMLDSA44:
+		private, err := mldsa.GenerateKey(mldsa.MLDSA44())
+		if err != nil {
+			r.t.Fatalf("failed to generate a key: %v", err)
+		}
+
+		return private
+	default:
+		r.t.Fatalf("unknown key type %d", r.keyType)
+
+		return nil
+	}
 }
 
 // revoke removes a key from the root for the role and retires it.
