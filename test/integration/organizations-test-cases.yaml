@@ -166,9 +166,12 @@ tests:
       contains:
         - Number flag invalid, please pass a number between 1 and 1000
 
-  021 - list organization roles members:
+  021 - list organization roles members without role id:
     command: auth0 orgs roles members list $(./test/integration/scripts/get-org-id.sh)
-    exit-code: 0
+    exit-code: 1
+    stderr:
+      contains:
+        - "Missing a required argument: Role ID"
 
   022 - list organization roles members with invalid number:
     command: auth0 orgs roles members list $(./test/integration/scripts/get-org-id.sh) --number 1001

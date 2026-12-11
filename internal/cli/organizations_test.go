@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/auth0/auth0-cli/internal/auth0"
 	"github.com/auth0/auth0-cli/internal/auth0/mock"
+	"github.com/auth0/auth0-cli/internal/display"
 )
 
 func TestOrganizationsPickerOptions(t *testing.T) {
@@ -515,4 +517,27 @@ func TestSearchOrganizationsCmd(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestListMembersRolesOrganizationCmdRequiresRole(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	organizationAPI := mock.NewMockOrganizationAPI(ctrl)
+	organizationAPI.EXPECT().
+		Members(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&management.OrganizationMemberList{}, nil).
+		AnyTimes()
+
+	cli := &cli{
+		api:      &auth0.API{Organization: organizationAPI},
+		renderer: &display.Renderer{MessageWriter: io.Discard, ResultWriter: io.Discard},
+	}
+
+	cmd := listMembersRolesOrganizationCmd(cli)
+	cmd.SetArgs([]string{"org_1"})
+	prepareInteractivity(cmd)
+
+	err := cmd.Execute()
+
+	assert.ErrorContains(t, err, "missing a required argument: Role ID")
 }
