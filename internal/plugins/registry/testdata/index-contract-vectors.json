@@ -1,0 +1,2100 @@
+{
+  "description": "Vectors for the rules that every producer and consumer of the registry index must apply the same way. Each document is unsigned. A valid document must be accepted. An invalid document must be rejected for its reason, and its error must contain the text of names. A vector has either a document, or raw text when the problem cannot be written as a JSON value, such as a repeated key.",
+  "valid": [
+    {
+      "name": "a minimal index with no permissions",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version as the latest version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-beta.1",
+            "versions": [
+              {
+                "version": "1.0.0-beta.1",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version that is revoked and deprecated next to a release",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0-rc.1",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              },
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "revoked": [
+          {
+            "id": "auth0/checkmate",
+            "version": "1.0.0-rc.1",
+            "reason": "Broken build."
+          }
+        ],
+        "deprecated": [
+          {
+            "id": "auth0/checkmate",
+            "version": "1.0.0-rc.1",
+            "message": "Use the release."
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version of exactly 64 characters",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "versions": [
+              {
+                "version": "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "sorted and distinct permissions",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:d141dd81b3fbe54257752f71ab803f1310073ed28fcb99b20e37e3aa2da9a907",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check."
+                    },
+                    {
+                      "name": "read:users",
+                      "reason": "Reads the users to check."
+                    }
+                  ],
+                  "hosts": [
+                    {
+                      "host": "a.example.com",
+                      "reason": "Reads the tenant."
+                    },
+                    {
+                      "host": "b.example.com",
+                      "reason": "Reads the tenant."
+                    }
+                  ],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an optional scope",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:606513c934d826ddcc5b76562d2acef05411737fd9f79a51d26b558cdea61870",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check."
+                    },
+                    {
+                      "name": "read:users",
+                      "reason": "Reads the users to check, when it is allowed to.",
+                      "optional": true
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope that is listed twice with different reasons",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:59f69d9627091d3e68ac30db1c51367092f6320baf595dff10c94df0d696556e",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check."
+                    },
+                    {
+                      "name": "read:clients",
+                      "reason": "Reads one client before it is changed."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a command with a three word name",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:584154096ef37c872faba96d0563db9cdbc7596bfe043d670b68ee10c63c45e7",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "scan",
+                    "interactive": false
+                  },
+                  {
+                    "name": "scan secrets deep",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason of exactly 200 characters",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:1dfee98ee2773909c1c80e7d5c0f3ed8bd98cc6b5fdd92ef63901cdc333a13ea",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason that talks about optional use in other words",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:1ae911b3c86f4729f69a69ce8ba0d72a64cee93f857624866ee69a74a651f73c",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Used only if the tenant has the feature."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a version that asks to keep secret fields",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:1a3030012ba2be96c6ec87186920476a90ecbb537a45b926842e57dfe3764314",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    },
+                    {
+                      "path": "$.token_encryption.encryption_key",
+                      "reason": "Reads the key to check the encryption."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "a version with build metadata",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0+build.1",
+            "versions": [
+              {
+                "version": "1.0.0+build.1",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version with build metadata",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-beta.1+build.1",
+            "versions": [
+              {
+                "version": "1.0.0-beta.1+build.1",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version in uppercase",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-RC.1",
+            "versions": [
+              {
+                "version": "1.0.0-RC.1",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease identifier with a leading zero",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-01",
+            "versions": [
+              {
+                "version": "1.0.0-01",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version with an empty identifier",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-a..b",
+            "versions": [
+              {
+                "version": "1.0.0-a..b",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version with an empty prerelease",
+      "reason": "invalid-version",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-",
+            "versions": [
+              {
+                "version": "1.0.0-",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prerelease version of 65 characters",
+      "reason": "version-too-long",
+      "names": "plugins[0].versions[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "versions": [
+              {
+                "version": "1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a revocation of an uppercase prerelease version",
+      "reason": "invalid-version",
+      "names": "revoked[0].version",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "revoked": [
+          {
+            "id": "auth0/checkmate",
+            "version": "1.0.0-BETA.1",
+            "reason": "Broken build."
+          }
+        ]
+      }
+    },
+    {
+      "name": "a key that appears twice",
+      "reason": "duplicate-key",
+      "names": "$",
+      "raw": "{\"version\":1,\"formatVersion\":1,\"version\":1,\"expires\":\"2030-01-01T00:00:00Z\",\"plugins\":[{\"id\":\"auth0/checkmate\",\"description\":\"Checks a tenant against a set of rules.\",\"owner\":{\"team\":\"Developer Experience\",\"bugs\":\"https://example.com/bugs\"},\"latest\":\"1.0.0\",\"versions\":[{\"version\":\"1.0.0\",\"platforms\":[\"darwin-arm64\",\"linux-x64\"],\"permissionsHash\":\"sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e\",\"permissions\":{\"scopes\":[],\"hosts\":[],\"files\":[],\"env\":[]},\"commands\":[{\"name\":\"run\",\"interactive\":false}],\"artifacts\":[{\"os\":\"darwin\",\"arch\":\"arm64\",\"url\":\"https://downloads.example.com/1.0.0/plugin-darwin-arm64\",\"sha256\":\"92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305\",\"size\":1024,\"format\":\"raw\",\"bin\":\"plugin\"},{\"os\":\"linux\",\"arch\":\"x64\",\"libc\":\"glibc\",\"url\":\"https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz\",\"sha256\":\"92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305\",\"size\":2048,\"format\":\"tar.gz\",\"bin\":\"plugin\"}]}]}]}"
+    },
+    {
+      "name": "a key written in another case",
+      "reason": "case-variant-key",
+      "names": "Version",
+      "raw": "{\"formatVersion\":1,\"Version\":2,\"version\":1,\"expires\":\"2030-01-01T00:00:00Z\",\"plugins\":[{\"id\":\"auth0/checkmate\",\"description\":\"Checks a tenant against a set of rules.\",\"owner\":{\"team\":\"Developer Experience\",\"bugs\":\"https://example.com/bugs\"},\"latest\":\"1.0.0\",\"versions\":[{\"version\":\"1.0.0\",\"platforms\":[\"darwin-arm64\",\"linux-x64\"],\"permissionsHash\":\"sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e\",\"permissions\":{\"scopes\":[],\"hosts\":[],\"files\":[],\"env\":[]},\"commands\":[{\"name\":\"run\",\"interactive\":false}],\"artifacts\":[{\"os\":\"darwin\",\"arch\":\"arm64\",\"url\":\"https://downloads.example.com/1.0.0/plugin-darwin-arm64\",\"sha256\":\"92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305\",\"size\":1024,\"format\":\"raw\",\"bin\":\"plugin\"},{\"os\":\"linux\",\"arch\":\"x64\",\"libc\":\"glibc\",\"url\":\"https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz\",\"sha256\":\"92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305\",\"size\":2048,\"format\":\"tar.gz\",\"bin\":\"plugin\"}]}]}]}"
+    },
+    {
+      "name": "scopes that are not sorted",
+      "reason": "unsorted-permissions",
+      "names": "plugins[0].versions[0].permissions.scopes",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:6b34483cebb9c8c8e2c4cb280c5f27fff67558ef6657566c2456fd8a49d79da7",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:users",
+                      "reason": "Reads the users to check."
+                    },
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a host that is listed twice",
+      "reason": "duplicate-permissions",
+      "names": "plugins[0].versions[0].permissions.hosts",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:50844d450283191df158d3f8c3e2a12cc7c98170833db4a444861d3dbb9ac319",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [
+                    {
+                      "host": "a.example.com",
+                      "reason": "Reads the tenant."
+                    },
+                    {
+                      "host": "a.example.com",
+                      "reason": "Reads the tenant."
+                    }
+                  ],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a permissions hash that does not match the permissions",
+      "reason": "permissions-hash-mismatch",
+      "names": "plugins[0].versions[0].permissionsHash",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a description that is too long and has a C1 control character",
+      "reason": "unsafe-text",
+      "names": "plugins[0].description",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u009b",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:dd771866a3a00c769e64e94a6bef4afc83158f63b097e5504d123a9042e4e26e",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason of 201 characters",
+      "reason": "text-too-long",
+      "names": "plugins[0].versions[0].permissions.scopes[0].reason",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:befcb5defa33aaaad5496a30bb3330dd6fd7c650a89c1d1617a3b9c13e049133",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients to check. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason with the optional mark",
+      "reason": "optional-mark-in-reason",
+      "names": "plugins[0].versions[0].permissions.scopes[0].reason",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:e83539d19bd7a1cfa8972520354b664509bf84734fb54dc23cc0272518dce307",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients (used if available)."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason with the optional mark in capitals and extra spaces",
+      "reason": "optional-mark-in-reason",
+      "names": "plugins[0].versions[0].permissions.scopes[0].reason",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:8dd09728995f5089866777ea0cb47b77a44aa40024e9d2fad1e439291f63f000",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients ( USED   IF  AVAILABLE )."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a scope reason with the optional mark and a no-break space",
+      "reason": "optional-mark-in-reason",
+      "names": "plugins[0].versions[0].permissions.scopes[0].reason",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:0659c7714cca1ac91746862a29ffc5cc2d950be773abf18d858adf1ffd860bc1",
+                "permissions": {
+                  "scopes": [
+                    {
+                      "name": "read:clients",
+                      "reason": "Lists the clients (used\u00a0if available)."
+                    }
+                  ],
+                  "hosts": [],
+                  "files": [],
+                  "env": []
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a secret path that is a bare name",
+      "reason": "invalid-secret-path",
+      "names": "plugins[0].versions[0].permissions.secrets[0].path",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:0feebd944b479bbcbfa095758baddc94055b0d880ab461f2f28fd4d89db29e77",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a secret path with a name that is not ASCII",
+      "reason": "invalid-secret-path",
+      "names": "plugins[0].versions[0].permissions.secrets[0].path",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:69002bade21a449d97508377a20fad1381e1c16891a7dd4973701fc27c033b46",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.client_ſecret",
+                      "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "secrets that are not sorted",
+      "reason": "unsorted-permissions",
+      "names": "plugins[0].versions[0].permissions.secrets",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:7f2fd1c6117b957a02275e56315e7a0932b2b190752a9516f2200e1c22ccdc0c",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.token_encryption.encryption_key",
+                      "reason": "Reads the key to check the encryption."
+                    },
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
