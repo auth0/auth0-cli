@@ -180,30 +180,20 @@ func (s *Store) versionPath(id, version string) string {
 	return filepath.Join(s.Dir, storeDirName, filepath.FromSlash(id), version)
 }
 
-// isCanonicalVersion reports whether version is MAJOR.MINOR.PATCH written the
-// one way that makes it safe to use as a directory name.
+// isCanonicalVersion reports whether version is a plugin version written the one
+// way that makes it safe to use as a directory name: MAJOR.MINOR.PATCH with an
+// optional lowercase prerelease, at most 64 characters, no build metadata.
 func isCanonicalVersion(version string) bool {
-	parsed, ok := plugins.ParseVersion(version)
+	_, ok := plugins.ParsePluginVersion(version)
 
-	return ok && parsed.String() == version
+	return ok
 }
 
-// compareVersions compares two versions. A string that is not a version sorts
-// before every version.
+// compareVersions compares two plugin versions by semantic version precedence,
+// so that a prerelease is lower than its release. A string that is not a plugin
+// version sorts before every version.
 func compareVersions(a, b string) int {
-	left, leftOK := plugins.ParseVersion(a)
-	right, rightOK := plugins.ParseVersion(b)
-
-	switch {
-	case !leftOK && !rightOK:
-		return 0
-	case !leftOK:
-		return -1
-	case !rightOK:
-		return 1
-	default:
-		return left.Compare(right)
-	}
+	return plugins.ComparePluginVersions(a, b)
 }
 
 // lock takes the store lock, creating the plugins directory when it does not

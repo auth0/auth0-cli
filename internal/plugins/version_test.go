@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -147,4 +148,154 @@ func TestEnginesSatisfied(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestParsePluginVersion(t *testing.T) {
+	accepted := []string{
+		"0.0.0", "1.0.0", "1.39.0", "10.20.30",
+		"1.0.0-alpha", "1.0.0-beta.1", "1.0.0-rc.1", "1.0.0-0", "1.0.0-0.alpha-1.7", "1.0.0-x-y-z", "1.0.0-0a", "1.0.0-a0",
+		"1.0.0-beta.10", "1.0.0-" + strings.Repeat("a", 58),
+	}
+
+	for _, input := range accepted {
+		t.Run("accepts "+input, func(t *testing.T) {
+			got, ok := ParsePluginVersion(input)
+
+			require.True(t, ok)
+			assert.Equal(t, input, got.String(), "the parsed value reads back as the input")
+		})
+	}
+
+	rejected := map[string]string{
+		"empty":                        "",
+		"a leading v":                  "v1.0.0",
+		"two numbers":                  "1.0",
+		"four numbers":                 "1.0.0.0",
+		"a leading zero":               "01.0.0",
+		"a leading zero in the minor":  "1.00.0",
+		"a negative number":            "1.-1.0",
+		"a sign":                       "+1.0.0",
+		"a number that overflows":      "99999999999999999999.0.0",
+		"a trailing space":             "1.0.0 ",
+		"a leading space":              " 1.0.0",
+		"a newline":                    "1.0.0\n",
+		"a path":                       "../1.0.0",
+		"a slash in the prerelease":    "1.0.0-beta/1",
+		"a backslash in a prerelease":  "1.0.0-beta\\1",
+		"build metadata":               "1.0.0+build.1",
+		"a prerelease and build":       "1.0.0-beta.1+build.1",
+		"an empty prerelease":          "1.0.0-",
+		"an empty identifier":          "1.0.0-a..b",
+		"a trailing dot":               "1.0.0-beta.",
+		"a leading dot":                "1.0.0-.beta",
+		"a numeric leading zero":       "1.0.0-01",
+		"a leading zero identifier":    "1.0.0-beta.01",
+		"uppercase letters":            "1.0.0-RC.1",
+		"one uppercase letter":         "1.0.0-rC.1",
+		"an underscore":                "1.0.0-beta_1",
+		"a non ASCII letter":           "1.0.0-b\xc3\xa9ta",
+		"a non ASCII digit":            "1.0.0-\xd9\xa1",
+		"a version of 65 characters":   "1.0.0-" + strings.Repeat("a", 59),
+		"a version that is not a core": "dev",
+	}
+
+	for name, input := range rejected {
+		t.Run("rejects "+name, func(t *testing.T) {
+			_, ok := ParsePluginVersion(input)
+
+			assert.False(t, ok, "%q", input)
+		})
+	}
+}
+
+func TestPluginVersion_Compare(t *testing.T) {
+	// Each row lists versions from the lowest to the highest, following the
+	// precedence rules of semantic versioning.
+	chains := [][]string{
+		{"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0"},
+		{"1.0.0-0", "1.0.0-1", "1.0.0-9", "1.0.0-10", "1.0.0-a"},
+		{"1.0.0-beta.2", "1.0.0-beta.10"},
+		{"1.0.0-1.2", "1.0.0-1.2.0", "1.0.0-1.3"},
+		{"0.9.9", "1.0.0-alpha", "1.0.0", "1.0.1-alpha", "1.0.1", "1.1.0-alpha", "1.1.0", "2.0.0-rc.1", "2.0.0", "10.0.0"},
+		{"1.0.0-x-1", "1.0.0-x-2", "1.0.0-y"},
+	}
+
+	for _, chain := range chains {
+		for low := 0; low < len(chain); low++ {
+			for high := low; high < len(chain); high++ {
+				want := 0
+				if high > low {
+					want = -1
+				}
+
+				t.Run(chain[low]+" against "+chain[high], func(t *testing.T) {
+					a, ok := ParsePluginVersion(chain[low])
+					require.True(t, ok)
+
+					b, ok := ParsePluginVersion(chain[high])
+					require.True(t, ok)
+
+					assert.Equal(t, want, a.Compare(b))
+					assert.Equal(t, -want, b.Compare(a))
+					assert.Equal(t, want, ComparePluginVersions(chain[low], chain[high]))
+				})
+			}
+		}
+	}
+}
+
+func TestComparePluginVersions_InvalidTextIsLowest(t *testing.T) {
+	assert.Equal(t, -1, ComparePluginVersions("1.0.0-RC.1", "0.0.1"))
+	assert.Equal(t, 1, ComparePluginVersions("0.0.1", "v1.0.0"))
+	assert.Equal(t, 0, ComparePluginVersions("1.0.0+a", "1.0.0+b"))
+}
+
+func TestPluginVersion_Tag(t *testing.T) {
+	tests := []struct {
+		version       string
+		wantTag       string
+		wantStability string
+		prerelease    bool
+	}{
+		{"1.0.0", "", "stable", false},
+		{"0.1.0", "", "stable", false},
+		{"1.0.0-beta.1", "beta", "beta", true},
+		{"1.0.0-beta", "beta", "beta", true},
+		{"1.0.0-alpha.3", "alpha", "alpha", true},
+		{"1.0.0-rc.1", "rc", "rc", true},
+		{"1.0.0-snapshot", "snapshot", "snapshot", true},
+		{"1.0.0-0", "prerelease", "prerelease", true},
+		{"1.0.0-1.beta", "prerelease", "prerelease", true},
+		{"1.0.0-beta-1", "prerelease", "prerelease", true},
+		{"1.0.0-rc1", "prerelease", "prerelease", true},
+		{"1.0.0-0beta", "prerelease", "prerelease", true},
+		{"1.0.0-stable", "prerelease", "prerelease", true},
+		{"1.0.0-stable.1", "prerelease", "prerelease", true},
+		{"1.0.0-stables", "stables", "stables", true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.version, func(t *testing.T) {
+			parsed, ok := ParsePluginVersion(test.version)
+			require.True(t, ok)
+
+			assert.Equal(t, test.wantTag, parsed.Tag())
+			assert.Equal(t, test.wantStability, parsed.Stability())
+			assert.Equal(t, test.prerelease, parsed.IsPrerelease())
+			assert.Equal(t, test.wantTag, VersionTag(test.version))
+			assert.Equal(t, test.wantStability, VersionStability(test.version))
+		})
+	}
+
+	t.Run("text that is not a plugin version has no tag", func(t *testing.T) {
+		assert.Empty(t, VersionTag("1.0.0-BETA.1"))
+		assert.Equal(t, "stable", VersionStability("not a version"))
+	})
+}
+
+func TestParseVersion_StillIgnoresThePrerelease(t *testing.T) {
+	got, ok := ParseVersion("1.0.0-beta.1")
+
+	require.True(t, ok)
+	assert.Equal(t, Version{1, 0, 0}, got)
 }

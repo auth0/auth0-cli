@@ -77,7 +77,12 @@ type NotAvailableError struct {
 	// is not listed.
 	Version string
 
-	// Available lists the versions that can be installed, latest first.
+	// Latest is the latest version of the plugin as the registry lists it. It is
+	// marked in Available, and it is not the highest version when that is a
+	// prerelease and the plugin has a release.
+	Latest string
+
+	// Available lists the versions that can be installed, highest first.
 	Available []string
 }
 
@@ -93,7 +98,11 @@ func (e *NotAvailableError) Error() string {
 	}
 
 	listed := append([]string(nil), e.Available...)
-	listed[0] += " (latest)"
+	for n, version := range listed {
+		if version == e.Latest {
+			listed[n] += " (latest)"
+		}
+	}
 
 	return message + "\nAvailable versions: " + strings.Join(listed, ", ")
 }

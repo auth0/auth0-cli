@@ -102,20 +102,48 @@ func TestInstall_RefusesBeforeDownloading(t *testing.T) {
 		assert.Zero(t, f.requests("2.0.0"))
 	})
 
-	t.Run("a version in a separate file that is not written as MAJOR.MINOR.PATCH", func(t *testing.T) {
+	for _, version := range []string{"1.0.0-RC.1", "1.0.0+build.1", "1.0.0-beta.01", "v1.0.0", "1.0.0-" + strings.Repeat("a", 59)} {
+		t.Run("a version in a separate file that is not a plugin version: "+version, func(t *testing.T) {
+			f := newFixture(t)
+
+			// The index itself only lists versions of the right form, so the version
+			// comes from the separate file.
+			odd := f.release(version)
+			f.store.Versions = refSource{records: []registry.VersionRecord{odd}}
+			index := f.indexFrom(registrytest.NewIndexBuilder().AddRefPlugin(registrytest.NewPlugin(testID, f.release("1.0.0"))))
+
+			_, err := f.store.Install(t.Context(), index, testID, version, store.Options{})
+
+			assert.ErrorContains(t, err, `with the version "`+version+`", which is not a plugin version`)
+			assert.Zero(t, f.requests(version))
+			assert.NoDirExists(t, f.dir)
+		})
+	}
+
+	t.Run("labels the latest version of the plugin, not the highest one", func(t *testing.T) {
 		f := newFixture(t)
 
-		// The index itself only lists versions in this form, so the version comes
-		// from the separate file.
-		prerelease := f.release("1.0.0-beta.1")
-		f.store.Versions = refSource{records: []registry.VersionRecord{prerelease}}
-		index := f.indexFrom(registrytest.NewIndexBuilder().AddRefPlugin(registrytest.NewPlugin(testID, f.release("1.0.0"))))
+		// The registry decides the latest version, which is the last record here.
+		index := f.index(f.release("2.0.0-beta.1"), f.release("1.0.0"))
 
-		_, err := f.store.Install(t.Context(), index, testID, "1.0.0-beta.1", store.Options{})
+		_, err := f.store.Install(t.Context(), index, testID, "1.8.5", store.Options{})
 
-		assert.ErrorContains(t, err, `with the version "1.0.0-beta.1", which is not in the form MAJOR.MINOR.PATCH`)
-		assert.Zero(t, f.requests("1.0.0-beta.1"))
-		assert.NoDirExists(t, f.dir)
+		var notAvailable *store.NotAvailableError
+		require.ErrorAs(t, err, &notAvailable)
+		assert.Equal(t, "1.0.0", notAvailable.Latest)
+		assert.Equal(t, []string{"2.0.0-beta.1", "1.0.0"}, notAvailable.Available, "highest first")
+		assert.Equal(t, "checkmate 1.8.5 is not available in the auth0 registry.\nAvailable versions: 2.0.0-beta.1, 1.0.0 (latest)", err.Error())
+	})
+
+	t.Run("sorts prereleases below their release and by identifier", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0-alpha.1"), f.release("1.0.0-beta.2"), f.release("1.0.0-beta.10"), f.release("1.0.0-rc.1"), f.release("1.0.0"))
+
+		_, err := f.store.Install(t.Context(), index, testID, "0.9.0", store.Options{})
+
+		var notAvailable *store.NotAvailableError
+		require.ErrorAs(t, err, &notAvailable)
+		assert.Equal(t, []string{"1.0.0", "1.0.0-rc.1", "1.0.0-beta.10", "1.0.0-beta.2", "1.0.0-alpha.1"}, notAvailable.Available)
 	})
 
 	t.Run("an artifact that is not an archive", func(t *testing.T) {

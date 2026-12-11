@@ -49,13 +49,13 @@ func (s *Store) resolve(ctx context.Context, index *registry.Index, id, requeste
 
 	position := slices.IndexFunc(records, func(record registry.VersionRecord) bool { return record.Version == version })
 	if position < 0 {
-		return plan{}, &NotAvailableError{ID: id, Version: version, Available: versionsWhere(records, installable)}
+		return plan{}, &NotAvailableError{ID: id, Version: version, Latest: plugin.Latest, Available: versionsWhere(records, installable)}
 	}
 
 	record := records[position]
 
 	if !isCanonicalVersion(record.Version) {
-		return plan{}, fmt.Errorf("the registry lists %s with the version %q, which is not in the form MAJOR.MINOR.PATCH", id, record.Version)
+		return plan{}, fmt.Errorf("the registry lists %s with the version %q, which is not a plugin version (MAJOR.MINOR.PATCH with an optional lowercase prerelease)", id, record.Version)
 	}
 
 	if revocation, revoked := index.Revoked(id, version); revoked {
