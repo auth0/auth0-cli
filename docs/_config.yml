@@ -16,12 +16,12 @@ remote_theme: just-the-docs/just-the-docs@v0.4.1
 search_enabled: true
 favicon_ico: "/assets/images/favicon.png"
 
-# Auth0 logo used by jekyll-seo-tag for og:image, twitter:image and the JSON-LD image.
+# Social card (1200x630) used by jekyll-seo-tag for og:image, twitter:image and the JSON-LD image.
 defaults:
   - scope:
       path: ""
     values:
-      image: "https://cdn.auth0.com/website/sdks/logos/auth0_light_mode.png"
+      image: "https://auth0.github.io/auth0-cli/assets/images/og-image.png"
 
 aux_links:
   "Auth0 CLI on GitHub":
