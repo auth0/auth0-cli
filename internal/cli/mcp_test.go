@@ -761,6 +761,7 @@ func TestRenderMCPResult_OrganizationSteps(t *testing.T) {
 
 			assert.Equal(t, tt.wantSteps, strings.Contains(out.String(), "set organization_usage to allow on each MCP client"), out.String())
 			assert.Contains(t, out.String(), mcpOBOPrerequisite)
+			assert.Contains(t, out.String(), "  AUTH0_CLIENT_ID=", "the SDKs read AUTH0_CLIENT_ID")
 		})
 	}
 }

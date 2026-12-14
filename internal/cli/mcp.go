@@ -1219,8 +1219,8 @@ func renderMCPResult(cli *cli, plan *mcpPlan) {
 		fmt.Fprintf(&b, "\n%s\n", ansi.Bold("MCP server "+server.Name))
 		fmt.Fprintf(&b, "  AUTH0_DOMAIN=%s\n", cli.tenant)
 		fmt.Fprintf(&b, "  AUTH0_AUDIENCE=%s\n", server.Audience)
-		fmt.Fprintf(&b, "  MCP_AUTH0_CLIENT_ID=%s\n", server.ClientID)
-		fmt.Fprintf(&b, "  MCP_AUTH0_CLIENT_SECRET=%s\n", ansi.Faint("run: auth0 apps show "+server.ClientID+" --reveal-secrets"))
+		fmt.Fprintf(&b, "  AUTH0_CLIENT_ID=%s\n", server.ClientID)
+		fmt.Fprintf(&b, "  AUTH0_CLIENT_SECRET=%s\n", ansi.Faint("run: auth0 apps show "+server.ClientID+" --reveal-secrets"))
 		for _, target := range server.Targets {
 			fmt.Fprintf(&b, "  %s %s %s\n", ansi.Faint("→"), target.Audience, ansi.Faint("scopes "+strings.Join(target.Scopes, " ")))
 		}
