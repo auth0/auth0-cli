@@ -7,11 +7,13 @@ has_toc: false
 
 Create or reconcile everything an MCP server needs to sign users in and call your APIs on their behalf.
 
-Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API.
+Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API. The default grant for third-party clients gives every third-party client in the tenant access to the MCP scopes.
 
 It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: existing resources are only updated where they differ, and existing scopes are never removed.
 
-Use --sample to write a commented sample config file to start from.
+On-Behalf-Of Token Exchange is on by default. If your server's token exchanges return 401 Unauthorized, ask Auth0 to check that it is enabled for your tenant.
+
+Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.
 
 ## Usage
 ```

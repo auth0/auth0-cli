@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/auth0/go-auth0/management"
 	managementv3 "github.com/auth0/go-auth0/v3/management"
@@ -66,6 +67,11 @@ var errMCPConfigRequired = usageError{
 	err:    errors.New("a config file is required: pass --config auth0-mcp.yaml (run 'auth0 mcp init --sample' to create one)"),
 	reason: "missing_required_flags",
 }
+
+const mcpOBOPrerequisite = "On-Behalf-Of Token Exchange is on by default. If your server's token exchanges return 401 Unauthorized, ask Auth0 to check that it is enabled for your tenant."
+
+// errMCPInitNeedsForce is returned when init cannot ask for confirmation.
+var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan above, then re-run with --force to apply it")
 
 // mcpConfig is the delegation graph declared in auth0-mcp.yaml.
 type mcpConfig struct {
@@ -169,6 +175,15 @@ func (c *mcpConfig) validate() error {
 		audiences[audience] = owner
 	}
 
+	// A space separates scopes in a token, so a scope value containing one would corrupt the scope claim.
+	checkScopes := func(owner string, scopes []string) {
+		for _, scope := range scopes {
+			if scope == "" || strings.ContainsFunc(scope, unicode.IsSpace) {
+				errs = append(errs, fmt.Errorf("%s: scope %q must be non-empty and contain no spaces; list each scope separately", owner, scope))
+			}
+		}
+	}
+
 	if len(c.MCPServers) == 0 {
 		errs = append(errs, errors.New("mcp_servers: declare at least one MCP server"))
 	}
@@ -195,13 +210,16 @@ func (c *mcpConfig) validate() error {
 			if len(tool.MCPCapabilities) == 0 {
 				errs = append(errs, fmt.Errorf("%s: set mcp_capabilities", toolOwner))
 			}
+			checkScopes(toolOwner+".mcp_capabilities", tool.MCPCapabilities)
 			for _, targetKey := range slices.Sorted(maps.Keys(tool.Targets)) {
+				targetOwner := toolOwner + ".targets." + targetKey
 				if _, ok := c.DownstreamAPIs[targetKey]; !ok {
-					errs = append(errs, fmt.Errorf("%s.targets.%s: not declared under downstream_apis", toolOwner, targetKey))
+					errs = append(errs, fmt.Errorf("%s: not declared under downstream_apis", targetOwner))
 				}
 				if len(tool.Targets[targetKey].APICapabilities) == 0 {
-					errs = append(errs, fmt.Errorf("%s.targets.%s: set api_capabilities", toolOwner, targetKey))
+					errs = append(errs, fmt.Errorf("%s: set api_capabilities", targetOwner))
 				}
+				checkScopes(targetOwner+".api_capabilities", tool.Targets[targetKey].APICapabilities)
 			}
 		}
 	}
@@ -229,9 +247,9 @@ func (c *mcpConfig) mcpServerScopes(serverKey string) scopeUsage {
 // downstreamAPIScopes returns the scopes a downstream API must define, across all MCP servers.
 func (c *mcpConfig) downstreamAPIScopes(apiKey string) scopeUsage {
 	usage := scopeUsage{}
-	for serverKey := range c.MCPServers {
+	for serverKey, server := range c.MCPServers {
 		for scope := range c.delegatedScopes(serverKey, apiKey) {
-			usage.add(scope, serverKey)
+			usage.add(scope, server.displayName(serverKey))
 		}
 	}
 	return usage
@@ -254,15 +272,18 @@ type mcpChange struct {
 	Kind    string   `json:"kind"`
 	Name    string   `json:"name"`
 	Details []string `json:"details,omitempty"`
+	// Issues are problems this command does not fix, such as on existing downstream APIs; verify fails on them.
+	Issues []string `json:"issues,omitempty"`
 
 	apply func(context.Context) error
 }
 
 type mcpServerResult struct {
-	Name     string            `json:"name"`
-	Audience string            `json:"audience"`
-	ClientID string            `json:"client_id,omitempty"`
-	Targets  []mcpTargetResult `json:"targets,omitempty"`
+	Name         string            `json:"name"`
+	Audience     string            `json:"audience"`
+	Organization string            `json:"organization"`
+	ClientID     string            `json:"client_id,omitempty"`
+	Targets      []mcpTargetResult `json:"targets,omitempty"`
 }
 
 type mcpTargetResult struct {
@@ -335,10 +356,12 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 		Long: "Create or reconcile everything an MCP server needs to sign users in and call your APIs on their behalf.\n\n" +
 			"Reads the delegation graph from a YAML file, shows the plan, and applies it after confirmation. " +
 			"It enables the required tenant settings, creates or updates the MCP server and downstream APIs and their scopes, " +
-			"creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API.\n\n" +
+			"creates one confidential On-Behalf-Of client per MCP server, and grants it the declared scopes on each downstream API. " +
+			"The default grant for third-party clients gives every third-party client in the tenant access to the MCP scopes.\n\n" +
 			"It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: " +
 			"existing resources are only updated where they differ, and existing scopes are never removed.\n\n" +
-			"Use --sample to write a commented sample config file to start from.",
+			mcpOBOPrerequisite + "\n\n" +
+			"Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.",
 		Example: `  auth0 mcp init --sample
   auth0 mcp init --config auth0-mcp.yaml --dry-run
   auth0 mcp init --config auth0-mcp.yaml
@@ -373,11 +396,15 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 				renderMCPPlan(cli, plan)
 			}
 
-			if !cli.force && cli.agentMode {
-				return errDestructiveNoConfirm
-			}
-
-			if !cli.force && canPrompt(cmd) {
+			// The plan changes tenant-wide settings and grants, so it is never applied unconfirmed.
+			if !cli.force {
+				if cli.agentMode || !canPrompt(cmd) {
+					return errMCPInitNeedsForce
+				}
+				if cli.json || cli.jsonCompact {
+					// The JSON plan prints only after apply, so name the changes being confirmed (on stderr).
+					cli.renderer.Infof("Changes to apply: %s", strings.Join(plan.pendingSteps(), "; "))
+				}
 				if confirmed := prompt.Confirm(fmt.Sprintf("Apply %d change(s) to tenant %s?", plan.pending(), cli.tenant)); !confirmed {
 					return nil
 				}
@@ -477,6 +504,9 @@ func applyMCPPlan(ctx context.Context, plan *mcpPlan) error {
 			if len(skipped) > 0 {
 				summary += "; not attempted: " + strings.Join(skipped, ", ")
 			}
+			if change.Kind == "OBO client" {
+				summary += ". If On-Behalf-Of Token Exchange is not enabled for this tenant, ask Auth0 to enable it"
+			}
 			return fmt.Errorf("failed to %s %s %q: %w\n%s. Fix the cause and re-run: applied steps show as unchanged", change.Action, change.Kind, change.Name, err, summary)
 		}
 		applied++
@@ -495,6 +525,16 @@ type mcpCheck struct {
 type mcpVerifyResult struct {
 	Checks   []mcpCheck `json:"checks"`
 	Warnings []string   `json:"warnings,omitempty"`
+}
+
+// check passes when init would change nothing and the step has no issues it leaves unfixed.
+func (c *mcpChange) check() mcpCheck {
+	check := mcpCheck{Kind: c.Kind, Name: c.Name, Passed: c.Action == mcpActionUnchanged && len(c.Issues) == 0}
+	if c.Action != mcpActionUnchanged {
+		check.Details = append([]string{"auth0 mcp init would " + c.Action + " it"}, c.Details...)
+	}
+	check.Details = append(check.Details, c.Issues...)
+	return check
 }
 
 func (r *mcpVerifyResult) failed() int {
@@ -568,31 +608,24 @@ func verifyMCPConfig(ctx context.Context, cli *cli, cfg *mcpConfig, roleIDs []st
 
 	result := &mcpVerifyResult{Warnings: plan.Warnings}
 	for _, change := range plan.Changes {
-		check := mcpCheck{Kind: change.Kind, Name: change.Name, Passed: change.Action == mcpActionUnchanged}
-		if !check.Passed {
-			check.Details = append([]string{"auth0 mcp init would " + change.Action + " it"}, change.Details...)
-		}
-		result.Checks = append(result.Checks, check)
+		result.Checks = append(result.Checks, change.check())
 	}
 
 	for _, roleID := range roleIDs {
-		check, err := checkMCPRole(ctx, cli, roleID, plan.RolePermissions)
-		if err != nil {
-			return nil, err
-		}
-		result.Checks = append(result.Checks, check)
+		result.Checks = append(result.Checks, checkMCPRole(ctx, cli, roleID, plan.RolePermissions))
 	}
 
 	return result, nil
 }
 
 // checkMCPRole reports, per API, the required permissions the role does not grant.
-func checkMCPRole(ctx context.Context, cli *cli, roleID string, required []mcpTargetResult) (mcpCheck, error) {
+// A role that cannot be read fails its check, so the rest of the report still prints.
+func checkMCPRole(ctx context.Context, cli *cli, roleID string, required []mcpTargetResult) mcpCheck {
 	granted := map[string]bool{}
 	for page := 0; ; page++ {
 		list, err := cli.api.Role.Permissions(ctx, roleID, management.Page(page), management.PerPage(100))
 		if err != nil {
-			return mcpCheck{}, fmt.Errorf("failed to read permissions for role %q: %w", roleID, err)
+			return mcpCheck{Kind: "role", Name: roleID, Details: []string{"failed to read the role's permissions: " + err.Error()}}
 		}
 		for _, permission := range list.Permissions {
 			granted[permission.GetResourceServerIdentifier()+" "+permission.GetName()] = true
@@ -615,7 +648,7 @@ func checkMCPRole(ctx context.Context, cli *cli, roleID string, required []mcpTa
 			check.Details = append(check.Details, "missing on "+api.Audience+": "+strings.Join(missing, " "))
 		}
 	}
-	return check, nil
+	return check
 }
 
 // mcpPlanner reads the tenant and turns the config into an ordered plan:
@@ -670,7 +703,7 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 
 	for _, key := range serverKeys {
 		server := cfg.MCPServers[key]
-		result := &mcpServerResult{Name: server.displayName(key), Audience: server.Audience}
+		result := &mcpServerResult{Name: server.displayName(key), Audience: server.Audience, Organization: server.Organization}
 		p.plan.Servers = append(p.plan.Servers, result)
 
 		p.planOBOClient(server, result)
@@ -687,18 +720,19 @@ func buildMCPPlan(ctx context.Context, cli *cli, cfg *mcpConfig) (*mcpPlan, erro
 		}
 	}
 
-	if err := p.warnPostLoginActions(ctx); err != nil {
-		return nil, err
-	}
+	p.warnPostLoginActions(ctx)
 
 	return p.plan, nil
 }
 
 // warnPostLoginActions flags post-login Actions, which also run during the OBO exchange.
-func (p *mcpPlanner) warnPostLoginActions(ctx context.Context) error {
+// The lookup only feeds a warning, so a failed read (e.g. no read:actions scope) is a warning too.
+func (p *mcpPlanner) warnPostLoginActions(ctx context.Context) {
 	list, err := p.cli.api.Action.Bindings(ctx, "post-login")
 	if err != nil {
-		return fmt.Errorf("failed to read post-login Actions: %w", err)
+		p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
+			"Could not read post-login Actions (%v). They also run during On-Behalf-Of token exchange; check that none of them blocks it.", err))
+		return
 	}
 
 	var names []string
@@ -714,7 +748,6 @@ func (p *mcpPlanner) warnPostLoginActions(ctx context.Context) error {
 		p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
 			"%d post-login Actions also run during On-Behalf-Of token exchange and may cause it to fail: %s.", len(names), strings.Join(names, ", ")))
 	}
-	return nil
 }
 
 // planTenantSettings enables the tenant settings every MCP deployment needs.
@@ -787,6 +820,8 @@ func (p *mcpPlanner) planDomainConnections() error {
 			id := connection.GetID()
 			change.Action = mcpActionUpdate
 			change.Details = []string{"promote to domain-level connection (is_domain_connection=true)"}
+			p.plan.Warnings = append(p.plan.Warnings, fmt.Sprintf(
+				"Promoting connection %q to domain level lets every third-party application in the tenant sign users in with it, not only MCP clients.", name))
 			change.apply = func(ctx context.Context) error {
 				return p.cli.api.Connection.Update(ctx, id, &management.Connection{IsDomainConnection: auth0.Bool(true)})
 			}
@@ -808,10 +843,11 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 	existing := p.apisByIdentifier[audience]
 
 	scopeDescription := func(scope string) string {
+		users := strings.Join(slices.Sorted(slices.Values(usage[scope])), ", ")
 		if downstream {
-			return "Delegated to MCP server(s): " + strings.Join(usage[scope], ", ")
+			return "Delegated to MCP server(s): " + users
 		}
-		return "Required by MCP tool(s): " + strings.Join(usage[scope], ", ")
+		return "Required by MCP tool(s): " + users
 	}
 
 	if existing == nil {
@@ -888,7 +924,18 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 				"This command leaves existing downstream APIs as they are; change it in the Dashboard if your API relies on permissions.", audience))
 	}
 
-	change := &mcpChange{Action: mcpActionUnchanged, Kind: kind, Name: name, Details: []string{"identifier " + audience}}
+	// The OBO exchange fails on these, but the API may serve other clients, so they are reported, not changed.
+	var issues []string
+	if downstream && !existing.GetSkipConsentForVerifiableFirstPartyClients() {
+		issues = append(issues, "user consent is not skipped for first-party clients, so On-Behalf-Of exchanges fail: "+
+			"turn on skip_consent_for_verifiable_first_party_clients")
+	}
+	if downstream && existing.GetSubjectTypeAuthorization().GetUser().GetPolicy() == "deny_all" {
+		issues = append(issues, "user access policy is deny_all, so On-Behalf-Of exchanges fail: "+
+			"set subject_type_authorization.user.policy to "+mcpGrantPolicy)
+	}
+
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: kind, Name: name, Details: []string{"identifier " + audience}, Issues: issues}
 	if len(details) > 0 {
 		id := existing.GetID()
 		change.Action = mcpActionUpdate
@@ -1030,6 +1077,10 @@ func (p *mcpPlanner) planOBOClient(server mcpServerConfig, result *mcpServerResu
 		update.TokenExchange = &management.ClientTokenExchange{AllowAnyProfileOfType: &profiles}
 		details = append(details, "allow token exchange profile "+mcpOBOProfileType)
 	}
+	if !existing.GetIsFirstParty() {
+		update.IsFirstParty = auth0.Bool(true)
+		details = append(details, "make first-party (required for On-Behalf-Of exchange)")
+	}
 	if !existing.GetOIDCConformant() {
 		update.OIDCConformant = auth0.Bool(true)
 		details = append(details, "make OIDC conformant")
@@ -1143,6 +1194,9 @@ func renderMCPPlan(cli *cli, plan *mcpPlan) {
 		for _, detail := range change.Details {
 			fmt.Fprintf(&b, "              %s\n", ansi.Faint(detail))
 		}
+		for _, issue := range change.Issues {
+			fmt.Fprintf(&b, "              %s %s\n", ansi.Yellow("!"), issue)
+		}
 	}
 	for _, warning := range plan.Warnings {
 		fmt.Fprintf(&b, "\n%s %s\n", ansi.Yellow("!"), warning)
@@ -1176,6 +1230,13 @@ func renderMCPResult(cli *cli, plan *mcpPlan) {
 		fmt.Fprintf(&b, "  %s %s\n", api.Audience, ansi.Faint(strings.Join(api.Scopes, " ")))
 	}
 	fmt.Fprintf(&b, "Use %s and %s.\n", ansi.Cyan("auth0 roles permissions add"), ansi.Cyan("auth0 users roles assign"))
+	if slices.ContainsFunc(plan.Servers, func(s *mcpServerResult) bool { return s.Organization != "disabled" }) {
+		fmt.Fprintf(&b, "\nFor sign-in through an Organization, also:\n")
+		fmt.Fprintf(&b, "  allow third-party apps in each Organization (third_party_client_access: allow)\n")
+		fmt.Fprintf(&b, "  set organization_usage to allow on each MCP client\n")
+		fmt.Fprintf(&b, "  assign the roles within the Organization; Organization sign-ins ignore tenant-wide roles\n")
+	}
+	fmt.Fprintf(&b, "\n%s\n", mcpOBOPrerequisite)
 
 	cli.renderer.Output(b.String())
 }
