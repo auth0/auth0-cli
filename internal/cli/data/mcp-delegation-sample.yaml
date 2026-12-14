@@ -10,7 +10,7 @@ mcp_servers:
     organization: disabled # required | optional | disabled
     tools:
       list_projects:
-        mcp_capabilities: [projects:read] # Scopes the MCP client needs on the MCP server.
+        mcp_capabilities: [projects:read] # Scopes the MCP client needs on the MCP server. Leave out if signing in is enough.
         targets:
           projects-api: # A key under downstream_apis.
             api_capabilities: [projects:read] # Scopes the MCP server needs on that API.

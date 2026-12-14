@@ -71,7 +71,7 @@ var errMCPConfigRequired = usageError{
 const mcpOBOPrerequisite = "On-Behalf-Of Token Exchange is on by default. If your server's token exchanges return 401 Unauthorized, ask Auth0 to check that it is enabled for your tenant."
 
 // errMCPInitNeedsForce is returned when init cannot ask for confirmation.
-var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan above, then re-run with --force to apply it")
+var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan, then re-run with --force to apply it")
 
 // mcpConfig is the delegation graph declared in auth0-mcp.yaml.
 type mcpConfig struct {
@@ -117,6 +117,14 @@ func (u scopeUsage) add(scope, user string) {
 
 func (u scopeUsage) scopes() []string {
 	return slices.Sorted(maps.Keys(u))
+}
+
+// scopeList names the scopes for a plan detail, or says there are none.
+func scopeList(scopes []string) string {
+	if len(scopes) == 0 {
+		return "no scopes"
+	}
+	return "scopes " + strings.Join(scopes, ", ")
 }
 
 func (s mcpServerConfig) displayName(key string) string {
@@ -207,9 +215,7 @@ func (c *mcpConfig) validate() error {
 		for _, toolKey := range slices.Sorted(maps.Keys(server.Tools)) {
 			tool := server.Tools[toolKey]
 			toolOwner := owner + ".tools." + toolKey
-			if len(tool.MCPCapabilities) == 0 {
-				errs = append(errs, fmt.Errorf("%s: set mcp_capabilities", toolOwner))
-			}
+			// Both mcp_capabilities and targets are optional: a tool without scopes needs only a signed-in user.
 			checkScopes(toolOwner+".mcp_capabilities", tool.MCPCapabilities)
 			for _, targetKey := range slices.Sorted(maps.Keys(tool.Targets)) {
 				targetOwner := toolOwner + ".targets." + targetKey
@@ -399,6 +405,9 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 			// The plan changes tenant-wide settings and grants, so it is never applied unconfirmed.
 			if !cli.force {
 				if cli.agentMode || !canPrompt(cmd) {
+					if cli.json || cli.jsonCompact {
+						renderMCPPlan(cli, plan) // JSON mode prints nothing before this, so the plan to review goes to stdout.
+					}
 					return errMCPInitNeedsForce
 				}
 				if cli.json || cli.jsonCompact {
@@ -472,10 +481,13 @@ func writeMCPSampleConfig(cmd *cobra.Command, cli *cli, path string) error {
 		return fmt.Errorf("failed to write %s: %w", path, err)
 	}
 
-	cli.renderer.Successf("Sample config written to %s.", ansi.Green(path))
-	if cli.renderer.AgentMode {
+	if cli.json || cli.jsonCompact {
+		renderMCPJSON(cli, struct {
+			Path string `json:"path"`
+		}{path})
 		return nil
 	}
+	cli.renderer.Successf("Sample config written to %s.", ansi.Green(path))
 	cli.renderer.Output(fmt.Sprintf("\nNext steps:\n"+
 		"  1. Configure it for your MCP server: set its audience (the URL it is served from), its tools\n"+
 		"     and their scopes, and the APIs each tool calls on the user's behalf.\n"+
@@ -866,7 +878,7 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 		}
 		details := []string{
 			"identifier " + audience,
-			"scopes " + strings.Join(usage.scopes(), ", "),
+			scopeList(usage.scopes()),
 			"RS256, RBAC on, permissions claim in access tokens",
 		}
 		if downstream {
@@ -1144,7 +1156,7 @@ func (p *mcpPlanner) planGrant(
 		}
 	}
 
-	change := &mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{"user-delegated, scopes " + strings.Join(existing, ", ")}}
+	change := &mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{"user-delegated, " + scopeList(existing)}}
 	if len(missing) > 0 {
 		id := grant.GetID()
 		all := append(slices.Clone(existing), missing...)
@@ -1163,7 +1175,7 @@ func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func(
 		Action:  mcpActionCreate,
 		Kind:    "client grant",
 		Name:    name,
-		Details: []string{"user-delegated, scopes " + strings.Join(scopes, ", ")},
+		Details: []string{"user-delegated, " + scopeList(scopes)},
 		apply: func(ctx context.Context) error {
 			// Built at apply time so a grant for a just-created OBO client gets its new client ID.
 			grant := newGrant()
@@ -1242,7 +1254,7 @@ func renderMCPResult(cli *cli, plan *mcpPlan) {
 }
 
 func renderMCPJSON(cli *cli, result any) {
-	if cli.renderer.Format == display.OutputFormatJSONCompact {
+	if cli.renderer.Format == display.OutputFormatJSONCompact || cli.renderer.AgentMode {
 		cli.renderer.JSONCompactResult(result)
 		return
 	}

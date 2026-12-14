@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -109,12 +110,20 @@ mcp_servers:
 			wantErr: "organization must be one of",
 		},
 		{
-			name: "tool without an MCP capability",
+			name: "tool that needs only sign-in",
 			config: `
 mcp_servers:
-  a: {audience: https://a.example.com, organization: disabled, tools: {t: {}}}
+  a: {audience: https://a.example.com, organization: disabled, tools: {whoami: {}}}
 `,
-			wantErr: "set mcp_capabilities",
+		},
+		{
+			name: "tool that needs only sign-in calls an API",
+			config: `
+mcp_servers:
+  a: {audience: https://a.example.com, organization: disabled, tools: {t: {targets: {api: {api_capabilities: [read:x]}}}}}
+downstream_apis:
+  api: {audience: https://api.example.com}
+`,
 		},
 		{
 			name: "target not declared as a downstream API",
@@ -699,12 +708,42 @@ func TestMCPInitCmd_RequiresForceWithoutPrompt(t *testing.T) {
 		path := writeMCPConfig(t, mcpTestConfig)
 		cli, m := newMCPTestCLI(t)
 		cli.agentMode = agentMode
+		var out bytes.Buffer
+		cli.renderer.ResultWriter = &out
 		expectFreshTenantReads(m) // Plan only: no update or create may run.
 
 		cmd := mcpInitCmd(cli)
-		cmd.SetArgs([]string{"--config", path})
+		args := []string{"--config", path}
+		if agentMode {
+			args = append(args, "--json") // Agent mode defaults to JSON output.
+		}
+		cmd.SetArgs(args)
 		assert.ErrorIs(t, cmd.Execute(), errMCPInitNeedsForce, "agent mode %v", agentMode)
+
+		// The error asks to review the plan, so the plan must be printed in both modes.
+		if !agentMode {
+			assert.Contains(t, out.String(), "MCP delegation plan for")
+			continue
+		}
+		var plan mcpPlan
+		require.NoError(t, json.Unmarshal(out.Bytes(), &plan), out.String())
+		assert.NotEmpty(t, plan.Changes)
+		assert.False(t, plan.Applied)
 	}
+}
+
+func TestWriteMCPSampleConfig_JSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth0-mcp.yaml")
+	cli, _ := newMCPTestCLI(t)
+	var out bytes.Buffer
+	cli.renderer.ResultWriter = &out
+
+	cmd := mcpInitCmd(cli)
+	cmd.SetArgs([]string{"--sample", "--config", path, "--json"})
+	require.NoError(t, cmd.Execute())
+
+	assert.JSONEq(t, `{"path":`+strconv.Quote(path)+`}`, out.String())
+	assert.FileExists(t, path)
 }
 
 func TestMCPVerifyCmd_Output(t *testing.T) {
