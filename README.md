@@ -1,6 +1,7 @@
 ![Auth0 CLI](https://cdn.auth0.com/website/cdts/banners/auth0-cli-banner.png)
 
 <div align="center">
+  <h1>Auth0 CLI</h1>
 
 [![GoDoc](https://pkg.go.dev/badge/github.com/auth0/auth0-cli.svg)](https://pkg.go.dev/github.com/auth0/auth0-cli)
 [![Go Report Card](https://goreportcard.com/badge/github.com/auth0/auth0-cli?style=flat-square)](https://goreportcard.com/report/github.com/auth0/auth0-cli)
