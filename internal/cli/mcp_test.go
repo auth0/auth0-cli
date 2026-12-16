@@ -371,6 +371,70 @@ func TestBuildMCPPlan_FreshTenant(t *testing.T) {
 	assert.Equal(t, "obo_client", plan.Servers[0].ClientID)
 }
 
+func TestMCPPlan_IssuesError(t *testing.T) {
+	tests := []struct {
+		name    string
+		changes []*mcpChange
+		wantErr string
+	}{
+		{name: "no issues", changes: []*mcpChange{{Kind: "downstream API", Name: "orders"}}},
+		{
+			name: "an existing API that blocks the exchange",
+			changes: []*mcpChange{
+				{Kind: "downstream API", Name: "orders", Issues: []string{"user consent is not skipped"}},
+				{Kind: "downstream API", Name: "inventory"},
+			},
+			wantErr: "1 step(s) have problems init does not fix: downstream API orders. Fix them, then run 'auth0 mcp verify --config auth0-mcp.yaml'",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&mcpPlan{Changes: tt.changes}).issuesError("auth0-mcp.yaml")
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestApplyMCPPlan_ScopelessServer(t *testing.T) {
+	// The SDK quickstart's server: one tool that needs only a signed-in user.
+	cfg, err := loadMCPConfig(writeMCPConfig(t, `
+tenant: {domain_connections: [Username-Password-Authentication]}
+mcp_servers:
+  hello: {audience: https://mcp.example.com/mcp, organization: disabled, tools: {whoami: {}}}
+`))
+	require.NoError(t, err)
+	cli, m := newMCPTestCLI(t)
+	ctx := context.Background()
+
+	expectFreshTenantReads(m)
+	plan, err := buildMCPPlan(ctx, cli, cfg)
+	require.NoError(t, err)
+
+	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil, nil)
+	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
+	m.api.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rs *management.ResourceServer, _ ...any) error {
+		body, err := json.Marshal(rs)
+		require.NoError(t, err)
+		assert.Contains(t, string(body), `"scopes":[]`, `Auth0 rejects "scopes": null`)
+		return nil
+	})
+	m.client.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	m.grant.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, g *managementv3.CreateClientGrantRequestContent, _ ...any) (*managementv3.CreateClientGrantResponseContent, error) {
+			assert.Empty(t, g.Scope)
+			require.NotNil(t, g.AllowAllScopes, "Auth0 rejects a grant with no scopes, so a scopeless server allows all (none)")
+			assert.True(t, *g.AllowAllScopes)
+			return nil, nil
+		})
+
+	require.NoError(t, applyMCPPlan(ctx, plan))
+}
+
 func TestApplyMCPPlan_StopsAtFirstFailure(t *testing.T) {
 	cfg, err := loadMCPConfig(writeMCPConfig(t, mcpTestConfig))
 	require.NoError(t, err)
@@ -690,6 +754,22 @@ func TestPlanGrant_AddsMissingScopes(t *testing.T) {
 		Scope: []string{"projects:read", "invoices:read"},
 	}).Return(nil, nil)
 	require.NoError(t, change.apply(context.Background()), "existing scopes are kept and the missing one appended")
+}
+
+func TestPlanGrant_AllowAllScopesCoversNewScopes(t *testing.T) {
+	// A server created without scopes got allow_all_scopes; Auth0 rejects adding a scope list to it.
+	const audience = "https://mcp.example.com/mcp"
+	cli, _ := newMCPTestCLI(t)
+	thirdParty := managementv3.ClientGrantDefaultForEnumThirdPartyClients
+	p := &mcpPlanner{cli: cli, plan: &mcpPlan{}, userGrants: []*managementv3.ClientGrantResponseContent{
+		{ID: auth0.String("cgr_third_party"), DefaultFor: &thirdParty, Audience: auth0.String(audience), AllowAllScopes: auth0.Bool(true)},
+	}}
+
+	p.planThirdPartyGrant(audience, []string{"tool:greet"})
+
+	change := p.plan.Changes[0]
+	assert.Equal(t, mcpActionUnchanged, change.Action, "no update is sent, so the mock fails on any Update call")
+	assert.Equal(t, []string{"user-delegated, all scopes (allow_all_scopes)"}, change.Details)
 }
 
 func TestWarnPostLoginActions_UnreadableIsAWarning(t *testing.T) {

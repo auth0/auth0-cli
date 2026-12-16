@@ -11,9 +11,11 @@ Reads the delegation graph from a YAML file, shows the plan, and applies it afte
 
 It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: existing resources are only updated where they differ, and existing scopes are never removed.
 
-On-Behalf-Of Token Exchange is on by default. If your server's token exchanges return 401 Unauthorized, ask Auth0 to check that it is enabled for your tenant.
+On-Behalf-Of Token Exchange is on by default. If your server's token exchanges fail with "Profile not enabled for tenant", ask Auth0 to enable it for your tenant.
 
 Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.
+
+init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.
 
 ## Usage
 ```

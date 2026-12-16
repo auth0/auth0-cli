@@ -68,7 +68,7 @@ var errMCPConfigRequired = usageError{
 	reason: "missing_required_flags",
 }
 
-const mcpOBOPrerequisite = "On-Behalf-Of Token Exchange is on by default. If your server's token exchanges return 401 Unauthorized, ask Auth0 to check that it is enabled for your tenant."
+const mcpOBOPrerequisite = `On-Behalf-Of Token Exchange is on by default. If your server's token exchanges fail with "Profile not enabled for tenant", ask Auth0 to enable it for your tenant.`
 
 // errMCPInitNeedsForce is returned when init cannot ask for confirmation.
 var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan, then re-run with --force to apply it")
@@ -324,6 +324,21 @@ func (p *mcpPlan) pendingSteps() []string {
 	return steps
 }
 
+// issuesError fails init when steps keep problems it reports but does not fix, as verify does.
+func (p *mcpPlan) issuesError(configPath string) error {
+	var steps []string
+	for _, change := range p.Changes {
+		if len(change.Issues) > 0 {
+			steps = append(steps, change.Kind+" "+change.Name)
+		}
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d step(s) have problems init does not fix: %s. Fix them, then run 'auth0 mcp verify --config %s'",
+		len(steps), strings.Join(steps, ", "), configPath)
+}
+
 func (p *mcpPlan) pending() int {
 	count := 0
 	for _, change := range p.Changes {
@@ -367,7 +382,8 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 			"It never creates Organizations, adds members, or changes role assignments. Re-running it is safe: " +
 			"existing resources are only updated where they differ, and existing scopes are never removed.\n\n" +
 			mcpOBOPrerequisite + "\n\n" +
-			"Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.",
+			"Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.\n\n" +
+			"init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.",
 		Example: `  auth0 mcp init --sample
   auth0 mcp init --config auth0-mcp.yaml --dry-run
   auth0 mcp init --config auth0-mcp.yaml
@@ -393,9 +409,13 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 				return err
 			}
 
-			if inputs.DryRun || plan.pending() == 0 {
+			if inputs.DryRun {
 				renderMCPPlan(cli, plan)
 				return nil
+			}
+			if plan.pending() == 0 {
+				renderMCPPlan(cli, plan)
+				return plan.issuesError(inputs.ConfigPath)
 			}
 
 			if !cli.json && !cli.jsonCompact {
@@ -441,7 +461,7 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 				return fmt.Errorf("%d step(s) still differ from the config after apply: %s. Run 'auth0 mcp verify --config %s' to see what differs",
 					len(plan.Unconfirmed), strings.Join(plan.Unconfirmed, ", "), inputs.ConfigPath)
 			}
-			return nil
+			return plan.issuesError(inputs.ConfigPath)
 		},
 	}
 
@@ -863,7 +883,7 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 	}
 
 	if existing == nil {
-		var scopes []management.ResourceServerScope
+		var scopes []management.ResourceServerScope // Never nil: Auth0 rejects "scopes": null.
 		for _, scope := range usage.scopes() {
 			scopes = append(scopes, management.ResourceServerScope{Value: auth0.String(scope), Description: auth0.String(scopeDescription(scope))})
 		}
@@ -1148,6 +1168,11 @@ func (p *mcpPlanner) planGrant(
 	}
 
 	grant := p.userGrants[i]
+	if grant.GetAllowAllScopes() {
+		// Already covers every scope on the API, and Auth0 rejects a scope list alongside it.
+		p.plan.add(&mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{"user-delegated, all scopes (allow_all_scopes)"}})
+		return
+	}
 	existing := grant.GetScope()
 	var missing []string
 	for _, scope := range scopes {
@@ -1182,6 +1207,11 @@ func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func(
 			userSubject := managementv3.ClientGrantSubjectTypeEnumUser
 			grant.SubjectType = &userSubject
 			grant.Scope = scopes
+			if len(scopes) == 0 {
+				// Auth0 rejects a grant with no scopes. On a server whose tools need none, allowing
+				// all scopes of an API that has none grants only sign-in.
+				grant.AllowAllScopes = auth0.Bool(true)
+			}
 			_, err := p.cli.apiv3.ClientGrant.Create(ctx, grant)
 			return err
 		},
