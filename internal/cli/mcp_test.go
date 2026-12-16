@@ -371,6 +371,32 @@ func TestBuildMCPPlan_FreshTenant(t *testing.T) {
 	assert.Equal(t, "obo_client", plan.Servers[0].ClientID)
 }
 
+func TestMCPVerifyFixes(t *testing.T) {
+	const init = " Run auth0 mcp init --config auth0-mcp.yaml to fix the tenant."
+	const manual = " Fix the problems listed above by hand: init leaves existing APIs as they are."
+	const roles = " Run auth0 roles permissions add to fix roles."
+	tests := []struct {
+		name   string
+		checks []mcpCheck
+		want   string
+	}{
+		{name: "init would create a step", checks: []mcpCheck{{Kind: "MCP server API", fixedByInit: true}}, want: init},
+		{name: "only an existing API that blocks the exchange", checks: []mcpCheck{{Kind: "downstream API", manualFix: true}}, want: manual},
+		{name: "only a role", checks: []mcpCheck{{Kind: "role"}}, want: roles},
+		{
+			name:   "all three, passed checks ignored",
+			checks: []mcpCheck{{Kind: "role"}, {Kind: "downstream API", manualFix: true}, {Kind: "OBO client", fixedByInit: true}, {Kind: "connection", Passed: true, fixedByInit: true}},
+			want:   init + manual + roles,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, mcpVerifyFixes(&mcpVerifyResult{Checks: tt.checks}, "auth0-mcp.yaml"))
+		})
+	}
+}
+
 func TestMCPPlan_IssuesError(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -414,6 +440,8 @@ mcp_servers:
 	expectFreshTenantReads(m)
 	plan, err := buildMCPPlan(ctx, cli, cfg)
 	require.NoError(t, err)
+	grant := plan.Changes[len(plan.Changes)-1]
+	assert.Equal(t, []string{mcpAllowAllScopesDetail}, grant.Details, "the plan says the grant covers scopes added later")
 
 	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil, nil)
 	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
@@ -640,7 +668,7 @@ func TestPlanResourceServer_DownstreamIssues(t *testing.T) {
 		{
 			name:       "consent not skipped",
 			existing:   &management.ResourceServer{},
-			wantIssues: []string{"user consent is not skipped for first-party clients"},
+			wantIssues: []string{`Fix by hand: auth0 api patch resource-servers/rs_1 --data '{"skip_consent_for_verifiable_first_party_clients":true}'`},
 		},
 		{
 			name: "users denied",
@@ -650,12 +678,13 @@ func TestPlanResourceServer_DownstreamIssues(t *testing.T) {
 					User: &management.ResourceServerSubjectTypeAuthorizationUser{Policy: auth0.String("deny_all")},
 				},
 			},
-			wantIssues: []string{"user access policy is deny_all"},
+			wantIssues: []string{`Fix by hand: auth0 api patch resource-servers/rs_1 --data '{"subject_type_authorization":{"user":{"policy":"require_client_grant"}}}'`},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.existing.ID = auth0.String("rs_1")
 			tt.existing.Identifier = auth0.String(audience)
 			tt.existing.TokenDialect = auth0.String(mcpTokenDialect)
 			tt.existing.EnforcePolicies = auth0.Bool(true)
@@ -769,7 +798,7 @@ func TestPlanGrant_AllowAllScopesCoversNewScopes(t *testing.T) {
 
 	change := p.plan.Changes[0]
 	assert.Equal(t, mcpActionUnchanged, change.Action, "no update is sent, so the mock fails on any Update call")
-	assert.Equal(t, []string{"user-delegated, all scopes (allow_all_scopes)"}, change.Details)
+	assert.Equal(t, []string{mcpAllowAllScopesDetail}, change.Details)
 }
 
 func TestWarnPostLoginActions_UnreadableIsAWarning(t *testing.T) {

@@ -17,6 +17,8 @@ Without a terminal to confirm in, pass --force to apply. Use --sample to write a
 
 init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.
 
+If no tool on an MCP server declares a scope, its third-party grant uses allow_all_scopes, because Auth0 rejects a grant without scopes. The grant keeps it: any scope added to that API later, including in the Dashboard, goes to every third-party client.
+
 ## Usage
 ```
 auth0 mcp init [flags]

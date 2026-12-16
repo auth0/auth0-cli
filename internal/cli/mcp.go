@@ -70,6 +70,9 @@ var errMCPConfigRequired = usageError{
 
 const mcpOBOPrerequisite = `On-Behalf-Of Token Exchange is on by default. If your server's token exchanges fail with "Profile not enabled for tenant", ask Auth0 to enable it for your tenant.`
 
+// mcpAllowAllScopesDetail describes the grant of a server whose tools declare no scopes.
+const mcpAllowAllScopesDetail = "user-delegated, all scopes (allow_all_scopes): any scope added to this API later, including in the Dashboard, goes to every third-party client"
+
 // errMCPInitNeedsForce is returned when init cannot ask for confirmation.
 var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan, then re-run with --force to apply it")
 
@@ -383,7 +386,9 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 			"existing resources are only updated where they differ, and existing scopes are never removed.\n\n" +
 			mcpOBOPrerequisite + "\n\n" +
 			"Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.\n\n" +
-			"init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.",
+			"init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.\n\n" +
+			"If no tool on an MCP server declares a scope, its third-party grant uses allow_all_scopes, because Auth0 rejects a grant without scopes. " +
+			"The grant keeps it: any scope added to that API later, including in the Dashboard, goes to every third-party client.",
 		Example: `  auth0 mcp init --sample
   auth0 mcp init --config auth0-mcp.yaml --dry-run
   auth0 mcp init --config auth0-mcp.yaml
@@ -552,6 +557,9 @@ type mcpCheck struct {
 	Name    string   `json:"name"`
 	Passed  bool     `json:"passed"`
 	Details []string `json:"details,omitempty"`
+
+	fixedByInit bool // The init command would create or update it.
+	manualFix   bool // Has problems init does not fix.
 }
 
 type mcpVerifyResult struct {
@@ -561,7 +569,13 @@ type mcpVerifyResult struct {
 
 // check passes when init would change nothing and the step has no issues it leaves unfixed.
 func (c *mcpChange) check() mcpCheck {
-	check := mcpCheck{Kind: c.Kind, Name: c.Name, Passed: c.Action == mcpActionUnchanged && len(c.Issues) == 0}
+	check := mcpCheck{
+		Kind:        c.Kind,
+		Name:        c.Name,
+		Passed:      c.Action == mcpActionUnchanged && len(c.Issues) == 0,
+		fixedByInit: c.Action != mcpActionUnchanged,
+		manualFix:   len(c.Issues) > 0,
+	}
 	if c.Action != mcpActionUnchanged {
 		check.Details = append([]string{"auth0 mcp init would " + c.Action + " it"}, c.Details...)
 	}
@@ -959,12 +973,12 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 	// The OBO exchange fails on these, but the API may serve other clients, so they are reported, not changed.
 	var issues []string
 	if downstream && !existing.GetSkipConsentForVerifiableFirstPartyClients() {
-		issues = append(issues, "user consent is not skipped for first-party clients, so On-Behalf-Of exchanges fail: "+
-			"turn on skip_consent_for_verifiable_first_party_clients")
+		issues = append(issues, fmt.Sprintf("user consent is not skipped for first-party clients, so On-Behalf-Of exchanges fail. "+
+			`Fix by hand: auth0 api patch resource-servers/%s --data '{"skip_consent_for_verifiable_first_party_clients":true}'`, existing.GetID()))
 	}
 	if downstream && existing.GetSubjectTypeAuthorization().GetUser().GetPolicy() == "deny_all" {
-		issues = append(issues, "user access policy is deny_all, so On-Behalf-Of exchanges fail: "+
-			"set subject_type_authorization.user.policy to "+mcpGrantPolicy)
+		issues = append(issues, fmt.Sprintf("user access policy is deny_all, so On-Behalf-Of exchanges fail. "+
+			`Fix by hand: auth0 api patch resource-servers/%s --data '{"subject_type_authorization":{"user":{"policy":%q}}}'`, existing.GetID(), mcpGrantPolicy))
 	}
 
 	change := &mcpChange{Action: mcpActionUnchanged, Kind: kind, Name: name, Details: []string{"identifier " + audience}, Issues: issues}
@@ -1170,7 +1184,7 @@ func (p *mcpPlanner) planGrant(
 	grant := p.userGrants[i]
 	if grant.GetAllowAllScopes() {
 		// Already covers every scope on the API, and Auth0 rejects a scope list alongside it.
-		p.plan.add(&mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{"user-delegated, all scopes (allow_all_scopes)"}})
+		p.plan.add(&mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{mcpAllowAllScopesDetail}})
 		return
 	}
 	existing := grant.GetScope()
@@ -1196,11 +1210,15 @@ func (p *mcpPlanner) planGrant(
 }
 
 func (p *mcpPlanner) addGrantCreate(name string, scopes []string, newGrant func() *managementv3.CreateClientGrantRequestContent) {
+	detail := "user-delegated, " + scopeList(scopes)
+	if len(scopes) == 0 {
+		detail = mcpAllowAllScopesDetail
+	}
 	p.plan.add(&mcpChange{
 		Action:  mcpActionCreate,
 		Kind:    "client grant",
 		Name:    name,
-		Details: []string{"user-delegated, " + scopeList(scopes)},
+		Details: []string{detail},
 		apply: func(ctx context.Context) error {
 			// Built at apply time so a grant for a just-created OBO client gets its new client ID.
 			grant := newGrant()
@@ -1291,6 +1309,31 @@ func renderMCPJSON(cli *cli, result any) {
 	cli.renderer.JSONResult(result)
 }
 
+// mcpVerifyFixes names only the fixes that apply to the failed checks.
+func mcpVerifyFixes(result *mcpVerifyResult, configPath string) string {
+	var byInit, manual, roles bool
+	for _, check := range result.Checks {
+		if check.Passed {
+			continue
+		}
+		byInit = byInit || check.fixedByInit
+		manual = manual || check.manualFix
+		roles = roles || check.Kind == "role"
+	}
+
+	var fixes string
+	if byInit {
+		fixes += fmt.Sprintf(" Run %s to fix the tenant.", ansi.Cyan("auth0 mcp init --config "+configPath))
+	}
+	if manual {
+		fixes += " Fix the problems listed above by hand: init leaves existing APIs as they are."
+	}
+	if roles {
+		fixes += fmt.Sprintf(" Run %s to fix roles.", ansi.Cyan("auth0 roles permissions add"))
+	}
+	return fixes
+}
+
 func renderMCPVerify(cli *cli, result *mcpVerifyResult, configPath string) {
 	if cli.json || cli.jsonCompact {
 		renderMCPJSON(cli, result)
@@ -1314,8 +1357,7 @@ func renderMCPVerify(cli *cli, result *mcpVerifyResult, configPath string) {
 	}
 
 	if failed := result.failed(); failed > 0 {
-		fmt.Fprintf(&b, "\n%d of %d check(s) failed. Run %s to fix the tenant, and %s to fix roles.\n",
-			failed, len(result.Checks), ansi.Cyan("auth0 mcp init --config "+configPath), ansi.Cyan("auth0 roles permissions add"))
+		fmt.Fprintf(&b, "\n%d of %d check(s) failed.%s\n", failed, len(result.Checks), mcpVerifyFixes(result, configPath))
 	} else {
 		fmt.Fprintf(&b, "\nAll %d check(s) passed.\n", len(result.Checks))
 	}
