@@ -1,17 +1,42 @@
 ---
 layout: home
+has_toc: false
 ---
+
+![Auth0 CLI](https://cdn.auth0.com/website/cdts/banners/auth0-cli-banner.png)
 
 Build, manage and test your [Auth0](https://auth0.com/) integrations from the command line.
 
 ## Installation
 
-### macOS
+### Linux and macOS
 
 Install via [Homebrew](https://brew.sh/):
 
 ```
-brew tap auth0/auth0-cli && brew install auth0
+brew install auth0
+```
+
+{: .note }
+The CLI is now available in the official Homebrew core, so a custom tap is no longer needed. If you previously installed via the `auth0/auth0-cli` tap, migrate with:
+
+```
+brew uninstall auth0 && brew untap auth0/auth0-cli
+brew install auth0
+```
+
+Install via [cURL](https://curl.se/):
+
+Download the binary, which is placed in `./auth0`:
+
+```
+curl -sSfL https://raw.githubusercontent.com/auth0/auth0-cli/main/install.sh | sh -s -- -b .
+```
+
+Optionally, to run the binary from any directory, move it to a place in your `$PATH`:
+
+```
+sudo mv ./auth0 /usr/local/bin
 ```
 
 ### Windows
@@ -19,10 +44,18 @@ brew tap auth0/auth0-cli && brew install auth0
 Install via [Scoop](https://scoop.sh/):
 
 ```
-scoop bucket add auth0 https://github.com/auth0/scoop-auth0-cli.git && scoop install auth0
+scoop install auth0
 ```
 
-Install via [Powershell](https://learn.microsoft.com/en-us/powershell/)
+{: .note }
+The CLI is now available in the official Scoop `main` bucket (enabled by default), so a custom bucket is no longer needed. If you previously installed from the `auth0/scoop-auth0-cli` bucket, migrate with:
+
+```
+scoop uninstall auth0 && scoop bucket rm auth0
+scoop install auth0
+```
+
+Install via [Powershell](https://learn.microsoft.com/en-us/powershell/):
 
 ```
 #fetch latest release information
@@ -35,14 +68,6 @@ Invoke-WebRequest "https://github.com/auth0/auth0-cli/releases/download/${latest
 Expand-Archive ".\auth0.zip" .\
 # To be able to run the binary from any directory, make sure you add it to your '$PATH'
 [System.Environment]::SetEnvironmentVariable('PATH', $Env:PATH + ";${pwd}")
-```
-
-### Linux
-
-Install via [cURL](https://curl.se/):
-
-```
-curl -sSfL https://raw.githubusercontent.com/auth0/auth0-cli/main/install.sh | sh -s -- -b .
 ```
 
 ### Go
@@ -60,6 +85,84 @@ go install github.com/auth0/auth0-cli/cmd/auth0@latest
 3. Run `./auth0`
 
 Autocompletion instructions for supported platforms available by running `auth0 completion -h`
+
+## Installing the Beta
+
+Want to try pre-release features? Install the beta build instead of the stable release.
+
+{: .warning }
+This is a **beta release** of the Auth0 CLI and is not yet generally available. Features and behavior may change before the final release.
+
+{: .warning }
+The beta release does not fully support the interactive **device authorization** login flow (`auth0 login` as a user). We recommend authenticating with **machine-to-machine (M2M)** client credentials while using the beta. See [Authenticating to Your Tenant](#authenticating-to-your-tenant) for details.
+
+### Beta on Linux and macOS
+
+Install via [Homebrew](https://brew.sh/):
+
+```
+brew tap auth0/auth0-cli && brew install auth0-beta
+```
+
+The `auth0-beta` formula installs the beta build as the `auth0` binary. Run it with `auth0` once installed.
+
+Install via [cURL](https://curl.se/):
+
+Download the binary, which is placed in `./auth0`:
+
+```
+curl -sSfL https://raw.githubusercontent.com/auth0/auth0-cli/beta/install.sh | sh -s -- -b .
+```
+
+Optionally, to run the binary from any directory, move it to a place in your `$PATH`:
+
+```
+sudo mv ./auth0 /usr/local/bin
+```
+
+### Beta on Windows
+
+Install via [Scoop](https://scoop.sh/):
+
+```
+scoop bucket add auth0 https://github.com/auth0/scoop-auth0-cli.git
+scoop install auth0-beta
+```
+
+The `auth0-beta` manifest installs the beta build as the `auth0` binary. Run it with `auth0` once installed.
+
+Install via [Powershell](https://learn.microsoft.com/en-us/powershell/):
+
+```
+#fetch latest beta release information
+$latestRelease = (Invoke-RestMethod -Uri "https://api.github.com/repos/auth0/auth0-cli/releases") | Where-Object { $_.prerelease -eq $true } | Select-Object -First 1
+$latestVersion = $latestRelease.tag_name
+$version = $latestVersion -replace "^v"
+# Download the binary to the current folder
+Invoke-WebRequest -Uri "https://github.com/auth0/auth0-cli/releases/download/${latestVersion}/auth0-cli_${version}_Windows_x86_64.zip" -OutFile ".\auth0.zip"
+Expand-Archive ".\auth0.zip" .\
+```
+
+### Beta with Go
+
+```
+# Make sure your $GOPATH/bin is exported on your $PATH
+# to be able to run the binary from any directory.
+
+# Latest beta code (tip of the beta branch):
+go install github.com/auth0/auth0-cli/cmd/auth0@beta
+
+# Or a specific published beta release (reproducible):
+# See https://github.com/auth0/auth0-cli/releases for available tags.
+go install github.com/auth0/auth0-cli/cmd/auth0@v1.41.0-beta.1
+```
+
+{: .note }
+Do not use `@latest` for the beta. Go's `@latest` skips pre-release versions, so it always resolves to the stable release instead of a beta.
+
+### Beta manual install
+
+Download the appropriate binary for your environment from the [releases page](https://github.com/auth0/auth0-cli/releases) and select the most recent pre-release. Then follow the same extraction and `PATH` steps described in the Manual section above and run `./auth0`.
 
 ## Authenticating to Your Tenant
 

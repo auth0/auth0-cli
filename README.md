@@ -215,7 +215,7 @@ go install github.com/auth0/auth0-cli/cmd/auth0@beta
 
 # Or a specific published beta release (reproducible):
 # See https://github.com/auth0/auth0-cli/releases for available tags.
-go install github.com/auth0/auth0-cli/cmd/auth0@v1.33.0-beta.0
+go install github.com/auth0/auth0-cli/cmd/auth0@v1.41.0-beta.1
 ```
 
 > [!NOTE]
@@ -269,16 +269,19 @@ Select **y** to proceed with your default tenant, or **N** to choose a different
 ## Available Commands
 
 - [auth0 actions](https://auth0.github.io/auth0-cli/auth0_actions.html) - Manage resources for actions
+- [auth0 acul](https://auth0.github.io/auth0-cli/auth0_acul.html) - Advanced Customization the Universal Login experience
 - [auth0 agents](https://auth0.github.io/auth0-cli/auth0_agents.html) - Manage agents (Early Access)
 - [auth0 api](https://auth0.github.io/auth0-cli/auth0_api.html) - Makes an authenticated HTTP request to the Auth0 Management API
 - [auth0 apis](https://auth0.github.io/auth0-cli/auth0_apis.html) - Manage resources for APIs
 - [auth0 apps](https://auth0.github.io/auth0-cli/auth0_apps.html) - Manage resources for applications
 - [auth0 client-grants](https://auth0.github.io/auth0-cli/auth0_client-grants.html) - Manage client grants
+- [auth0 commands](https://auth0.github.io/auth0-cli/auth0_commands.html) - Discover every CLI command in one place, for humans and AI agents
 - [auth0 completion](https://auth0.github.io/auth0-cli/auth0_completion.html) - Setup autocomplete features for this CLI on your terminal
 - [auth0 connections](https://auth0.github.io/auth0-cli/auth0_connections.html) - Manage resources for connections
 - [auth0 docs](https://auth0.github.io/auth0-cli/auth0_docs.html) - Search the Auth0 documentation
 - [auth0 domains](https://auth0.github.io/auth0-cli/auth0_domains.html) - Manage custom domains
-- [auth0 email](https://auth0.github.io/auth0-cli/auth0_email.html) - Manage email settings
+- [auth0 email](https://auth0.github.io/auth0-cli/auth0_email.html) - Manage email settings and configure email providers
+- [auth0 event-streams](https://auth0.github.io/auth0-cli/auth0_event-streams.html) - Manage Event Stream
 - [auth0 experimentation](https://auth0.github.io/auth0-cli/auth0_experimentation.html) - Manage Experiment Center resources
 - [auth0 flows](https://auth0.github.io/auth0-cli/auth0_flows.html) - Manage Flows
 - [auth0 forms](https://auth0.github.io/auth0-cli/auth0_forms.html) - Manage Forms
@@ -286,16 +289,21 @@ Select **y** to proceed with your default tenant, or **N** to choose a different
 - [auth0 login](https://auth0.github.io/auth0-cli/auth0_login.html) - Authenticate the Auth0 CLI
 - [auth0 logout](https://auth0.github.io/auth0-cli/auth0_logout.html) - Log out of a tenant's session
 - [auth0 logs](https://auth0.github.io/auth0-cli/auth0_logs.html) - View tenant logs
+- [auth0 network-acl](https://auth0.github.io/auth0-cli/auth0_network-acl.html) - Manage network ACL settings
 - [auth0 orgs](https://auth0.github.io/auth0-cli/auth0_orgs.html) - Manage resources for organizations
+- [auth0 phone](https://auth0.github.io/auth0-cli/auth0_phone.html) - Manage phone providers
 - [auth0 protection](https://auth0.github.io/auth0-cli/auth0_protection.html) - Manage resources for attack protection
 - [auth0 quickstarts](https://auth0.github.io/auth0-cli/auth0_quickstarts.html) - Quickstart support for getting bootstrapped
 - [auth0 refresh-tokens](https://auth0.github.io/auth0-cli/auth0_refresh-tokens.html) - Manage resources for refresh tokens
 - [auth0 roles](https://auth0.github.io/auth0-cli/auth0_roles.html) - Manage resources for roles
 - [auth0 rules](https://auth0.github.io/auth0-cli/auth0_rules.html) - Manage resources for rules
 - [auth0 sessions](https://auth0.github.io/auth0-cli/auth0_sessions.html) - Manage resources for sessions
+- [auth0 skills](https://auth0.github.io/auth0-cli/auth0_skills.html) - Manage Auth0 skills for AI coding assistants
+- [auth0 tenant-settings](https://auth0.github.io/auth0-cli/auth0_tenant-settings.html) - Manage tenant settings
 - [auth0 tenants](https://auth0.github.io/auth0-cli/auth0_tenants.html) - Manage configured tenants
-- [auth0 test](https://auth0.github.io/auth0-cli/auth0_test.html) - Try your Universal Login box or get a token
 - [auth0 terraform generate](https://auth0.github.io/auth0-cli/auth0_terraform_generate.html) - Generate terraform configuration for your Auth0 Tenant
+- [auth0 test](https://auth0.github.io/auth0-cli/auth0_test.html) - Try your Universal Login box or get a token
+- [auth0 token-exchange](https://auth0.github.io/auth0-cli/auth0_token-exchange.html) - Manage token exchange profiles
 - [auth0 universal-login](https://auth0.github.io/auth0-cli/auth0_universal-login.html) - Manage the Universal Login experience
 - [auth0 users](https://auth0.github.io/auth0-cli/auth0_users.html) - Manage resources for users
 
