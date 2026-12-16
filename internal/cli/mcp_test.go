@@ -441,7 +441,7 @@ mcp_servers:
 	plan, err := buildMCPPlan(ctx, cli, cfg)
 	require.NoError(t, err)
 	grant := plan.Changes[len(plan.Changes)-1]
-	assert.Equal(t, []string{mcpAllowAllScopesDetail}, grant.Details, "the plan says the grant covers scopes added later")
+	assert.Equal(t, []string{mcpAllowAllScopesDetail}, grant.Details, "the plan says the grant allows all scopes")
 
 	m.tenant.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil, nil)
 	m.connection.EXPECT().Update(gomock.Any(), "con_1", gomock.Any()).Return(nil)
@@ -785,20 +785,39 @@ func TestPlanGrant_AddsMissingScopes(t *testing.T) {
 	require.NoError(t, change.apply(context.Background()), "existing scopes are kept and the missing one appended")
 }
 
-func TestPlanGrant_AllowAllScopesCoversNewScopes(t *testing.T) {
-	// A server created without scopes got allow_all_scopes; Auth0 rejects adding a scope list to it.
+func TestPlanGrant_AllowAllScopes(t *testing.T) {
 	const audience = "https://mcp.example.com/mcp"
-	cli, _ := newMCPTestCLI(t)
 	thirdParty := managementv3.ClientGrantDefaultForEnumThirdPartyClients
-	p := &mcpPlanner{cli: cli, plan: &mcpPlan{}, userGrants: []*managementv3.ClientGrantResponseContent{
-		{ID: auth0.String("cgr_third_party"), DefaultFor: &thirdParty, Audience: auth0.String(audience), AllowAllScopes: auth0.Bool(true)},
-	}}
+	newPlanner := func(cli *cli) *mcpPlanner {
+		return &mcpPlanner{cli: cli, plan: &mcpPlan{}, userGrants: []*managementv3.ClientGrantResponseContent{
+			{ID: auth0.String("cgr_third_party"), DefaultFor: &thirdParty, Audience: auth0.String(audience), AllowAllScopes: auth0.Bool(true)},
+		}}
+	}
 
-	p.planThirdPartyGrant(audience, []string{"tool:greet"})
+	t.Run("still no scopes: unchanged", func(t *testing.T) {
+		cli, _ := newMCPTestCLI(t)
+		p := newPlanner(cli)
+		p.planThirdPartyGrant(audience, nil)
 
-	change := p.plan.Changes[0]
-	assert.Equal(t, mcpActionUnchanged, change.Action, "no update is sent, so the mock fails on any Update call")
-	assert.Equal(t, []string{mcpAllowAllScopesDetail}, change.Details)
+		change := p.plan.Changes[0]
+		assert.Equal(t, mcpActionUnchanged, change.Action)
+		assert.Equal(t, []string{mcpAllowAllScopesDetail}, change.Details)
+	})
+
+	t.Run("a tool declares a scope: switched to the scope list", func(t *testing.T) {
+		cli, m := newMCPTestCLI(t)
+		p := newPlanner(cli)
+		p.planThirdPartyGrant(audience, []string{"tool:greet"})
+
+		change := p.plan.Changes[0]
+		assert.Equal(t, mcpActionUpdate, change.Action)
+		assert.Equal(t, []string{"replace allow_all_scopes with scopes tool:greet"}, change.Details)
+		m.grant.EXPECT().Update(gomock.Any(), "cgr_third_party", &managementv3.UpdateClientGrantRequestContent{
+			AllowAllScopes: auth0.Bool(false),
+			Scope:          []string{"tool:greet"},
+		}).Return(nil, nil)
+		require.NoError(t, change.apply(context.Background()))
+	})
 }
 
 func TestWarnPostLoginActions_UnreadableIsAWarning(t *testing.T) {

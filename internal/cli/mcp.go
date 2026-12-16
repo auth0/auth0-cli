@@ -71,7 +71,7 @@ var errMCPConfigRequired = usageError{
 const mcpOBOPrerequisite = `On-Behalf-Of Token Exchange is on by default. If your server's token exchanges fail with "Profile not enabled for tenant", ask Auth0 to enable it for your tenant.`
 
 // mcpAllowAllScopesDetail describes the grant of a server whose tools declare no scopes.
-const mcpAllowAllScopesDetail = "user-delegated, all scopes (allow_all_scopes): any scope added to this API later, including in the Dashboard, goes to every third-party client"
+const mcpAllowAllScopesDetail = "user-delegated, all scopes (allow_all_scopes) until a tool declares a scope"
 
 // errMCPInitNeedsForce is returned when init cannot ask for confirmation.
 var errMCPInitNeedsForce = errors.New("cannot ask for confirmation: review the plan, then re-run with --force to apply it")
@@ -388,7 +388,8 @@ func mcpInitCmd(cli *cli) *cobra.Command {
 			"Without a terminal to confirm in, pass --force to apply. Use --sample to write a commented sample config file to start from.\n\n" +
 			"init exits non-zero when problems it does not fix remain, such as an existing API that blocks the On-Behalf-Of exchange.\n\n" +
 			"If no tool on an MCP server declares a scope, its third-party grant uses allow_all_scopes, because Auth0 rejects a grant without scopes. " +
-			"The grant keeps it: any scope added to that API later, including in the Dashboard, goes to every third-party client.",
+			"Until a tool declares a scope, any scope added to that API, including in the Dashboard, goes to every third-party client; " +
+			"re-running init then switches the grant to the declared scopes.",
 		Example: `  auth0 mcp init --sample
   auth0 mcp init --config auth0-mcp.yaml --dry-run
   auth0 mcp init --config auth0-mcp.yaml
@@ -1168,7 +1169,7 @@ func (p *mcpPlanner) planOBOGrant(result *mcpServerResult, audience string, scop
 	})
 }
 
-// planGrant creates a user-subject grant or adds missing scopes to the existing one.
+// planGrant creates a user-subject grant, adds missing scopes to the existing one, or replaces its allow_all_scopes with the scopes.
 func (p *mcpPlanner) planGrant(
 	name string,
 	match func(*managementv3.ClientGrantResponseContent) bool,
@@ -1183,8 +1184,18 @@ func (p *mcpPlanner) planGrant(
 
 	grant := p.userGrants[i]
 	if grant.GetAllowAllScopes() {
-		// Already covers every scope on the API, and Auth0 rejects a scope list alongside it.
-		p.plan.add(&mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{mcpAllowAllScopesDetail}})
+		change := &mcpChange{Action: mcpActionUnchanged, Kind: "client grant", Name: name, Details: []string{mcpAllowAllScopesDetail}}
+		if len(scopes) > 0 {
+			// Auth0 rejects a scope list alongside allow_all_scopes, so both change in one update.
+			id := grant.GetID()
+			change.Action = mcpActionUpdate
+			change.Details = []string{"replace allow_all_scopes with scopes " + strings.Join(scopes, ", ")}
+			change.apply = func(ctx context.Context) error {
+				_, err := p.cli.apiv3.ClientGrant.Update(ctx, id, &managementv3.UpdateClientGrantRequestContent{AllowAllScopes: auth0.Bool(false), Scope: scopes})
+				return err
+			}
+		}
+		p.plan.add(change)
 		return
 	}
 	existing := grant.GetScope()
