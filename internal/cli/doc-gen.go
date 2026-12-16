@@ -41,23 +41,45 @@ parent: {{.ParentCommandPath}}
 layout: home
 ---
 
+![Auth0 CLI](https://cdn.auth0.com/website/cdts/banners/auth0-cli-banner.png)
+
 Build, manage and test your [Auth0](https://auth0.com/) integrations from the command line.
 
 ## Installation
 
-### macOS
+### Linux and macOS
 
 Install via [Homebrew](https://brew.sh/):
 
-{{ wrapWithBackticks "brew tap auth0/auth0-cli && brew install auth0" }}
+{{ wrapWithBackticks "brew install auth0" }}
+
+{: .note }
+The CLI is now available in the official Homebrew core, so a custom tap is no longer needed. If you previously installed via the ` + "`" + `auth0/auth0-cli` + "`" + ` tap, migrate with:
+
+{{ wrapWithBackticks "brew uninstall auth0 && brew untap auth0/auth0-cli\nbrew install auth0" }}
+
+Install via [cURL](https://curl.se/):
+
+Download the binary, which is placed in ` + "`" + `./auth0` + "`" + `:
+
+{{ wrapWithBackticks "curl -sSfL https://raw.githubusercontent.com/auth0/auth0-cli/main/install.sh | sh -s -- -b ." }}
+
+Optionally, to run the binary from any directory, move it to a place in your ` + "`" + `$PATH` + "`" + `:
+
+{{ wrapWithBackticks "sudo mv ./auth0 /usr/local/bin" }}
 
 ### Windows
 
 Install via [Scoop](https://scoop.sh/):
 
-{{ wrapWithBackticks "scoop bucket add auth0 https://github.com/auth0/scoop-auth0-cli.git && scoop install auth0" }}
+{{ wrapWithBackticks "scoop install auth0" }}
 
-Install via [Powershell](https://learn.microsoft.com/en-us/powershell/)
+{: .note }
+The CLI is now available in the official Scoop ` + "`" + `main` + "`" + ` bucket (enabled by default), so a custom bucket is no longer needed. If you previously installed from the ` + "`" + `auth0/scoop-auth0-cli` + "`" + ` bucket, migrate with:
+
+{{ wrapWithBackticks "scoop uninstall auth0 && scoop bucket rm auth0\nscoop install auth0" }}
+
+Install via [Powershell](https://learn.microsoft.com/en-us/powershell/):
 
 {{ wrapWithBackticks ` + "`" + `#fetch latest release information
 $apiUrl = "https://api.github.com/repos/auth0/auth0-cli/releases/latest"
@@ -69,12 +91,6 @@ Invoke-WebRequest "https://github.com/auth0/auth0-cli/releases/download/${latest
 Expand-Archive ".\auth0.zip" .\
 # To be able to run the binary from any directory, make sure you add it to your '$PATH'
 [System.Environment]::SetEnvironmentVariable('PATH', $Env:PATH + ";${pwd}")` + "`" + ` }}
-
-### Linux
-
-Install via [cURL](https://curl.se/):
-
-{{ wrapWithBackticks "curl -sSfL https://raw.githubusercontent.com/auth0/auth0-cli/main/install.sh | sh -s -- -b ." }}
 
 ### Go
 
