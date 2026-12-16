@@ -39,6 +39,7 @@ parent: {{.ParentCommandPath}}
 
 	homepageTemplate = `---
 layout: home
+has_toc: false
 ---
 
 ![Auth0 CLI](https://cdn.auth0.com/website/cdts/banners/auth0-cli-banner.png)
