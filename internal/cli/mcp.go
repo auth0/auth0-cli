@@ -883,7 +883,7 @@ func (p *mcpPlanner) planResourceServer(name, audience string, usage scopeUsage,
 	}
 
 	if existing == nil {
-		var scopes []management.ResourceServerScope // Never nil: Auth0 rejects "scopes": null.
+		scopes := []management.ResourceServerScope{} // Never nil: Auth0 rejects "scopes": null.
 		for _, scope := range usage.scopes() {
 			scopes = append(scopes, management.ResourceServerScope{Value: auth0.String(scope), Description: auth0.String(scopeDescription(scope))})
 		}
