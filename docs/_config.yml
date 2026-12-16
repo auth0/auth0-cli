@@ -5,15 +5,20 @@ title: Auth0 CLI
 description: >-
   Build, manage and test your Auth0 integrations from the command line.
 baseurl: "/auth0-cli"
-url: "" # the base hostname & protocol for your site, e.g. http://example.com
+url: "https://auth0.github.io" # the base hostname & protocol for your site
 twitter_username: auth0
 github_username: auth0
 github_repo: auth0-cli
 
 # Build settings
-remote_theme: just-the-docs/just-the-docs@v0.4.1
+remote_theme: just-the-docs/just-the-docs@v0.12.0
 
 search_enabled: true
+plugins:
+  - jekyll-sitemap
+enable_copy_code_button: true
+back_to_top: true
+back_to_top_text: "Back to top"
 favicon_ico: "/assets/images/favicon.png"
 
 # Social banner (1280x640) used by jekyll-seo-tag for og:image, twitter:image and the JSON-LD image.
@@ -21,12 +26,14 @@ defaults:
   - scope:
       path: ""
     values:
-      image: "https://auth0.github.io/auth0-cli/assets/images/og-image.png"
+      image: "/assets/images/og-image.png"
 
 aux_links:
   "Auth0 CLI on GitHub":
-    - "//github.com/auth0/auth0-cli"
+    - "https://github.com/auth0/auth0-cli"
 
 callouts:
   warning:
     color: yellow
+  note:
+    color: blue
