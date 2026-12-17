@@ -34,18 +34,18 @@ auth0 users search [flags]
 ## Flags
 
 ```
-      --csv                                                                     Output in csv format.
-      --json                                                                    Output in json format.
-      --json-compact                                                            Output in compact json format.
-  -n, --number int                                                              Number of users, that match the search criteria, to retrieve. Minimum 1, maximum 1000. If limit is hit, refine the search query. (default 100)
-  -p, --picker                                                                  Allows to toggle from list of users and view a user in detail
-  -q, --query email:"user123@*.com" OR (user_id:"user-id-123" AND name:"Bob")   Search query in Lucene query syntax.
-                                                                                
-                                                                                For example: email:"user123@*.com" OR (user_id:"user-id-123" AND name:"Bob")
-                                                                                
-                                                                                 For more info: https://auth0.com/docs/users/user-search/user-search-query-syntax.
-      --schema                                                                  Print the request payload schema for this command and exit. Use with --json or --json-compact for machine-readable output.
-  -s, --sort string                                                             Field to sort by. Use 'field:order' where 'order' is '1' for ascending and '-1' for descending. e.g. 'created_at:1'.
+      --csv                                                                   Output in csv format.
+      --json                                                                  Output in json format.
+      --json-compact                                                          Output in compact json format.
+  -n, --number int                                                            Number of users, that match the search criteria, to retrieve. Minimum 1, maximum 1000. If limit is hit, refine the search query. (default 100)
+  -p, --picker                                                                Allows to toggle from list of users and view a user in detail
+  -q, --query email:user123@*.com OR (user_id:"user-id-123" AND name:"Bob")   Search query in Lucene query syntax.
+                                                                              
+                                                                              For example: email:user123@*.com OR (user_id:"user-id-123" AND name:"Bob")
+                                                                              
+                                                                               For more info: https://auth0.com/docs/manage-users/user-search/user-search-query-syntax.
+      --schema                                                                Print the request payload schema for this command and exit. Use with --json or --json-compact for machine-readable output.
+  -s, --sort string                                                           Field to sort by. Use 'field:order' where 'order' is '1' for ascending and '-1' for descending. e.g. 'created_at:1'.
 ```
 
 
