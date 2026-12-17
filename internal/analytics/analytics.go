@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,8 +28,16 @@ const (
 	archKey           = "arch"
 )
 
+// ErrFeedbackDisabled is returned by SubmitFeedback when analytics is turned off
+// (AUTH0_CLI_ANALYTICS=false) or the binary is a debug build.
+var ErrFeedbackDisabled = errors.New("feedback is disabled")
+
 type Tracker struct {
 	wg sync.WaitGroup
+
+	// The endpoint and client are overridable in tests; zero values use the Heap defaults.
+	endpoint string
+	client   *http.Client
 }
 
 type event struct {
@@ -56,6 +65,56 @@ func (t *Tracker) TrackCommandRun(commandPath string, id string, properties map[
 	t.track(eventName, id, properties)
 }
 
+// SubmitFeedback sends a single feedback event synchronously and reports whether
+// Heap accepted it. Unlike the fire-and-forget command events, the caller (often
+// an agent) needs to know the feedback actually landed. Callers must redact the
+// properties before calling; this method sends them as-is.
+func (t *Tracker) SubmitFeedback(ctx context.Context, id string, properties map[string]string) error {
+	if !ShouldTrack() {
+		return ErrFeedbackDisabled
+	}
+
+	eventName := generateEventName("auth0 feedback", "Submitted")
+	jsonEvent, err := json.Marshal(newEvent(eventName, id, properties))
+	if err != nil {
+		return fmt.Errorf("failed to encode feedback: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL(), bytes.NewBuffer(jsonEvent))
+	if err != nil {
+		return fmt.Errorf("failed to build feedback request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := t.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send feedback: %w", err)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("failed to send feedback: unexpected status %d", resp.StatusCode)
+	}
+
+	return nil
+}
+
+func (t *Tracker) endpointURL() string {
+	if t.endpoint != "" {
+		return t.endpoint
+	}
+	return analyticsEndpoint
+}
+
+func (t *Tracker) httpClient() *http.Client {
+	if t.client != nil {
+		return t.client
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
 func (t *Tracker) Wait(ctx context.Context) {
 	ch := make(chan struct{})
 
@@ -73,7 +132,7 @@ func (t *Tracker) Wait(ctx context.Context) {
 }
 
 func (t *Tracker) track(eventName string, id string, properties map[string]string) {
-	if !shouldTrack() {
+	if !ShouldTrack() {
 		return
 	}
 
@@ -152,7 +211,8 @@ func generateEventName(command string, action string) string {
 	}
 }
 
-func shouldTrack() bool {
+// ShouldTrack reports whether analytics (and therefore feedback) is enabled.
+func ShouldTrack() bool {
 	if os.Getenv("AUTH0_CLI_ANALYTICS") == "false" || buildinfo.Version == "" { // Do not track debug builds.
 		return false
 	}
