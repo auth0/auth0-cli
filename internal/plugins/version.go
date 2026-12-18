@@ -437,13 +437,12 @@ func VersionTag(version string) string {
 }
 
 // VersionStability returns the stability of a plugin version written as text:
-// "stable", or the tag of the prerelease. Text that is not a plugin version is
-// reported as stable, because it carries no prerelease that the user needs to be
-// warned about; the registry never lists such a version.
+// "stable", or the tag of the prerelease. Text that is not a plugin version has
+// no stability, so the result is empty.
 func VersionStability(version string) string {
 	parsed, ok := ParsePluginVersion(version)
 	if !ok {
-		return stableStability
+		return ""
 	}
 
 	return parsed.Stability()
