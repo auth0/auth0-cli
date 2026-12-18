@@ -65,6 +65,7 @@ func TestApprovalsFile(t *testing.T) {
 		{name: "bad time", write: content(document(map[string]string{"time": `"approvedAt": "yesterday"`}))},
 		{name: "upper case tenant", write: content(document(map[string]string{"tenant": `"ACME.us.auth0.com"`}))},
 		{name: "invalid plugin ID", write: content(document(map[string]string{"id": `"checkmate"`}))},
+		{name: "plugin ID that is a device name on Windows", write: content(document(map[string]string{"id": `"auth0/nul"`}))},
 		{name: "larger than 1 MiB", write: content(document(nil) + strings.Repeat(" ", 1<<20))},
 		{name: "a symlink to a valid file", write: func(t *testing.T, path string) {
 			target := filepath.Join(t.TempDir(), "target.json")
