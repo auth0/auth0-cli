@@ -798,6 +798,86 @@
           }
         ]
       }
+    },
+    {
+      "name": "two commands that keep the same secret path, once in another case",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:ab66535c9c875060361f7a589a3186afdfd7036c5f60ea795884ffc743129b1d",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.Client_Secret",
+                      "reason": "Shown in the audit report."
+                    },
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Reads the client secret to rotate it."
+                    },
+                    {
+                      "path": "$.client_secret",
+                      "reason": "Shown in the audit report."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "audit",
+                    "interactive": false
+                  },
+                  {
+                    "name": "rotate",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "invalid": [
@@ -2060,6 +2140,76 @@
                     {
                       "path": "$.client_secret",
                       "reason": "Reads the client secret to rotate it."
+                    }
+                  ]
+                },
+                "commands": [
+                  {
+                    "name": "run",
+                    "interactive": false
+                  }
+                ],
+                "artifacts": [
+                  {
+                    "os": "darwin",
+                    "arch": "arm64",
+                    "url": "https://downloads.example.com/1.0.0/plugin-darwin-arm64",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 1024,
+                    "format": "raw",
+                    "bin": "plugin"
+                  },
+                  {
+                    "os": "linux",
+                    "arch": "x64",
+                    "libc": "glibc",
+                    "url": "https://downloads.example.com/1.0.0/plugin-linux-x64.tar.gz",
+                    "sha256": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+                    "size": 2048,
+                    "format": "tar.gz",
+                    "bin": "plugin"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a secret path the grammar refuses",
+      "reason": "refused-secret-path",
+      "names": "plugins[0].versions[0].permissions.secrets[0].path",
+      "document": {
+        "formatVersion": 1,
+        "version": 1,
+        "expires": "2030-01-01T00:00:00Z",
+        "plugins": [
+          {
+            "id": "auth0/checkmate",
+            "description": "Checks a tenant against a set of rules.",
+            "owner": {
+              "team": "Developer Experience",
+              "bugs": "https://example.com/bugs"
+            },
+            "latest": "1.0.0",
+            "versions": [
+              {
+                "version": "1.0.0",
+                "platforms": [
+                  "darwin-arm64",
+                  "linux-x64"
+                ],
+                "permissionsHash": "sha256:7d56e75d1db30a42ee927cf170f99d4dcbd5d5725af6e07b3c011e952df3806a",
+                "permissions": {
+                  "scopes": [],
+                  "hosts": [],
+                  "files": [],
+                  "env": [],
+                  "secrets": [
+                    {
+                      "path": "$.a..b..c..d",
+                      "reason": "Reads a field that the grammar does not allow."
                     }
                   ]
                 },
