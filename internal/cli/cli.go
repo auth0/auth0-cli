@@ -81,6 +81,13 @@ type cli struct {
 	// the pre-run hook of a plugin command has to take out again.
 	doubleDashGuarded bool
 
+	// The names of the linked plugins that a core command shadows, with the plugin
+	// ID, and the file of the links with the error that made it unusable, when
+	// dev mode is on and the file could not be read. See registerPluginCommands.
+	shadowedLinks map[string]string
+	devLinksPath  string
+	devLinksErr   error
+
 	// The plugin command that is running, which its pre-run hook sets, and the
 	// version of the plugin once its files were verified. It is what the telemetry
 	// of a plugin run reads, see trackPluginRun. It is nil for every other command.
