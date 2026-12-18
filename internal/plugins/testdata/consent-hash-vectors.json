@@ -1,0 +1,446 @@
+{
+  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. Lists in the union and the commands are sorted by the byte order of the UTF-8 form of the strings (Go string comparison), which is the same as code point order and is not the UTF-16 code unit order that JavaScript uses by default, so an implementation in another language has to sort by UTF-8 bytes. A secrets list is part of the document only when at least one command asks for a secret, so the vectors without secrets keep the hashes they had before the list existed. The vector with the same scope name and reasons that end in U+E000 and U+10000 covers this, because the two orders disagree on it. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
+  "vectors": [
+    {
+      "name": "example manifest from valid-manifest.json",
+      "commands": [
+        {
+          "name": "checkmate",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:tenant_settings",
+                "reason": "Reads tenant settings to check security defaults."
+              },
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to check callbacks and grant types."
+              },
+              {
+                "name": "read:connections",
+                "reason": "Reads connection settings to check password policy and MFA."
+              },
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": true
+              }
+            ],
+            "hosts": [
+              {
+                "host": "api.github.com",
+                "reason": "Check SDK versions against GitHub advisories"
+              }
+            ],
+            "files": [
+              {
+                "path": "$CWD",
+                "access": "write",
+                "reason": "Save the audit report"
+              }
+            ],
+            "env": [
+              {
+                "name": "AWS_PROFILE",
+                "reason": "Use the caller's AWS profile"
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:83f7cd9b2605f2d621d25a743f50df5343ff81efc7b9a786f290dfe14cb5c34c"
+    },
+    {
+      "name": "command without permissions",
+      "commands": [
+        {
+          "name": "plain",
+          "interactive": false
+        }
+      ],
+      "hash": "sha256:9bc7b698c01b0679b7f3e630a03feb4e6fe19869921900f11eb5f69c4456d6cf"
+    },
+    {
+      "name": "unicode text in reasons and paths, and a quote in a scope reason",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Liest die Anwendungen für die \"Prüfung\" von Rückruf-URLs"
+              }
+            ],
+            "hosts": [
+              {
+                "host": "api.github.com",
+                "reason": "Prüfe SDK-Versionen"
+              }
+            ],
+            "files": [
+              {
+                "path": "$CWD/Berichte",
+                "access": "read",
+                "reason": "Lese vorhandene Berichte für den Vergleich"
+              }
+            ],
+            "env": [
+              {
+                "name": "HOME",
+                "reason": "Finde die Konfiguration im Benutzerverzeichnis"
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:fbf032a200e7026ba800ea5b885bd050ae402f8f3733638dcf68958ff896fa66"
+    },
+    {
+      "name": "quotes and a backslash in a reason",
+      "commands": [
+        {
+          "name": "export",
+          "interactive": false,
+          "permissions": {
+            "hosts": [
+              {
+                "host": "example.com",
+                "reason": "Send the \"final\" report to C:\\reports"
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:00408b6989c33e7f22be91047f922f1351001b12a0c9eb67ceccbc5b9e8fca61"
+    },
+    {
+      "name": "two commands where both are not interactive",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:1921214d4284216208a44435e94cc518108c97699928b4665de5bcd8180e4289"
+    },
+    {
+      "name": "two commands where only interactive differs",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": true,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:users",
+                "reason": "Reads users to count active accounts."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:6d703cdcf90f6c6ff4e2d721958006b34c0e53e8de7514496c06cabe724336a0"
+    },
+    {
+      "name": "scope with optional set to true",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": true
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:b51434a470718f85953dbeebe866e9fc0b5836f6b09d83714bb92ceffa2a4909"
+    },
+    {
+      "name": "scope with optional set to false",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks for enabled Hooks.",
+                "optional": false
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:06e037811d58b6aac314cfe0b037acb58de9f53e3a061b0339a2fede0e839421"
+    },
+    {
+      "name": "scope with a changed reason",
+      "commands": [
+        {
+          "name": "audit",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:hooks",
+                "reason": "Checks which Hooks are enabled."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:2c31c9ad1ba89228c678f8e27464bda4b0ab0ac780f5725723f9423229750c6c"
+    },
+    {
+      "name": "same scope name with different reasons in two commands",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application callbacks."
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application grant types."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:0a2ba5a1c400617d60e1d5561a190343c68a6cc5506de9e56eb256e1b619650a"
+    },
+    {
+      "name": "same scope name with different optional values in two commands",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings.",
+                "optional": false
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings.",
+                "optional": true
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:a73f3084b6e94852f61ce4392b92a2a2d6120e569926f97a87a34f19f0b28429"
+    },
+    {
+      "name": "nested command names where scan secrets is not interactive",
+      "commands": [
+        {
+          "name": "scan secrets",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to look for secrets."
+              }
+            ]
+          }
+        },
+        {
+          "name": "scan",
+          "interactive": false
+        }
+      ],
+      "hash": "sha256:fcecc8cdff1ea6143c70f9a2df46e598de3185bcf32f500ce86fba5307aaf44d"
+    },
+    {
+      "name": "nested command names where only interactive of scan secrets differs",
+      "commands": [
+        {
+          "name": "scan secrets",
+          "interactive": true,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads application settings to look for secrets."
+              }
+            ]
+          }
+        },
+        {
+          "name": "scan",
+          "interactive": false
+        }
+      ],
+      "hash": "sha256:a5454e582f739a731b3b3e548275ffa35d3102ee416482f0dfe97d7a37fe1efb"
+    },
+    {
+      "name": "same scope name with reasons that sort differently in UTF-8 and UTF-16",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads settings marked \ud800\udc00"
+              }
+            ]
+          }
+        },
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "scopes": [
+              {
+                "name": "read:clients",
+                "reason": "Reads settings marked \ue000"
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:9f1617cd686d2fac123b8ad85818982addb8c968db642a57d02c3de69efdedb2"
+    },
+    {
+      "name": "one command with one secret",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "secrets": [
+              {
+                "path": "$.token_encryption.encryption_key",
+                "reason": "Reads the encryption key to check key rotation."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:e5172b6152f559bd5346d5f4ecec6dd13ae59dc12e4c1b1dfa2877ac20afcb65"
+    },
+    {
+      "name": "two commands with secrets where one secret is an exact duplicate and the paths sort out of manifest order",
+      "commands": [
+        {
+          "name": "beta",
+          "interactive": false,
+          "permissions": {
+            "secrets": [
+              {
+                "path": "$.zeta.password",
+                "reason": "Reads the password to test its strength."
+              },
+              {
+                "path": "$.token_encryption.encryption_key",
+                "reason": "Reads the encryption key to check key rotation."
+              }
+            ]
+          }
+        },
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "secrets": [
+              {
+                "path": "$.token_encryption.encryption_key",
+                "reason": "Reads the encryption key to check key rotation."
+              },
+              {
+                "path": "$[*].options.bindPassword",
+                "reason": "Reads the bind password to check directory access."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:771e105027240e3f1e245d64a7446349003bfc0c9b72e13a08caf09f6fa7492d"
+    },
+    {
+      "name": "one command with one secret where only the reason differs",
+      "commands": [
+        {
+          "name": "alpha",
+          "interactive": false,
+          "permissions": {
+            "secrets": [
+              {
+                "path": "$.token_encryption.encryption_key",
+                "reason": "Reads the encryption key to check its age."
+              }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:4730403785a3587b670ed4ea47bde2cb21c806a3db5e6b8e2e4931d8165086fc"
+    }
+  ]
+}
