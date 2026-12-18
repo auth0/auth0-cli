@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test";
+
+import { createClient } from "../lib/client";
+import { ENV } from "../lib/env";
+import { Output } from "../lib/output";
+import { Stripped, strippedHeader } from "../lib/stripped";
+import { run } from "../run";
+
+const client = JSON.stringify({ client_id: "id1", name: "First", app_type: "spa" });
+const notFound = JSON.stringify({
+  statusCode: 404,
+  error: "Not Found",
+  message: "The client does not exist.",
+  errorCode: "inexistent_client",
+});
+
+interface Case {
+  name: string;
+  args?: string[];
+  json?: boolean;
+  stripped?: string; // The value of the X-Auth0-CLI-Stripped header.
+  status?: number;
+  body: string;
+  code?: number;
+  stdout?: string[]; // Pieces of stdout.
+  stderr?: string[]; // Pieces of stderr.
+}
+
+const cases: Case[] = [
+  {
+    name: "the proxy removed the secret",
+    args: ["--client-id", "id1"],
+    stripped: "client_secret",
+    body: client,
+    stdout: ["id1", "First", "spa", "client_secret  removed by the CLI"],
+  },
+  {
+    name: "the secret is listed with other fields",
+    args: ["--client-id", "id1"],
+    stripped: "signing_keys, client_secret",
+    body: client,
+    stdout: ["removed by the CLI"],
+  },
+  { name: "nothing was removed", args: ["--client-id", "id1"], body: client, stdout: ["client_secret  not returned"] },
+  {
+    name: "json lists what the proxy removed",
+    args: ["--client-id", "id1"],
+    json: true,
+    stripped: "client_secret",
+    body: client,
+    stdout: ['"client_id": "id1"', '"stripped": [', '"client_secret"'],
+  },
+  { name: "client-id is required", body: client, code: 2, stderr: ["--client-id is required"] },
+  {
+    name: "the client does not exist",
+    args: ["--client-id", "nope"],
+    status: 404,
+    body: notFound,
+    code: 1,
+    stderr: ["the API answered 404", "The client does not exist."],
+  },
+];
+
+describe("report show command", () => {
+  test.each(cases)("$name", async (c) => {
+    const requests: Request[] = [];
+    const stub = Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        requests.push(new Request(input, init));
+        return new Response(c.body, {
+          status: c.status ?? 200,
+          headers: { "content-type": "application/json", ...(c.stripped ? { [strippedHeader]: c.stripped } : {}) },
+        });
+      },
+      { preconnect: () => {} },
+    );
+
+    const env = { [ENV.domain]: "127.0.0.1:1", [ENV.token]: "run-secret" };
+    let stdout = "";
+    let stderr = "";
+    const out = new Output(c.json ?? false, false, (t) => (stdout += t), (t) => (stderr += t));
+    const stripped = new Stripped();
+
+    // A nested command gets the words of its name first, whatever the plugin is named.
+    const code = await run(["report", "show", ...(c.args ?? [])], {
+      out,
+      signal: new AbortController().signal,
+      client: () => createClient(env, stub, stripped),
+      stripped,
+    });
+
+    expect(code).toBe(c.code ?? 0);
+    for (const piece of c.stdout ?? []) {
+      expect(stdout).toContain(piece);
+    }
+    for (const piece of c.stderr ?? []) {
+      expect(stderr).toContain(piece);
+    }
+    if (c.code === 2) {
+      expect(requests).toHaveLength(0);
+    }
+  });
+});
