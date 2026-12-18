@@ -16,11 +16,13 @@ import (
 
 // commandFlag is a serializable description of a single command flag.
 type commandFlag struct {
-	Name      string `json:"name"`
-	Shorthand string `json:"shorthand,omitempty"`
-	Usage     string `json:"usage,omitempty"`
-	Type      string `json:"type,omitempty"`
-	Default   string `json:"default,omitempty"`
+	Name      string   `json:"name"`
+	Shorthand string   `json:"shorthand,omitempty"`
+	Usage     string   `json:"usage,omitempty"`
+	Type      string   `json:"type,omitempty"`
+	Default   string   `json:"default,omitempty"`
+	Enum      []string `json:"enum,omitempty"`
+	Required  bool     `json:"required,omitempty"`
 }
 
 // commandNode is a serializable representation of a command in the tree,
@@ -151,8 +153,11 @@ func buildCommandTree(cmd *cobra.Command, maxDepth int, detailed bool) []command
 // made technically Runnable by enforceUnknownSubcommand (see root.go) so they can
 // reject unknown subcommands, so Runnable() alone no longer separates leaves from
 // groups; the absence of subcommands does.
+//
+// A command of a plugin that runs and has commands below it counts as well, as
+// the plugin runs it without them.
 func isRunnableLeaf(cmd *cobra.Command) bool {
-	return cmd.Runnable() && !cmd.HasSubCommands()
+	return cmd.Runnable() && (!cmd.HasSubCommands() || cmd.Annotations[pluginRootAnnotation] == "true")
 }
 
 func collectChildren(cmd *cobra.Command, level, maxDepth int, detailed bool) []commandNode {
@@ -248,12 +253,20 @@ func collectFlags(cmd *cobra.Command) []commandFlag {
 			return
 		}
 
+		usage := f.Usage
+		if description, ok := f.Annotations[pluginFlagDescriptionAnnotation]; ok && len(description) == 1 {
+			// The usage text of a flag of a plugin has its metadata, which are keys of their own here.
+			usage = description[0]
+		}
+
 		flags = append(flags, commandFlag{
 			Name:      f.Name,
 			Shorthand: f.Shorthand,
-			Usage:     f.Usage,
+			Usage:     usage,
 			Type:      f.Value.Type(),
 			Default:   f.DefValue,
+			Enum:      f.Annotations[pluginFlagEnumAnnotation],
+			Required:  slices.Contains(f.Annotations[pluginFlagRequiredAnnotation], "true"),
 		})
 	})
 
@@ -377,6 +390,12 @@ func renderNamespaceJSONHelp(root *cobra.Command, args []string) bool {
 
 	target, remaining, err := root.Find(rest)
 	if err != nil || target == nil || !target.HasSubCommands() {
+		return false
+	}
+
+	// A plugin command does not parse its flags, so a JSON flag on it is for the
+	// plugin to run with, not a request for help.
+	if target.Annotations[pluginCommandAnnotation] == "true" {
 		return false
 	}
 

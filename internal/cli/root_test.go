@@ -289,11 +289,79 @@ func TestClassifyCommandFailure(t *testing.T) {
 		}
 	})
 
+	t.Run("records a plugin exit as its own outcome with the exit code", func(t *testing.T) {
+		props := classifyCommandFailure(fmt.Errorf("wrapped: %w", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 3}))
+		assert.Equal(t, "false", props["success"])
+		assert.Equal(t, "plugin", props["error_class"])
+		assert.Equal(t, "plugin_exit", props["error_reason"])
+		assert.Equal(t, "plugin_exit", props["outcome"])
+		assert.Equal(t, "3", props["exit_code"])
+	})
+
+	t.Run("does not record an outcome for the other plugin failures and errors", func(t *testing.T) {
+		for _, err := range []error{
+			pluginError{err: errors.New("slow"), reason: "plugin_timeout"},
+			pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"},
+			errors.New("boom"),
+		} {
+			props := classifyCommandFailure(err)
+			assert.NotContains(t, props, "outcome")
+			assert.NotContains(t, props, "exit_code")
+		}
+	})
+
 	t.Run("emits the finer error_reason alongside error_class", func(t *testing.T) {
 		props := classifyCommandFailure(config.ErrInvalidToken)
 		assert.Equal(t, "auth", props["error_class"])
 		assert.Equal(t, "session_expired", props["error_reason"])
 	})
+}
+
+func TestFinishWithError(t *testing.T) {
+	tests := []struct {
+		name         string
+		err          error
+		json         bool
+		wantExit     int
+		wantMessages string
+		wantReported bool
+	}{
+		{name: "generic error for a person", err: errors.New("boom"), wantExit: exitGeneric, wantMessages: "Boom.", wantReported: true},
+		{name: "usage error for a person", err: usageError{err: errors.New("bad flag")}, wantExit: exitGeneric, wantMessages: "Bad flag.", wantReported: true},
+		{name: "generic error as JSON", err: errors.New("boom"), json: true, wantExit: exitGeneric, wantMessages: `"code":"unknown"`, wantReported: true},
+		{name: "plugin timeout for a person", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, wantExit: exitGeneric, wantMessages: "Slow.", wantReported: true},
+		{name: "plugin exit for a person", err: pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 4}, wantExit: 4},
+		{name: "plugin exit as JSON", err: pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 4}, json: true, wantExit: 4, wantMessages: `"reason":"plugin_exit"`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var reported []error
+
+			defer func(previous func(error) bool) { reportException = previous }(reportException)
+			reportException = func(err error) bool {
+				reported = append(reported, err)
+				return true
+			}
+
+			var messages strings.Builder
+
+			c := &cli{
+				renderer: &display.Renderer{MessageWriter: &messages, ResultWriter: &strings.Builder{}},
+				json:     test.json,
+			}
+
+			assert.Equal(t, test.wantExit, finishWithError(c, test.err))
+			assert.Equal(t, test.wantReported, len(reported) == 1)
+
+			if test.wantMessages == "" {
+				assert.Empty(t, messages.String())
+				return
+			}
+
+			assert.Contains(t, messages.String(), test.wantMessages)
+		})
+	}
 }
 
 func TestClassifyRequiredFlagError(t *testing.T) {
@@ -492,6 +560,10 @@ func TestResolveAgentMode(t *testing.T) {
 		{name: "detected agent when no flag or env", detected: "claude-code", expected: true},
 		{name: "human is not agent mode", detected: "human", expected: false},
 		{name: "unknown is not agent mode", detected: "unknown", expected: false},
+		{name: "a flag after a double dash is not read", args: []string{"checkmate", "scan", "--", "--agent-mode"}, detected: "human", expected: false},
+		{name: "a flag with a value after a double dash is not read", args: []string{"checkmate", "--", "--agent-mode=true"}, detected: "human", expected: false},
+		{name: "a flag before a double dash is read", args: []string{"checkmate", "--agent-mode", "--", "scan"}, detected: "human", expected: true},
+		{name: "after a double dash the env still decides", args: []string{"checkmate", "--", "--agent-mode"}, env: "true", detected: "human", expected: true},
 	}
 
 	for _, test := range tests {
