@@ -188,10 +188,7 @@ func (v *variationView) AsTableHeader() []string {
 }
 
 func (v *variationView) AsTableRow() []string {
-	overrides := v.Overrides
-	if len(overrides) > 60 {
-		overrides = overrides[:57] + "..."
-	}
+	overrides := truncateRunes(v.Overrides, 60, 57)
 	return []string{ansi.Faint(v.ID), v.Name, overrides, v.UpdatedAt}
 }
 
