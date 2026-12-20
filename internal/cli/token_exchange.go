@@ -482,7 +482,7 @@ func (c *cli) tokenExchangeProfilePickerOptions(ctx context.Context) (pickerOpti
 
 // customTokenExchangeActionPickerOptions returns actions filtered by custom-token-exchange trigger.
 func (c *cli) customTokenExchangeActionPickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.Action.List(
+	list, err := c.listActions(
 		ctx,
 		management.Parameter("triggerId", "custom-token-exchange"),
 	)
@@ -491,7 +491,7 @@ func (c *cli) customTokenExchangeActionPickerOptions(ctx context.Context) (picke
 	}
 
 	var opts pickerOptions
-	for _, action := range list.Actions {
+	for _, action := range list {
 		value := action.GetID()
 		label := fmt.Sprintf("%s %s", action.GetName(), ansi.Faint("("+value+")"))
 		opts = append(opts, pickerOption{value: value, label: label})
