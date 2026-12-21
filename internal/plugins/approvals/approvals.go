@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/auth0/auth0-cli/internal/plugins"
 )
 
 // Approvals is the set of approvals in one plugins directory.
@@ -51,11 +53,7 @@ func foldTenant(tenant string) (string, error) {
 
 // checkID returns an error when the plugin ID is not in the form registry/name.
 func checkID(pluginID string) error {
-	if !idPattern.MatchString(pluginID) {
-		return fmt.Errorf("%q is not a plugin ID in the form registry/name", pluginID)
-	}
-
-	return nil
+	return plugins.ValidateID(pluginID)
 }
 
 // checkApproval validates the arguments of Approve, Approved and Check, and
@@ -197,7 +195,7 @@ func (a *Approvals) List(pluginID string) ([]Record, error) {
 // RemoveAll removes the approvals of a plugin on every tenant. It satisfies
 // store.Approvals. Nothing is created when there is no approvals file.
 func (a *Approvals) RemoveAll(pluginID string) error {
-	if !idPattern.MatchString(pluginID) {
+	if plugins.ValidateID(pluginID) != nil {
 		return nil // Nothing can be stored under it.
 	}
 
