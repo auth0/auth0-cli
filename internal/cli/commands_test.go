@@ -178,13 +178,26 @@ func captureOutput(t *testing.T, fn func()) string {
 	iostream.Output = w
 	defer func() { iostream.Output = original }()
 
+	// Read while fn writes. A pipe holds only a few KB on Windows, so a command
+	// that prints more than that would block forever if the read waited for fn.
+	type read struct {
+		out []byte
+		err error
+	}
+	done := make(chan read, 1)
+	go func() {
+		out, err := io.ReadAll(r)
+		done <- read{out, err}
+	}()
+
 	fn()
 	assert.NoError(t, w.Close())
 
-	out, err := io.ReadAll(r)
-	assert.NoError(t, err)
+	res := <-done
+	assert.NoError(t, res.err)
+	assert.NoError(t, r.Close())
 
-	return string(out)
+	return string(res.out)
 }
 
 func TestRenderNamespaceJSONHelp(t *testing.T) {
