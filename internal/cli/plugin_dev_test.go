@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,7 +177,27 @@ func TestPluginDevMode(t *testing.T) {
 
 			require.Error(t, err)
 			assertValidationError(t, err, "plugin_dev_mode_required")
-			assert.Contains(t, err.Error(), pluginDevModeEnv+"=true")
+			assert.Contains(t, err.Error(), pluginDevModeEnv)
+		})
+	}
+}
+
+func TestDevModeRequired_NamesTheSettingOfTheShell(t *testing.T) {
+	tests := []struct {
+		name    string
+		windows bool
+		want    string
+	}{
+		{"a POSIX shell", false, "Turn it on with: AUTH0_CLI_PLUGIN_DEV_MODE=true"},
+		{"PowerShell on Windows", true, `Turn it on with: $env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := devModeRequired(tt.windows)
+
+			assertValidationError(t, err, "plugin_dev_mode_required")
+			assert.True(t, strings.HasSuffix(err.Error(), "available only in dev mode. "+tt.want), err.Error())
 		})
 	}
 }
@@ -1188,6 +1209,14 @@ func TestRecordPluginCmd_Refusals(t *testing.T) {
 			},
 		},
 		{
+			name: "a registry that the CLI does not know",
+			write: func(t *testing.T, build devBuild) string {
+				build.Manifest.ID = "acme/checkmate"
+				build.save(t)
+				return build.Dir
+			},
+		},
+		{
 			name: "a directory that does not exist",
 			write: func(t *testing.T, build devBuild) string {
 				return filepath.Join(build.Dir, "missing")
@@ -1548,143 +1577,6 @@ func TestValidatePluginCmd_DevPolicyOptionalScope(t *testing.T) {
 	}
 }
 
-func TestValidatePluginCmd_PlaceholderReason(t *testing.T) {
-	placeholder := func(name string) string { return "Replace this with the reason the plugin needs " + name + "." }
-	warning := func(name string) string {
-		return "scope " + name + " still has the placeholder reason; replace it with why the plugin needs the scope"
-	}
-
-	tests := []struct {
-		name     string
-		scopes   []plugins.ScopePermission // Of the first command.
-		more     []plugins.ScopePermission // Of the second command.
-		warnings []string
-	}{
-		{
-			name:     "a placeholder reason",
-			scopes:   []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients")}},
-			warnings: []string{warning("read:clients")},
-		},
-		{
-			name:     "an optional scope with a placeholder reason",
-			scopes:   []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients"), Optional: true}},
-			warnings: []string{warning("read:clients")},
-		},
-		{
-			name:   "a real reason",
-			scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: "Lists the clients to check them"}},
-		},
-		{
-			name:   "the placeholder of another scope",
-			scopes: []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:users")}},
-		},
-		{
-			name: "one warning for each scope with a placeholder",
-			scopes: []plugins.ScopePermission{
-				{Name: "read:users", Reason: placeholder("read:users")},
-				{Name: "read:clients", Reason: placeholder("read:clients")},
-				{Name: "read:logs", Reason: "Reads the logs"},
-			},
-			warnings: []string{warning("read:clients"), warning("read:users")},
-		},
-		{
-			name:     "a scope listed twice with one placeholder",
-			scopes:   []plugins.ScopePermission{{Name: "read:clients", Reason: "Lists the clients to check them"}},
-			more:     []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients")}},
-			warnings: []string{warning("read:clients")},
-		},
-		{
-			name:     "a scope listed twice with placeholders that differ in being optional",
-			scopes:   []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients")}},
-			more:     []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients"), Optional: true}},
-			warnings: []string{warning("read:clients")},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			e := newDevEnv(t)
-			build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
-
-			build.Manifest.Commands[0].Permissions.Scopes = test.scopes
-			build.Manifest.Commands[1].Permissions.Scopes = append([]plugins.ScopePermission{}, test.more...)
-			build.save(t)
-
-			require.NoError(t, e.run("plugin", "dev", "validate", build.Dir, "--json-compact"))
-
-			want, err := json.Marshal(map[string]any{"valid": true, "problems": []string{}, "warnings": append([]string{}, test.warnings...)})
-			require.NoError(t, err)
-
-			assert.JSONEq(t, string(want), e.stdout.String(), "the warnings are the same as on stderr, in the same order")
-			assert.Equal(t, len(test.warnings), strings.Count(e.stderr.String(), "placeholder reason"), e.stderr.String())
-
-			for _, want := range test.warnings {
-				assert.Contains(t, e.stderr.String(), want)
-			}
-		})
-	}
-
-	t.Run("a warning does not hide a problem", func(t *testing.T) {
-		e := newDevEnv(t)
-		build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
-		build.Manifest.Commands[0].Permissions.Scopes = []plugins.ScopePermission{{Name: "read:clients", Reason: placeholder("read:clients")}}
-		build.save(t)
-		build.writePolicy(t, `{"rules":[{"method":"GET","path":"/api/v2/users","anyOf":["read:users"]}]}`)
-
-		err := e.run("plugin", "dev", "validate", build.Dir, "--json")
-
-		require.Error(t, err)
-		assertValidationError(t, err, "plugin_manifest_invalid")
-		assert.Contains(t, e.stderr.String(), warning("read:clients"))
-
-		var got display.PluginValidation
-		require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &got), e.stdout.String())
-
-		assert.False(t, got.Valid)
-		assert.Equal(t, []string{warning("read:clients")}, got.Warnings)
-	})
-
-	t.Run("an invalid manifest has an empty list of warnings, not null", func(t *testing.T) {
-		e := newDevEnv(t)
-		build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
-		build.writeManifestText(t, `{"id":"auth0/checkmate"}`)
-
-		err := e.run("plugin", "dev", "validate", build.Dir, "--json-compact")
-
-		require.Error(t, err)
-		assertValidationError(t, err, "plugin_manifest_invalid")
-
-		var got map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &got), e.stdout.String())
-
-		assert.JSONEq(t, `false`, string(got["valid"]))
-		assert.JSONEq(t, `[]`, string(got["warnings"]))
-		assert.NotEqual(t, "[]", string(got["problems"]))
-	})
-}
-
-func TestIsPlaceholderReason(t *testing.T) {
-	tests := []struct {
-		name, scope, reason string
-		want                bool
-	}{
-		{name: "the placeholder", scope: "read:clients", reason: "Replace this with the reason the plugin needs read:clients.", want: true},
-		{name: "space around it", scope: "read:clients", reason: " \tReplace this with the reason the plugin needs read:clients.\n", want: true},
-		{name: "another scope", scope: "read:clients", reason: "Replace this with the reason the plugin needs read:users."},
-		{name: "no period", scope: "read:clients", reason: "Replace this with the reason the plugin needs read:clients"},
-		{name: "other case", scope: "read:clients", reason: "replace this with the reason the plugin needs read:clients."},
-		{name: "text after it", scope: "read:clients", reason: "Replace this with the reason the plugin needs read:clients. Really."},
-		{name: "a real reason", scope: "read:clients", reason: "Lists the clients"},
-		{name: "empty", scope: "read:clients"},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.want, isPlaceholderReason(test.scope, test.reason))
-		})
-	}
-}
-
 func TestSplitProblem(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -2020,9 +1912,8 @@ func createdManifest(t *testing.T, dir string) *plugins.Manifest {
 	return manifest
 }
 
-// The reason that dev create writes for each starter scope is a real sentence
-// and not the placeholder text that dev validate warns about, so a new plugin
-// validates without a warning.
+// The reason that dev create writes for each starter scope is a real sentence,
+// and it is the same for both starter commands, because both declare every scope.
 func TestCreatePluginCmd_StarterScopesHaveRealReasons(t *testing.T) {
 	e := newDevEnv(t)
 	dir := filepath.Join(t.TempDir(), "demo")
@@ -2034,13 +1925,13 @@ func TestCreatePluginCmd_StarterScopesHaveRealReasons(t *testing.T) {
 
 	require.Len(t, manifest.Commands, 2, "the command and the nested example command")
 
-	for _, command := range manifest.Commands {
-		for _, scope := range command.Permissions.Scopes {
+	for i, command := range manifest.Commands {
+		for j, scope := range command.Permissions.Scopes {
 			assert.NotEmpty(t, scope.Reason, scope.Name)
+			assert.Equal(t, manifest.Commands[0].Permissions.Scopes[j].Reason, scope.Reason, "command %d: the reason is true for both commands", i)
+			assert.NotContains(t, scope.Reason, "show one client", "a reason names no command")
 		}
 	}
-
-	assert.Empty(t, placeholderReasonWarnings(manifest))
 }
 
 func TestCreatePluginCmd(t *testing.T) {
@@ -2172,7 +2063,7 @@ func TestCreatePluginCmd(t *testing.T) {
 		require.NoError(t, e.run(createArgs(dir, "--scopes", "")...))
 
 		assert.Empty(t, createdManifest(t, dir).Commands[0].Permissions.Scopes)
-		assert.Contains(t, e.stderr.String(), "The first command declares no scopes, so the Management API call of the sample is denied")
+		assert.Contains(t, e.stderr.String(), "The starter commands declare no scopes, so the Management API call of the sample is denied")
 	})
 
 	t.Run("no scopes is a warning in the JSON result, and a project with scopes has none", func(t *testing.T) {
@@ -2180,7 +2071,7 @@ func TestCreatePluginCmd(t *testing.T) {
 
 		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--scopes", "", "--json-compact")...))
 
-		assert.Equal(t, []any{"The first command declares no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json."}, e.jsonObject()["warnings"])
+		assert.Equal(t, []any{"The starter commands declare no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json."}, e.jsonObject()["warnings"])
 
 		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--json-compact")...))
 
@@ -2264,7 +2155,7 @@ func TestCreatePluginCmd(t *testing.T) {
 		assert.JSONEq(t, `{"valid":true,"problems":[],"warnings":[]}`, e.stdout.String())
 	})
 
-	t.Run("a scope with no starter rule is named in a warning, and validate reports it", func(t *testing.T) {
+	t.Run("a scope with no starter rule is named in a warning, and validate fails for it", func(t *testing.T) {
 		e := newDevEnv(t)
 		dir := filepath.Join(t.TempDir(), "demo")
 
@@ -2272,7 +2163,7 @@ func TestCreatePluginCmd(t *testing.T) {
 
 		out := e.stderr.String()
 		assert.Contains(t, out, "blacklist:tokens got no starter rule")
-		assert.Contains(t, out, "auth0 plugin dev validate fails until a rule for it is added to dev-policy.json.")
+		assert.Contains(t, out, "Until a rule for it is added to dev-policy.json, auth0 plugin dev validate fails and a linked build is denied the calls that need it.")
 		assert.NotContains(t, out, "read:clients got no starter rule")
 		assert.Contains(t, out, "dev-policy.json holds the scope rules of the linked build")
 
@@ -2296,9 +2187,13 @@ func TestCreatePluginCmd(t *testing.T) {
 		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--scopes", "read:clients,blacklist:tokens,list:clients", "--json-compact")...))
 
 		assert.Contains(t, e.stderr.String(), "blacklist:tokens, list:clients got no starter rule")
-		assert.Contains(t, e.stderr.String(), "for them is added to dev-policy.json")
-		assert.Len(t, e.jsonObject(), 4, "dir, files, id and lang")
-		assert.NotContains(t, e.jsonObject(), "warnings")
+		assert.Contains(t, e.stderr.String(), "Until a rule for them is added to dev-policy.json, auth0 plugin dev validate fails and a linked build is denied the calls that need them.")
+		assert.Len(t, e.jsonObject(), 5, "dir, files, id, lang and warnings")
+
+		warnings, ok := e.jsonObject()["warnings"].([]any)
+		require.True(t, ok)
+		require.Len(t, warnings, 1, "the warning that stderr has is in the result too")
+		assert.Contains(t, warnings[0], "blacklist:tokens, list:clients got no starter rule")
 	})
 
 	t.Run("scopes that all get rules give no warning", func(t *testing.T) {
@@ -2319,7 +2214,8 @@ func TestCreatePluginCmd(t *testing.T) {
 
 		out := e.stderr.String()
 		assert.Contains(t, out, "blacklist:tokens got no starter rule")
-		assert.Contains(t, out, "fails until dev-policy.json is created with a rule for it.")
+		assert.Contains(t, out, "A linked build is denied the calls that need it until dev-policy.json is created with a rule for it.")
+		assert.NotContains(t, out, "validate", "with no dev-policy.json validate has nothing to fail on")
 		assert.NotContains(t, out, "holds the scope rules")
 	})
 
@@ -2332,6 +2228,82 @@ func TestCreatePluginCmd(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir, devpolicy.FileName))
 		assert.NotContains(t, e.stderr.String(), devpolicy.FileName)
 	})
+}
+
+func TestCreatePluginCmd_Scopes(t *testing.T) {
+	t.Run("empty and repeated entries are dropped", func(t *testing.T) {
+		e := newDevEnv(t)
+		dir := filepath.Join(t.TempDir(), "demo")
+
+		require.NoError(t, e.run(createArgs(dir, "--scopes", "read:clients,,read:users, read:clients ,")...))
+
+		manifest := createdManifest(t, dir)
+		assert.Equal(t, []string{"read:clients", "read:users"}, scopeNames(manifest.Commands[0].Permissions.Scopes))
+		assert.Equal(t, []string{"read:clients", "read:users"}, scopeNames(manifest.Commands[1].Permissions.Scopes), "both commands declare every scope")
+		assert.NotContains(t, e.stderr.String(), "do not include")
+	})
+
+	t.Run("the dev policy of the same scopes is the same", func(t *testing.T) {
+		e := newDevEnv(t)
+		dir := filepath.Join(t.TempDir(), "demo")
+
+		require.NoError(t, e.run(createArgs(dir, "--scopes", "read:clients,read:clients")...))
+
+		file, err := devpolicy.Load(filepath.Join(dir, devpolicy.FileName))
+		require.NoError(t, err)
+		assert.Len(t, file.Rules, 2, "one rule for the list and one for a single client")
+	})
+
+	t.Run("a project without read:clients is warned about, on stderr and in the result", func(t *testing.T) {
+		e := newDevEnv(t)
+
+		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--scopes", "read:users", "--json-compact")...))
+
+		want := "The sample commands call /api/v2/clients, which needs read:clients, and the scopes do not include it, so that call is denied. Add it under permissions.scopes in plugin.json, or change the sample."
+
+		assert.Contains(t, e.stderr.String(), want)
+		assert.Equal(t, []any{want}, e.jsonObject()["warnings"])
+	})
+
+	t.Run("read:clients among the scopes gives no such warning", func(t *testing.T) {
+		e := newDevEnv(t)
+
+		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--scopes", "read:users,read:clients")...))
+
+		assert.NotContains(t, e.stderr.String(), "do not include")
+	})
+
+	t.Run("a scope with no rule is in the JSON warnings and the text says what validate and a linked build do", func(t *testing.T) {
+		e := newDevEnv(t)
+
+		require.NoError(t, e.run(createArgs(filepath.Join(t.TempDir(), "demo"), "--scopes", "read:clients,blacklist:tokens", "--json-compact")...))
+
+		warnings, ok := e.jsonObject()["warnings"].([]any)
+		require.True(t, ok)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "blacklist:tokens got no starter rule")
+		assert.Contains(t, warnings[0], "auth0 plugin dev validate fails and a linked build is denied the calls that need it")
+	})
+
+	t.Run("the help says that both commands declare the scopes", func(t *testing.T) {
+		assert.Contains(t, pluginCreateScopes.Help, "Both starter commands")
+		assert.NotContains(t, pluginCreateScopes.Help, "first command may use")
+	})
+}
+
+func TestCreatePluginCmd_DevPolicyMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no file modes")
+	}
+
+	e := newDevEnv(t)
+	dir := filepath.Join(t.TempDir(), "demo")
+
+	require.NoError(t, e.run(createArgs(dir)...))
+
+	info, err := os.Stat(filepath.Join(dir, devpolicy.FileName))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the same mode as the file of plugin dev policy generate")
 }
 
 func TestCreatePluginCmd_Refusals(t *testing.T) {
@@ -2613,11 +2585,31 @@ func withoutFlag(args []string, flag string) []string {
 func TestCreateNextSteps(t *testing.T) {
 	opts := scaffold.Options{Name: "demo", Command: "demo", Dir: "demo", Lang: scaffold.LangGo}
 
+	windowsLink := "$env:AUTH0_CLI_PLUGIN_DEV_MODE = \"true\"; auth0 plugin dev link"
+
 	tests := []struct {
 		name   string
+		goos   string
 		change func(*scaffold.Options)
 		want   []string
 	}{
+		{
+			name: "go on Windows",
+			goos: "windows",
+			want: []string{"cd demo", "go mod tidy && go build -o demo.exe .", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+		},
+		{
+			name:   "typescript on Windows",
+			goos:   "windows",
+			change: func(o *scaffold.Options) { o.Lang = scaffold.LangTypeScript },
+			want:   []string{"cd demo", "bun install && bun run build", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+		},
+		{
+			name:   "a directory with a space on Windows",
+			goos:   "windows",
+			change: func(o *scaffold.Options) { o.Dir = "my plugins/demo" },
+			want:   []string{"cd \"my plugins/demo\"", "go mod tidy && go build -o demo.exe .", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+		},
 		{
 			name: "go",
 			want: []string{"cd demo", "go mod tidy && go build -o demo .", "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link", "auth0 plugin approve demo", "auth0 demo"},
@@ -2646,7 +2638,41 @@ func TestCreateNextSteps(t *testing.T) {
 				test.change(&o)
 			}
 
-			assert.Equal(t, test.want, createNextSteps(o))
+			goos := cmp.Or(test.goos, "linux")
+
+			assert.Equal(t, test.want, createNextStepsFor(o, goos))
+		})
+	}
+
+	t.Run("the steps of this machine are the ones of its platform", func(t *testing.T) {
+		assert.Equal(t, createNextStepsFor(opts, runtime.GOOS), createNextSteps(opts))
+	})
+}
+
+func TestExecutableName(t *testing.T) {
+	assert.Equal(t, "demo", executableName("demo", "linux"))
+	assert.Equal(t, "demo", executableName("demo", "darwin"))
+	assert.Equal(t, "demo.exe", executableName("demo", "windows"))
+}
+
+func TestCleanScopes(t *testing.T) {
+	tests := []struct {
+		name   string
+		scopes []string
+		want   []string
+	}{
+		{"nothing", nil, []string{}},
+		{"clean scopes stay in order", []string{"read:users", "read:clients"}, []string{"read:users", "read:clients"}},
+		{"space around a scope", []string{" read:clients ", "\tread:users\n"}, []string{"read:clients", "read:users"}},
+		{"an empty entry", []string{"read:clients", "", "  ", "read:users"}, []string{"read:clients", "read:users"}},
+		{"only empty entries", []string{""}, []string{}},
+		{"a repeat", []string{"read:clients", "read:users", "read:clients"}, []string{"read:clients", "read:users"}},
+		{"a repeat that differs in space", []string{"read:clients", " read:clients"}, []string{"read:clients"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, cleanScopes(test.scopes))
 		})
 	}
 }

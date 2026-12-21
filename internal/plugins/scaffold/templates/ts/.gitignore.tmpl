@@ -1,6 +1,8 @@
 node_modules/
 /__PLUGIN_NAME__
 /__PLUGIN_NAME__.exe
+# Bun leaves a large temporary file in the project while it compiles, and sometimes after.
+.*.bun-build
 /dist/
 # What the release workflow writes.
 /stage/

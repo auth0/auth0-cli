@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -172,10 +173,20 @@ var networkFailure = regexp.MustCompile(`dial tcp|no such host|i/o timeout|proxy
 // bun configuration). It is an environment condition, like a missing network.
 var registryDenied = regexp.MustCompile(`error: GET \S+ - 40[13]`)
 
+// exeSuffix is the extension that bun gives an executable on this platform.
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+
+	return ""
+}
+
 // TestEmbedded_BuildsAndPasses scaffolds each project and builds, vets and tests
-// it with the tools of its language, the way a person would. It needs the tool
-// and the package registry (or a warm cache), so a case is skipped when either is
-// missing.
+// it with the tools of its language, the way a person would. A TypeScript
+// project is compiled too, so the build script of the template is tried. It needs
+// the tool and the package registry (or a warm cache), so a case is skipped when
+// either is missing.
 func TestEmbedded_BuildsAndPasses(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds projects with the go and bun commands")
@@ -198,7 +209,7 @@ func TestEmbedded_BuildsAndPasses(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			tool, steps := "go", [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "./..."}, {"build", "-o", test.plugin, "."}}
 			if test.lang == LangTypeScript {
-				tool, steps = "bun", [][]string{{"install"}, {"run", "typecheck"}, {"test"}}
+				tool, steps = "bun", [][]string{{"install"}, {"run", "typecheck"}, {"test"}, {"run", "build"}}
 			}
 
 			bin, err := exec.LookPath(tool)
@@ -231,6 +242,12 @@ func TestEmbedded_BuildsAndPasses(t *testing.T) {
 
 			if test.lang == LangGo {
 				assert.FileExists(t, filepath.Join(opts.Dir, "go.sum"), "the project writes it, the template does not")
+			}
+
+			if test.lang == LangTypeScript {
+				// The build writes the executable of the plugin. The temporary files
+				// of bun are not checked here.
+				assert.FileExists(t, filepath.Join(opts.Dir, test.plugin+exeSuffix()))
 			}
 		})
 	}

@@ -7,7 +7,7 @@ The sample command lists the clients of your tenant and checks that their names 
 ## Requirements
 
 - Bun 1.4 or later
-- The Auth0 CLI, with plugin development turned on: `export AUTH0_CLI_PLUGIN_DEV_MODE=true`
+- The Auth0 CLI, with plugin development turned on: `export AUTH0_CLI_PLUGIN_DEV_MODE=true` (in PowerShell `$env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`, in cmd `set AUTH0_CLI_PLUGIN_DEV_MODE=true`)
 
 ## Layout
 
@@ -59,7 +59,7 @@ auth0 plugin dev link        # run this directory as `auth0 __PLUGIN_NAME__`
 auth0 plugin dev record .    # print the catalog record that is built from plugin.json
 ```
 
-`validate` prints every problem with the path of its field, and warns about a scope whose reason is still the starter text. `link` reads `plugin.json` and the executable again on every run, so after a change you only rebuild. `record` prints the version, platforms, engines, commands and permissions hash that the catalog needs, which lets you compare them with the archive you release.
+`validate` prints every problem with the path of its field. `link` reads `plugin.json` and the executable again on every run, so after a change you only rebuild. `record` prints the version, platforms, engines, commands and permissions hash that the catalog needs, which lets you compare them with the archive you release.
 
 ## Add a command
 
