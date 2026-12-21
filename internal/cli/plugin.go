@@ -518,17 +518,23 @@ type installedPlugin struct {
 
 // pluginCommandViews lists the commands of a version. The exit codes are not in
 // the registry but in the plugin.json of an installed copy, so they are only
-// filled in when the verified copy is the shown version.
+// filled in when the verified copy is the shown version. The same goes for the
+// timeout and the grace period.
 func pluginCommandViews(record registry.VersionRecord, verified *store.Verified) []display.PluginCommand {
 	commands := make([]display.PluginCommand, 0, len(record.Commands))
 
 	for _, command := range record.Commands {
-		view := display.PluginCommand{Name: command.Name, Interactive: command.Interactive, ExitCodes: []plugins.ExitCode{}}
+		view := display.PluginCommand{Name: command.Name, Interactive: command.Interactive, Unlimited: command.Unlimited, ExitCodes: []plugins.ExitCode{}}
 
 		if verified != nil && verified.Version == record.Version && verified.Manifest != nil {
 			for _, declared := range verified.Manifest.Commands {
 				if declared.Name == command.Name {
 					view.ExitCodes = append(view.ExitCodes, declared.ExitCodes...)
+					view.GracePeriod = declared.GracePeriod
+
+					if !declared.Unlimited() {
+						view.Timeout = declared.Timeout
+					}
 				}
 			}
 		}

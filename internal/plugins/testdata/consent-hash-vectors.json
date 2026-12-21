@@ -1,5 +1,5 @@
 {
-  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. Lists in the union and the commands are sorted by the byte order of the UTF-8 form of the strings (Go string comparison), which is the same as code point order and is not the UTF-16 code unit order that JavaScript uses by default, so an implementation in another language has to sort by UTF-8 bytes. A secrets list is part of the document only when at least one command asks for a secret, so the vectors without secrets keep the hashes they had before the list existed. The vector with the same scope name and reasons that end in U+E000 and U+10000 covers this, because the two orders disagree on it. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
+  "description": "Test vectors for the consent hash returned by Manifest.PermissionsHash. Each vector lists the commands of a manifest (name, interactive and permissions) and the expected hash. Every scope is an object with a name, a reason and an optional value, and the hash covers all three. The hash is the SHA-256 of the canonical JSON described in the PermissionsHash documentation. Lists in the union and the commands are sorted by the byte order of the UTF-8 form of the strings (Go string comparison), which is the same as code point order and is not the UTF-16 code unit order that JavaScript uses by default, so an implementation in another language has to sort by UTF-8 bytes. A secrets list is part of the document only when at least one command asks for a secret, so the vectors without secrets keep the hashes they had before the list existed. The vector with the same scope name and reasons that end in U+E000 and U+10000 covers this, because the two orders disagree on it. A command whose timeout is the string none is written with an unlimited value of true, and only then, so the vectors without it keep the hashes they had before. Any other timeout is not part of the hash. A vector command may carry a timeout field for this. This file is shared with the plugin catalog so that both implementations produce the same hashes.",
   "vectors": [
     {
       "name": "example manifest from valid-manifest.json",
@@ -441,6 +441,68 @@
         }
       ],
       "hash": "sha256:4730403785a3587b670ed4ea47bde2cb21c806a3db5e6b8e2e4931d8165086fc"
+    },
+    {
+      "name": "a command with timeout none, which is part of the hash",
+      "commands": [
+        {
+          "name": "imports jobs submit-sqlite",
+          "interactive": false,
+          "timeout": "none",
+          "permissions": {
+            "scopes": [
+              { "name": "bulk_import:users", "reason": "Imports users in bulk." },
+              { "name": "read:bulk", "reason": "Reads the state of bulk jobs." }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:2db5208f9951453063c6ad8f939af4f92fd4c7cff38751215e2a936fbf8e4086"
+    },
+    {
+      "name": "one command with timeout none and one with a duration",
+      "commands": [
+        {
+          "name": "imports jobs submit-sqlite",
+          "interactive": false,
+          "timeout": "none",
+          "permissions": {
+            "scopes": [
+              { "name": "bulk_import:users", "reason": "Imports users in bulk." },
+              { "name": "read:bulk", "reason": "Reads the state of bulk jobs." }
+            ]
+          }
+        },
+        {
+          "name": "imports jobs show",
+          "interactive": false,
+          "timeout": "30s",
+          "permissions": {
+            "scopes": [
+              { "name": "bulk_import:users", "reason": "Imports users in bulk." },
+              { "name": "read:bulk", "reason": "Reads the state of bulk jobs." }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:ea47e692bd65c0a86b20a15a72df748ba7218a9205b1b5fa4b162ea19cc14063"
+    },
+    {
+      "name": "a command with a duration timeout, which is not part of the hash",
+      "commands": [
+        {
+          "name": "imports jobs show",
+          "interactive": false,
+          "timeout": "30s",
+          "permissions": {
+            "scopes": [
+              { "name": "bulk_import:users", "reason": "Imports users in bulk." },
+              { "name": "read:bulk", "reason": "Reads the state of bulk jobs." }
+            ]
+          }
+        }
+      ],
+      "hash": "sha256:74854996545441e4036f738cc310f9d43539a16d05fda1883dbf25da3f62ff56"
     }
   ]
 }

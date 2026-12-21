@@ -593,6 +593,53 @@ func TestAppendJSONString(t *testing.T) {
 	})
 }
 
+func TestConsentHash_Unlimited(t *testing.T) {
+	sum := func(document string) string {
+		digest := sha256.Sum256([]byte(document))
+
+		return "sha256:" + hex.EncodeToString(digest[:])
+	}
+
+	const prefix = `{"scopes":[],"hosts":[],"files":[],"env":[],"commands":[`
+
+	empty := Permissions{Scopes: []ScopePermission{}, Hosts: []HostPermission{}, Files: []FilePermission{}, Env: []EnvPermission{}}
+
+	t.Run("a command that is not unlimited keeps the shape of the hash before the key existed", func(t *testing.T) {
+		got := ConsentHash(empty, []ConsentCommand{{Name: "run"}, {Name: "scan", Interactive: true}})
+
+		assert.Equal(t, sum(prefix+`{"name":"run","interactive":false},{"name":"scan","interactive":true}]}`), got)
+	})
+
+	t.Run("an unlimited command writes the key after the interactive value", func(t *testing.T) {
+		got := ConsentHash(empty, []ConsentCommand{{Name: "run", Unlimited: true}, {Name: "scan", Interactive: true, Unlimited: true}})
+
+		assert.Equal(t, sum(prefix+`{"name":"run","interactive":false,"unlimited":true},{"name":"scan","interactive":true,"unlimited":true}]}`), got)
+	})
+
+	t.Run("unlimited changes the hash", func(t *testing.T) {
+		limited := ConsentHash(empty, []ConsentCommand{{Name: "run"}})
+		unlimited := ConsentHash(empty, []ConsentCommand{{Name: "run", Unlimited: true}})
+
+		assert.NotEqual(t, limited, unlimited)
+	})
+}
+
+func TestManifest_PermissionsHash_TimeoutNone(t *testing.T) {
+	plain, err := ParseManifest(readValidManifest(t))
+	require.NoError(t, err)
+
+	assert.Equal(t, goldenPermissionsHash, plain.PermissionsHash(), "an existing manifest keeps its hash")
+
+	withTimeout := parseMutated(t, setCommand("45s", "timeout"))
+	assert.Equal(t, goldenPermissionsHash, withTimeout.PermissionsHash(), "a duration is still not part of the hash")
+
+	unlimited := parseMutated(t, setCommand(TimeoutNone, "timeout"))
+	assert.NotEqual(t, goldenPermissionsHash, unlimited.PermissionsHash(), "none is part of the hash")
+	assert.True(t, unlimited.Commands[0].Unlimited())
+	assert.True(t, unlimited.ConsentCommands()[0].Unlimited)
+	assert.False(t, plain.Commands[0].Unlimited())
+}
+
 func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
 	manifest := &Manifest{
 		Commands: []Command{

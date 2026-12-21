@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -356,6 +357,7 @@ func TestParseManifest_Valid(t *testing.T) {
 			}, "commands"),
 		},
 		{name: "accepts a compound timeout", mutate: setCommand("1h30m", "timeout")},
+		{name: "accepts none as a timeout", mutate: setCommand("none", "timeout")},
 		{name: "accepts the csv output mode", mutate: setCommand(map[string]any{"csv": true}, "output")},
 		{name: "accepts empty permissions", mutate: setCommand(map[string]any{}, "permissions")},
 		{name: "accepts a shortest secret path", mutate: setCommand([]any{secretEntry("$.a")}, "permissions", "secrets")},
@@ -380,6 +382,15 @@ func TestParseManifest_Valid(t *testing.T) {
 				map[string]any{
 					"name": "two", "description": "Two",
 					"permissions": map[string]any{"secrets": []any{map[string]any{"path": "$.a", "reason": "Second reason"}}},
+				},
+			}, "commands"),
+		},
+		{
+			name: "accepts a scope name with an underscore before the colon",
+			mutate: setValue([]any{
+				map[string]any{
+					"name": "one", "description": "One",
+					"permissions": map[string]any{"scopes": []any{map[string]any{"name": "bulk_import:users", "reason": "Import users"}}},
 				},
 			}, "commands"),
 		},
@@ -689,6 +700,17 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects a negative timeout", mutate: setCommand("-5s", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
 		{name: "rejects a timeout that overflows a duration", mutate: setCommand("99999999999h", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
 		{name: "rejects a timeout that is a number", mutate: setCommand(30, "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects None in another letter case", mutate: setCommand("None", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects an empty timeout", mutate: setCommand("", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects none with white space", mutate: setCommand(" none", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+
+		// Grace period.
+		{name: "rejects a grace period that is not a duration", mutate: setCommand("soon", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects none as a grace period", mutate: setCommand("none", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects a grace period over a minute", mutate: setCommand("2m", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:", "at most 1m0s"}},
+		{name: "rejects a zero grace period", mutate: setCommand("0s", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:", "greater than zero"}},
+		{name: "rejects a grace period that is a number", mutate: setCommand(30, "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects an empty grace period", mutate: setCommand("", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
 		{
 			name:     "rejects an output flag that is not a boolean",
 			mutate:   setCommand(map[string]any{"json": "yes"}, "output"),
@@ -724,6 +746,16 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{
 			name:     "rejects a scope name with uppercase letters",
 			mutate:   setValue("Read:clients", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope name that starts with an underscore",
+			mutate:   setValue("_bulk:users", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope name with a hyphen before the colon",
+			mutate:   setValue("bulk-import:users", scope("name")...),
 			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
 		},
 		{
@@ -1127,11 +1159,71 @@ func TestCheckTimeout(t *testing.T) {
 		assert.NoError(t, CheckTimeout(valid), valid)
 	}
 
-	for _, invalid := range []string{"soon", "0s", "-5s", "10", "1d"} {
+	for _, invalid := range []string{"soon", "0s", "-5s", "10", "1d", "none"} {
 		err := CheckTimeout(invalid)
 
 		require.Error(t, err, invalid)
 		assert.Equal(t, `"`+invalid+`" must be a Go duration greater than zero, for example "30s" or "10m"`, err.Error())
+	}
+}
+
+func TestCheckGracePeriod(t *testing.T) {
+	for _, valid := range []string{"1s", "5s", "30s", "1m", "59.5s"} {
+		assert.NoError(t, CheckGracePeriod(valid), valid)
+	}
+
+	for _, invalid := range []string{"", "0s", "-1s", "61s", "1m1s", "none", "soon", "2m"} {
+		err := CheckGracePeriod(invalid)
+
+		require.Error(t, err, invalid)
+		assert.Equal(t, `"`+invalid+`" must be a Go duration greater than zero and at most 1m0s, for example "30s"`, err.Error())
+	}
+}
+
+func TestParseManifest_GracePeriod(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(manifest map[string]any)
+		want   string
+		grace  time.Duration
+	}{
+		{name: "a grace period is read", mutate: setCommand("30s", "gracePeriod"), want: "30s", grace: 30 * time.Second},
+		{name: "the longest grace period is read", mutate: setCommand("1m", "gracePeriod"), want: "1m", grace: time.Minute},
+		{name: "a missing grace period gives the default", mutate: removeCommand("gracePeriod"), want: "", grace: DefaultGracePeriod},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := parseMutated(t, test.mutate).Commands[0]
+
+			assert.Equal(t, test.want, command.GracePeriod)
+			assert.Equal(t, test.grace, command.Grace())
+		})
+	}
+
+	t.Run("it is not part of the consent hash", func(t *testing.T) {
+		without := parseMutated(t, removeCommand("gracePeriod"))
+		with := parseMutated(t, setCommand("45s", "gracePeriod"))
+
+		assert.Equal(t, without.PermissionsHash(), with.PermissionsHash())
+	})
+
+	t.Run("a value that cannot be read gives the default", func(t *testing.T) {
+		assert.Equal(t, DefaultGracePeriod, Command{GracePeriod: "soon"}.Grace())
+		assert.Equal(t, DefaultGracePeriod, Command{GracePeriod: "-3s"}.Grace())
+	})
+}
+
+func TestCheckCommandTimeout(t *testing.T) {
+	for _, valid := range []string{"30s", "1h30m", "none"} {
+		assert.NoError(t, CheckCommandTimeout(valid), valid)
+	}
+
+	for _, invalid := range []string{"", "None", "NONE", "0", "0s", "-1s", "soon", " none"} {
+		err := CheckCommandTimeout(invalid)
+
+		require.Error(t, err, invalid)
+		assert.Contains(t, err.Error(), `"none" or a Go duration greater than zero`)
 	}
 }
 

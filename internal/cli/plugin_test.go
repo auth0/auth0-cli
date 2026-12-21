@@ -3768,3 +3768,54 @@ func TestApprovePluginCmd_Linked(t *testing.T) {
 		}
 	})
 }
+
+func TestPluginCommandViews_CarryTheTimeoutAndGracePeriod(t *testing.T) {
+	record := registry.VersionRecord{
+		Version: "1.0.0",
+		Commands: []plugins.ConsentCommand{
+			{Name: "scan"},
+			{Name: "sync", Unlimited: true},
+		},
+	}
+
+	manifest := &plugins.Manifest{Commands: []plugins.Command{
+		{Name: "scan", Timeout: "30s", GracePeriod: "20s"},
+		{Name: "sync", Timeout: plugins.TimeoutNone, GracePeriod: "45s"},
+	}}
+
+	tests := []struct {
+		name     string
+		verified *store.Verified
+		want     []display.PluginCommand
+	}{
+		{
+			name:     "an installed copy of the shown version has them",
+			verified: &store.Verified{Version: "1.0.0", Manifest: manifest},
+			want: []display.PluginCommand{
+				{Name: "scan", Timeout: "30s", GracePeriod: "20s", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, GracePeriod: "45s", ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+		{
+			name:     "another installed version does not",
+			verified: &store.Verified{Version: "0.9.0", Manifest: manifest},
+			want: []display.PluginCommand{
+				{Name: "scan", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+		{
+			name: "no installed copy has only what the registry knows",
+			want: []display.PluginCommand{
+				{Name: "scan", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, pluginCommandViews(record, test.verified))
+		})
+	}
+}

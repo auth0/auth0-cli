@@ -153,7 +153,12 @@
           "default": false
         },
         "timeout": {
-          "description": "Go duration string such as 30s or 10m. Must be greater than zero.",
+          "description": "Go duration string such as 30s or 10m, which must be greater than zero, or the string none for a command that may run with no time limit. A command with no time limit is shown on the consent screen and is part of the consent hash.",
+          "type": "string",
+          "pattern": "^(none|([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)$"
+        },
+        "gracePeriod": {
+          "description": "Go duration string such as 30s, which must be greater than zero and at most 60 seconds. It is how long the plugin gets between the request to stop (SIGTERM, Ctrl-C or the timeout) and the kill. The default is 5s. It is not part of the consent hash.",
           "type": "string",
           "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
         },
@@ -221,7 +226,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "pattern": "^[a-z]+:[a-z0-9_]+$"
+                "pattern": "^[a-z][a-z_]*:[a-z0-9_]+$"
               },
               "reason": {
                 "description": "Why the plugin needs the scope, up to 200 characters, so the whole reason fits on the consent screen. It cannot contain the phrase (used if available), in any letter case and with any spaces, because the consent screen appends that phrase to the reason of an optional scope and a reason that contained it could fake the mark.",

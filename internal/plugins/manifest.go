@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -243,8 +244,31 @@ type Command struct {
 	ExitCodes   []ExitCode   `json:"exitCodes,omitempty"`
 	Interactive bool         `json:"interactive"`
 	Timeout     string       `json:"timeout,omitempty"`
+	GracePeriod string       `json:"gracePeriod,omitempty"`
 	Output      *Output      `json:"output,omitempty"`
 	Permissions *Permissions `json:"permissions,omitempty"`
+}
+
+// Unlimited reports whether the command declares that it may run with no time
+// limit, which is a timeout of TimeoutNone.
+func (c Command) Unlimited() bool {
+	return c.Timeout == TimeoutNone
+}
+
+// Grace returns how long the plugin of the command gets between the request to
+// stop and the kill: its gracePeriod, or DefaultGracePeriod when it sets none or
+// the value is not a duration. It is not part of the consent hash.
+func (c Command) Grace() time.Duration {
+	if c.GracePeriod == "" {
+		return DefaultGracePeriod
+	}
+
+	grace, err := time.ParseDuration(c.GracePeriod)
+	if err != nil || grace <= 0 {
+		return DefaultGracePeriod
+	}
+
+	return grace
 }
 
 // Flag describes a flag that a plugin command accepts.
@@ -466,8 +490,14 @@ func (m *Manifest) semanticErrors() []string {
 		found.CheckUnique(commandNames, command.Name, commandPath, "name", "command name")
 
 		if command.Timeout != "" {
-			if err := CheckTimeout(command.Timeout); err != nil {
+			if err := CheckCommandTimeout(command.Timeout); err != nil {
 				found.Addf("%s.timeout: %v", commandPath, err)
+			}
+		}
+
+		if command.GracePeriod != "" {
+			if err := CheckGracePeriod(command.GracePeriod); err != nil {
+				found.Addf("%s.gracePeriod: %v", commandPath, err)
 			}
 		}
 

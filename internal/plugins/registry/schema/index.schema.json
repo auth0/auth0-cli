@@ -173,7 +173,7 @@
                 "uniqueItems": true,
                 "items": {
                   "type": "string",
-                  "pattern": "^[a-z]+:[a-z0-9_]+$"
+                  "pattern": "^[a-z][a-z_]*:[a-z0-9_]+$"
                 }
               },
               "fieldScopes": {
@@ -183,7 +183,7 @@
                 "uniqueItems": true,
                 "items": {
                   "type": "string",
-                  "pattern": "^[a-z]+:[a-z0-9_]+$"
+                  "pattern": "^[a-z][a-z_]*:[a-z0-9_]+$"
                 }
               }
             }
@@ -306,7 +306,8 @@
             "required": ["name", "interactive"],
             "properties": {
               "name": { "$ref": "#/$defs/commandName" },
-              "interactive": { "type": "boolean" }
+              "interactive": { "type": "boolean" },
+              "unlimited": { "type": "boolean" }
             }
           }
         },
@@ -355,7 +356,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "pattern": "^[a-z]+:[a-z0-9_]+$"
+                "pattern": "^[a-z][a-z_]*:[a-z0-9_]+$"
               },
               "reason": {
                 "description": "Why the plugin needs the scope, up to 200 characters, so the whole reason fits on the consent screen. It cannot contain the phrase (used if available), in any letter case and with any spaces, because the consent screen appends that phrase to the reason of an optional scope and a reason that contained it could fake the mark.",

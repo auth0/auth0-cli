@@ -85,6 +85,22 @@ func TestFirstApprovalScreen(t *testing.T) {
 				"\nInteractive  yes\n" + firstFooter,
 		},
 		{
+			name: "a command with no time limit is named",
+			request: func(r approvals.Request) approvals.Request {
+				r.New = plugins.Permissions{Scopes: permissions.Scopes[:3]}
+				r.NewCommands = []plugins.ConsentCommand{{Name: "watch", Unlimited: true}, {Name: "a"}, {Name: "follow", Unlimited: true}}
+
+				return r
+			},
+			want: firstHeader +
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "List the clients") +
+				item("read:connections", "", "List the connections") +
+				item("read:tenant_settings", "", "Read the tenant settings") +
+				"\nInteractive  no\n" +
+				"\nTime limit  follow, watch can run with no time limit.\n" + firstFooter,
+		},
+		{
 			name: "several scopes mark the optional one",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{Scopes: []plugins.ScopePermission{
@@ -488,6 +504,24 @@ func TestUpdateScreen(t *testing.T) {
 		OldCommands: oldCommands,
 		NewCommands: []plugins.ConsentCommand{{Name: "checkmate"}, {Name: "fresh", Interactive: true}, {Name: "toggle", Interactive: true}},
 	}
+
+	t.Run("a command that drops its time limit or gains one is shown", func(t *testing.T) {
+		before := approvals.Request{
+			ID: id, Version: "1.1.0", Old: &old, New: old,
+			OldCommands: []plugins.ConsentCommand{{Name: "keeps"}, {Name: "gains"}, {Name: "drops", Unlimited: true}},
+			NewCommands: []plugins.ConsentCommand{{Name: "keeps"}, {Name: "gains", Unlimited: true}, {Name: "drops"}, {Name: "fresh", Unlimited: true}},
+		}
+
+		c, _, out := newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(old), before.OldCommands)))
+
+		require.ErrorIs(t, c.Ask(t.Context(), before), approvals.ErrDeclined)
+		assert.Equal(t, changeHeader+
+			updateItem("Added", "command", "fresh", "(not interactive, can run with no time limit)", "")+
+			"Changed  command gains is now not interactive, can run with no time limit\n"+
+			"Changed  command drops is now not interactive\n"+
+			changeFooter, out.String())
+	})
 
 	t.Run("shows only what was added, removed or changed", func(t *testing.T) {
 		c, _, out := newConsenter(t, person, "n")

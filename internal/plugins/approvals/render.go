@@ -576,6 +576,22 @@ func renderFirst(tenant string, req Request, width int) string {
 	}
 
 	s.line("Interactive", interactive)
+
+	// A command that can run with no time limit can hold a session open for days,
+	// so the screen says which ones can.
+	var unlimited []string
+
+	for _, command := range req.NewCommands {
+		if command.Unlimited {
+			unlimited = append(unlimited, command.Name)
+		}
+	}
+
+	if len(unlimited) > 0 {
+		slices.Sort(unlimited)
+		s.line("Time limit", strings.Join(unlimited, ", ")+" can run with no time limit.")
+	}
+
 	s.stability(req)
 	s.footer()
 
@@ -741,12 +757,12 @@ func scopeRows(s *screen, old, current []plugins.ScopePermission, fields map[str
 }
 
 // commandRows adds an item for each command that was added or removed, or whose
-// interactive value changed.
+// interactive or unlimited value changed.
 func commandRows(s *screen, old, current []plugins.ConsentCommand) {
 	added, removed, changed := diffBy(old, current, func(c plugins.ConsentCommand) string { return c.Name })
 
 	for _, command := range added {
-		s.change("Added", "command", entry{name: command.Name, marker: "(" + interactiveText(command.Interactive) + ")"}, "")
+		s.change("Added", "command", entry{name: command.Name, marker: "(" + commandText(command) + ")"}, "")
 	}
 
 	for _, command := range removed {
@@ -754,7 +770,7 @@ func commandRows(s *screen, old, current []plugins.ConsentCommand) {
 	}
 
 	for _, command := range changed {
-		s.change("Changed", "command", entry{name: command.Name}, "is now "+interactiveText(command.Interactive))
+		s.change("Changed", "command", entry{name: command.Name}, "is now "+commandText(command))
 	}
 }
 
@@ -834,6 +850,16 @@ func entriesOf[T any](items []T, toEntry func(T) entry) []entry {
 	}
 
 	return entries
+}
+
+// commandText describes the interactive and unlimited values of a command.
+func commandText(command plugins.ConsentCommand) string {
+	text := interactiveText(command.Interactive)
+	if command.Unlimited {
+		text += ", can run with no time limit"
+	}
+
+	return text
 }
 
 func interactiveText(interactive bool) string {

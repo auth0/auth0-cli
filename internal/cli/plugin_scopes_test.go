@@ -45,6 +45,7 @@ func TestTokenScopes(t *testing.T) {
 		{"sorted", syntheticToken(t, map[string]any{"scope": "read:logs read:clients"}), []string{"read:clients", "read:logs"}, true},
 		{"duplicates and extra spaces", syntheticToken(t, map[string]any{"scope": "  read:logs   read:clients\tread:logs  "}), []string{"read:clients", "read:logs"}, true},
 		{"a name with bad characters is dropped", syntheticToken(t, map[string]any{"scope": "read:clients openid Read:Users read:us-ers read:clients:more https://x/y delete:users"}), []string{"delete:users", "read:clients"}, true},
+		{"a name with an underscore before the colon is kept", syntheticToken(t, map[string]any{"scope": "bulk_import:users read:clients"}), []string{"bulk_import:users", "read:clients"}, true},
 		{"only bad names", syntheticToken(t, map[string]any{"scope": "openid profile"}), nil, false},
 		{"an empty scope", syntheticToken(t, map[string]any{"scope": ""}), nil, false},
 		{"an opaque token", "opaquetokenwithoutdots", nil, false},

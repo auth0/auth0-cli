@@ -715,6 +715,97 @@ func TestPluginFacts_MarksOptionalScopes(t *testing.T) {
 	assert.Contains(t, pluginFacts(command, 0, plainPluginStyle), "Management API scopes:\n  read:clients\n  read:hooks (optional)\n  read:logs\nTimeout:")
 }
 
+func TestPluginFacts_ShowsNoTimeLimit(t *testing.T) {
+	command := &plugins.Command{Name: pluginTestBin, Timeout: plugins.TimeoutNone}
+
+	assert.Contains(t, pluginFacts(command, 0, plainPluginStyle), "Timeout: none, it can run with no time limit")
+}
+
+func TestPluginFacts_ShowsTheGracePeriodOnlyWhenSet(t *testing.T) {
+	tests := []struct {
+		name    string
+		command plugins.Command
+		want    string
+	}{
+		{name: "a grace period is shown", command: plugins.Command{Name: pluginTestBin, Timeout: "30s", GracePeriod: "30s"}, want: "Timeout: 30s\nGrace period: 30s, the time the plugin gets to stop after Ctrl-C or SIGTERM before it is killed"},
+		{name: "no grace period shows no line", command: plugins.Command{Name: pluginTestBin, Timeout: "30s"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			facts := pluginFacts(&test.command, 0, plainPluginStyle)
+
+			if test.want == "" {
+				assert.NotContains(t, facts, "Grace period:")
+
+				return
+			}
+
+			assert.Contains(t, facts, test.want)
+		})
+	}
+}
+
+func TestPluginAnnotations_CarryTheTimeoutAndGracePeriod(t *testing.T) {
+	tests := []struct {
+		name        string
+		spec        plugins.Command
+		wantTimeout string
+		wantGrace   string
+	}{
+		{name: "both are set", spec: plugins.Command{Name: "scan", Timeout: "10m", GracePeriod: "30s"}, wantTimeout: "10m", wantGrace: "30s"},
+		{name: "no time limit", spec: plugins.Command{Name: "scan", Timeout: plugins.TimeoutNone}, wantTimeout: plugins.TimeoutNone},
+		{name: "neither is set", spec: plugins.Command{Name: "scan"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "scan", Annotations: pluginAnnotations("auth0/checkmate", "1.0.0", &test.spec, false)}
+
+			node := buildNode(cmd, 1, 1, false)
+			assert.Equal(t, test.wantTimeout, node.Timeout)
+			assert.Equal(t, test.wantGrace, node.GracePeriod)
+
+			data, err := json.Marshal(node)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantTimeout != "", strings.Contains(string(data), `"timeout"`))
+			assert.Equal(t, test.wantGrace != "", strings.Contains(string(data), `"gracePeriod"`))
+		})
+	}
+}
+
+func TestPluginTimeout(t *testing.T) {
+	index := &registry.Index{}
+
+	tests := []struct {
+		name    string
+		timeout string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "the default of the registry", timeout: "", want: 10 * time.Minute},
+		{name: "its own timeout", timeout: "45s", want: 45 * time.Second},
+		{name: "none means no limit", timeout: plugins.TimeoutNone, want: 0},
+		{name: "a zero timeout is refused", timeout: "0s", wantErr: true},
+		{name: "none in another letter case is refused", timeout: "None", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := pluginTimeout(plugins.Command{Name: "scan", Timeout: test.timeout}, index)
+
+			if test.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 func TestPluginCommand_Help(t *testing.T) {
 	r := newRunEnv(t, fixtureCommands())
 

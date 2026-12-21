@@ -79,6 +79,10 @@ type Spec struct {
 	// Timeout stops the plugin when it has run this long. Zero means no limit.
 	Timeout time.Duration
 
+	// Grace is how long the plugin gets between the request to stop and the kill.
+	// Zero means the default, which is 5 seconds.
+	Grace time.Duration
+
 	// Stdin, Stdout and Stderr are passed to the plugin. A *os.File is handed over
 	// as it is, so the plugin gets the descriptor itself, and anything else is
 	// copied through a pipe. A nil value is the null device.
@@ -132,6 +136,16 @@ func (e *InterruptedError) Error() string {
 	return "the plugin was interrupted"
 }
 
+// graceOrDefault returns the grace period of the spec, or the default when the
+// spec sets none.
+func (s Spec) graceOrDefault() time.Duration {
+	if s.Grace > 0 {
+		return s.Grace
+	}
+
+	return grace
+}
+
 // Run starts the plugin and waits for it. It returns nil when the plugin exits
 // with code 0, an *ExitError for any other exit, a *TimeoutError when the
 // timeout ended it, an *InterruptedError when ctx ended it, and another error
@@ -170,7 +184,8 @@ func Run(ctx context.Context, spec Spec) error {
 	cmd.Env = spec.Env
 	cmd.Stdout = spec.Stdout
 	cmd.Stderr = spec.Stderr
-	cmd.WaitDelay = grace
+	graceFor := spec.graceOrDefault()
+	cmd.WaitDelay = graceFor
 
 	// A nil Env would make the command inherit the environment of the CLI.
 	if cmd.Env == nil {
@@ -237,11 +252,11 @@ func Run(ctx context.Context, spec Spec) error {
 
 		return result(waitErr)
 	case <-expired:
-		stop(procs, done)
+		stop(procs, done, graceFor)
 
 		return &TimeoutError{After: spec.Timeout}
 	case <-ctx.Done():
-		stop(procs, done)
+		stop(procs, done, graceFor)
 
 		return &InterruptedError{}
 	}
@@ -268,10 +283,10 @@ func result(err error) error {
 // stop asks the plugin to stop, and kills it when it and what it started are not
 // gone when the grace period ends. It returns once the plugin has been waited
 // for.
-func stop(procs *tree, done <-chan struct{}) {
+func stop(procs *tree, done <-chan struct{}, wait time.Duration) {
 	procs.terminate()
 
-	deadline := time.NewTimer(grace)
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 
 	ticker := time.NewTicker(pollInterval)

@@ -525,6 +525,8 @@ func pluginAnnotations(id, version string, spec *plugins.Command, linked bool) m
 
 	if spec != nil {
 		info.Interactive = spec.Interactive
+		info.Timeout = plugins.SafeText(spec.Timeout)
+		info.GracePeriod = plugins.SafeText(spec.GracePeriod)
 		info.Output = &commandOutput{}
 
 		if spec.Output != nil {
@@ -573,6 +575,8 @@ type pluginInfo struct {
 	Linked      bool           `json:"linked,omitempty"`
 	Scopes      []string       `json:"scopes,omitempty"`
 	Interactive bool           `json:"interactive,omitempty"`
+	Timeout     string         `json:"timeout,omitempty"`
+	GracePeriod string         `json:"gracePeriod,omitempty"`
 	Output      *commandOutput `json:"output,omitempty"`
 
 	// ExitCodes are the documented exit codes of the command, cleaned and sorted by
@@ -970,11 +974,19 @@ func pluginFacts(command *plugins.Command, width int, style pluginStyle) string 
 	}
 
 	timeout := "the default of the registry"
-	if command.Timeout != "" {
+
+	switch {
+	case command.Unlimited():
+		timeout = "none, it can run with no time limit"
+	case command.Timeout != "":
 		timeout = plugins.SafeText(command.Timeout)
 	}
 
 	lines = append(lines, label("Timeout:", timeout))
+
+	if command.GracePeriod != "" {
+		lines = append(lines, label("Grace period:", plugins.SafeText(command.GracePeriod)+", the time the plugin gets to stop after Ctrl-C or SIGTERM before it is killed"))
+	}
 
 	if command.Interactive {
 		lines = append(lines, label("Interactive:", "it needs a terminal, and does not run with --no-input or in agent mode."))
@@ -1423,7 +1435,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	// known, and nothing about the other scopes of the user.
 	granted, grantedKnown := grantedScopes(runCtx, session, scopes)
 
-	cfg := proxy.Config{PluginID: p.id, Domain: tenant, Tokens: session, Policy: policy, Scopes: scopes, Transport: svc.transport}
+	cfg := proxy.Config{PluginID: p.id, Domain: tenant, Tokens: session, Policy: policy, Scopes: scopes, Transport: svc.transport, LongRun: command.Unlimited()}
 	if p.link != nil {
 		cfg.DevPolicyFile = devpolicy.PathFor(p.link.Path, p.link.Policy)
 	}
@@ -1440,6 +1452,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		Args:        slices.Concat(lead, p.scanned.Rest),
 		Env:         environment(cmd, command, tenant, gate.Env(), granted, grantedKnown),
 		Timeout:     timeout,
+		Grace:       command.Grace(),
 		Stdin:       cmd.InOrStdin(),
 		Stdout:      cmd.OutOrStdout(),
 		Stderr:      cmd.ErrOrStderr(),
@@ -1737,9 +1750,14 @@ func (p *pluginCommand) checkApproval(svc *pluginService, tenant string, verifie
 }
 
 // pluginTimeout returns how long the command may run: its own timeout, or the
-// default of the registry. A value that is not a timeout is an error rather than
-// no limit.
+// default of the registry. A command that declares no time limit gets 0, which
+// the runner reads as no timer. A value that is not a timeout is an error rather
+// than no limit.
 func pluginTimeout(command plugins.Command, index *registry.Index) (time.Duration, error) {
+	if command.Unlimited() {
+		return 0, nil
+	}
+
 	value := command.Timeout
 	if value == "" {
 		value = index.Policy.WithDefaults().DefaultTimeout
