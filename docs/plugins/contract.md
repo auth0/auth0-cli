@@ -75,7 +75,7 @@ When the proxy does not forward a call, it answers with a JSON body that has `st
 | `forbidden_path`, `no_scope_rule` | 403 | The path is not allowed, or no rule of the scope table covers the call. Declaring a scope does not help unless the table lists the route. |
 | `insufficient_scope` | 403 | The command did not declare a scope that allows the call. The message names the scope to add. |
 | `session_expired` | 401 | The session ended and the proxy cannot renew it. Tell the user to log in again. |
-| `unsupported_response`, `upstream_redirect`, `upstream_failed` | 502 | The proxy could not use the answer of Auth0 or could not reach Auth0. |
+| `unsupported_response`, `upstream_redirect`, `upstream_failed` | 502, or 503 with `Retry-After` for a command with no time limit whose token was renewed less than a minute ago, or whose renewal failed and may pass | The proxy could not use the answer of Auth0 or could not reach Auth0. |
 
 ### Answers of Auth0
 
@@ -89,7 +89,7 @@ The [reference](reference.md#answers-of-auth0) has the table, and [Exit codes](#
 
 ### Session limits
 
-A session that comes from `auth0 login` as a user cannot be renewed by the proxy without the person. When Auth0 rejects its token, the plugin gets `session_expired`, and the plugin should map it to a clear message and a non-zero exit code. A session that uses client credentials is renewed when Auth0 answers 401, up to three times in one run. A command that has no `timeout` gets the default of the registry index, which is 10 minutes unless the index says otherwise. A long scan should set its own `timeout` in the manifest and should expect `session_expired` on a user session that runs longer than the token lasts.
+A session that comes from `auth0 login` as a user cannot be renewed by the proxy without the person. When Auth0 rejects its token, the plugin gets `session_expired`, and the plugin should map it to a clear message and a non-zero exit code. A session that uses client credentials is renewed when Auth0 answers 401, up to three times in one run. A command that has no `timeout` gets the default of the registry index, which is 10 minutes unless the index says otherwise. A long scan should set its own `timeout` in the manifest and should expect `session_expired` on a user session that runs longer than the token lasts. A command with `timeout` set to `none` has no time limit, and its client credentials session is renewed at most once a minute in that run instead of up to three times. When Auth0 rejects the token again within that minute, or when a renewal fails, such as with a network error, the plugin gets a `503` with the code `upstream_failed` and a `Retry-After` header that says how many seconds are left. That answer is not `session_expired`, so the plugin should wait and retry the call. After five renewals in a row have failed, the plugin gets `session_expired`, and it does so at once when the session needs the user to log in again. A user login still cannot be renewed, so a run that lasts longer than the token has to stop cleanly on `session_expired` and tell the user the job or run identifier that it needs to continue. For runs of many hours or days, the user should log in with client credentials instead.
 
 ## Secret fields are removed
 
@@ -150,7 +150,7 @@ In human output, the CLI prints nothing of its own when a plugin exits with a no
 
 ## Stopping a plugin
 
-When the timeout ends, or when the user presses Ctrl-C once, the CLI asks the plugin to stop. On macOS and Linux it sends `SIGTERM` to the process group and kills what is left after 5 seconds. A second Ctrl-C kills the plugin and everything it started at once. On Windows, the CLI sends a Ctrl-Break event, and a job object ends the whole tree after 5 seconds. [Building a plugin](building.md#timeouts-and-stopping) has the details. A plugin should catch `SIGTERM` and cancel its requests.
+When the timeout ends, or when the user presses Ctrl-C once, the CLI asks the plugin to stop. On macOS and Linux it sends `SIGTERM` to the process group and kills what is left after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds). A second Ctrl-C kills the plugin and everything it started at once. On Windows, the CLI sends a Ctrl-Break event, and a job object ends the whole tree after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds). [Building a plugin](building.md#timeouts-and-stopping) has the details. A plugin should catch `SIGTERM` and cancel its requests.
 
 ## Platforms and names
 

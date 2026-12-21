@@ -102,10 +102,10 @@ The scopes come from the command that runs, not from the whole plugin. The conse
 
 Other protections on the proxy:
 
-- Only `Accept`, `Content-Type`, `User-Agent` and `Auth0-Client` are forwarded. The plugin's `Authorization` header and cookies are dropped.
+- Only `Accept`, `Content-Type`, `User-Agent`, `Auth0-Client` and `Idempotency-Key` are forwarded. The plugin's `Authorization` header and cookies are dropped.
 - A response must be JSON for the proxy to inspect it. Other responses return `unsupported_response`. A response larger than 32 MiB is refused.
 - The proxy does not follow redirects. A redirect from the tenant returns `upstream_redirect`.
-- The proxy refreshes an expired token at most three times in one run.
+- The proxy refreshes an expired token at most three times in one run. A command with `timeout` set to `none` has no time limit, so it is refreshed at most once a minute instead. A call that needs another refresh sooner, or whose refresh failed, gets a `503` with a `Retry-After` header, so the plugin can wait and try again. After five failed refreshes in a row the plugin gets `session_expired` instead.
 - A user login cannot be renewed silently. The proxy returns `session_expired` and tells the plugin, and you, to run `auth0 login`.
 - A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. A 401, or a 403 with another code, is passed through and is reported as a refusal that is not a scope problem. Other 4xx answers, such as a 404 or a 429, are passed through and are not listed. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
 
@@ -155,14 +155,14 @@ The plugin never receives `AUTH0_CLIENT_SECRET`, `AUTH0_API_TOKEN`, the real acc
 
 ## Timeouts and the process tree
 
-Each command has a timeout. The default is 10 minutes, and the manifest can set its own. When the timeout passes, or when you press Ctrl-C or the CLI gets SIGTERM:
+Each command has a timeout. The default is 10 minutes, and the manifest can set its own, or `none` for a command with no time limit. A command set to `none` only stops when you press Ctrl-C or the CLI gets SIGTERM. When the timeout passes, or when you press Ctrl-C or the CLI gets SIGTERM:
 
-- On macOS and Linux, a plugin that is not interactive runs in its own process group. The CLI sends SIGTERM to the whole group, waits 5 seconds, and then sends SIGKILL. Helper processes that the plugin started go down with it.
+- On macOS and Linux, a plugin that is not interactive runs in its own process group. The CLI sends SIGTERM to the whole group, waits 5 seconds, or the `gracePeriod` of the command (up to 60 seconds), and then sends SIGKILL. Helper processes that the plugin started go down with it.
 - On Windows, the plugin and everything it starts belong to a job object. The CLI ends the job object. Stopping on Windows is a best effort attempt.
 - An interactive command stays in the CLI's process group, so the terminal keeps working. On macOS and Linux a timeout then stops only the plugin process itself.
 - The proxy closes after every run, including a failed one, and its secret and certificate stop working at that point.
 
-A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`. The CLI exits 1 after a timeout, and 130 when you pressed Ctrl-C. A second Ctrl-C does not wait for the 5 seconds. The CLI kills every running plugin and everything it started, and exits at once. A plugin that exits by itself with a non-zero code ends with `plugin_exit`, and the CLI exits with the same code.
+A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`. The CLI exits 1 after a timeout, and 130 when you pressed Ctrl-C. A second Ctrl-C does not wait for the grace period. The CLI kills every running plugin and everything it started, and exits at once. A plugin that exits by itself with a non-zero code ends with `plugin_exit`, and the CLI exits with the same code.
 
 ## What a plugin cannot do
 

@@ -532,7 +532,7 @@ Replace `<scope>` with the scope that should allow the call, and declare that sc
 
 1. Change the code and rebuild.
 2. Run `auth0 <name>` again. There is nothing to reinstall or relink.
-3. If you change `permissions`, whether a command is `interactive`, or the name of a command, the CLI asks for approval again. The approval is keyed on a hash of those fields only. Descriptions, flags, timeouts, output settings and the version do not change the hash.
+3. If you change `permissions`, whether a command is `interactive`, or the name of a command, the CLI asks for approval again. The approval is keyed on a hash of those fields only, and a timeout of `none` counts as one of them. Descriptions, flags, timeouts other than `none`, output settings and the version do not change the hash.
 4. If you change `dev-policy.json`, the CLI asks for approval again, because the approval of a linked build also covers the exact bytes of that file. Any edit counts, including a change of spacing. An edit that makes the file unusable gives `plugin_dev_policy_invalid` first, and a valid edit gives `plugin_not_approved` until you approve again.
 
 You can see the hash that the CLI computes from your manifest with `auth0 plugin info checkmate`. This is the output after the approval above. For a linked build whose dev policy can be read, the hash also covers `dev-policy.json`, so the value in your output differs from one made from the manifest alone. CI pins of a linked build use the hash that `info` shows:
@@ -564,13 +564,13 @@ You can see the hash that the CLI computes from your manifest with `auth0 plugin
 
 This is the output in a terminal that is 80 columns wide. The values wrap at the width of the terminal, and a hash that does not fit on a line is shortened to 12 characters of the digest, followed by `... (whole hash with --json)`. Copy the whole hash from `auth0 plugin info checkmate --json`, from the `permissionsHash` key. In a pipe or a script, nothing is wrapped or shortened, and the hash is whole.
 
-After you add another scope to a command, the same command shows one more scope and a different hash. That is why a changed scope needs a new `plugin approve`. Changing only the description or the timeout leaves the hash as it was.
+After you add another scope to a command, the same command shows one more scope and a different hash. That is why a changed scope needs a new `plugin approve`. Changing only the description or the timeout leaves the hash as it was, except when the timeout is set to or from `none`.
 
 ### Notes for Windows
 
 - The executable is the file named like the plugin with `.exe` added, so the plugin `checkmate` is `checkmate.exe`. `plugin dev link` looks for that name unless you pass `--bin`.
 - A plugin name that Windows keeps for a device is refused on every system, see [Create a project](#create-a-project).
-- Stopping a plugin is best effort. A plugin that is not interactive runs in a job object, and the CLI sends a Ctrl-Break event and ends the job after 5 seconds, see [Timeouts and stopping](#timeouts-and-stopping).
+- Stopping a plugin is best effort. A plugin that is not interactive runs in a job object, and the CLI sends a Ctrl-Break event and ends the job after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds), see [Timeouts and stopping](#timeouts-and-stopping).
 - The plugin gets a few more variables from your environment than on other systems, such as `SystemRoot`, `TEMP` and `USERPROFILE`. The [reference](reference.md#environment-variables-your-plugin-receives) has the list.
 - The CLI does not check file modes and links of installed files on Windows, because Windows uses access control lists instead, see [Security and trust model](security.md#hashes-and-the-lockfile).
 
@@ -656,13 +656,13 @@ The starter projects use 0 for success, 1 when the command fails, 2 when the arg
 
 ### Timeouts and stopping
 
-A command has a `timeout` in `plugin.json`, which is a Go duration such as `30s` or `10m`. The starter projects set `5m`. A command with no timeout gets the default of the registry index, which is 10 minutes unless the index says otherwise. When the time is up, or when the user presses Ctrl-C, the CLI stops the plugin and everything it started:
+A command has a `timeout` in `plugin.json`, which is a Go duration such as `30s` or `10m`. The starter projects set `5m`. A command with no timeout gets the default of the registry index, which is 10 minutes unless the index says otherwise. A command that may run for hours or days can set `timeout` to `none` instead, which means no time limit. The user sees that on the consent screen when they approve the plugin, and Ctrl-C and `SIGTERM` still stop it. When the time is up, or when the user presses Ctrl-C, the CLI stops the plugin and everything it started:
 
-- On macOS and Linux, a plugin that is not interactive runs in its own process group. The CLI sends `SIGTERM` to the group, and `SIGKILL` if anything is still running after 5 seconds.
-- On Windows, a plugin that is not interactive runs in a job object, which is a group of processes that Windows can end together. The CLI sends a Ctrl-Break event, which is best effort, and ends the job after 5 seconds.
+- On macOS and Linux, a plugin that is not interactive runs in its own process group. The CLI sends `SIGTERM` to the group, and `SIGKILL` if anything is still running after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds).
+- On Windows, a plugin that is not interactive runs in a job object, which is a group of processes that Windows can end together. The CLI sends a Ctrl-Break event, which is best effort, and ends the job after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds).
 - An interactive plugin stays in the process group of the CLI, so that the terminal keeps working. On macOS and Linux, a timeout then stops only the plugin process itself.
 
-A second Ctrl-C does not wait for the 5 seconds. The CLI kills every plugin that is running, with everything each one started, and exits at once. A plugin that ignores the first request to stop can therefore not hold the terminal.
+A command can set `gracePeriod` in `plugin.json`, a Go duration such as `30s` that is greater than zero and at most 60 seconds, when it needs longer to stop cleanly, for example to print the ID of a job it started. It is not part of the approval. A second Ctrl-C does not wait for the grace period. The CLI kills every plugin that is running, with everything each one started, and exits at once. A plugin that ignores the first request to stop can therefore not hold the terminal.
 
 Both starter projects cancel their requests on Ctrl-C and `SIGTERM`. A run that goes over its timeout ends with the reason `plugin_timeout`. A run that was interrupted ends with `plugin_interrupted`, and the CLI exits with 130.
 
@@ -706,7 +706,7 @@ The starter projects print `error: the CLI blocked this call.`, then the message
 
 Each refused call shows the method, the path, the status, the error code and the message of Auth0, when the body has them. The [reference](reference.md#proxy-error-codes) lists every error code that the proxy returns.
 
-If the session is a user login, the proxy cannot renew an expired token without the user. Your plugin then gets the error code `session_expired`. A session made with client credentials is renewed for you, up to three times in one run.
+If the session is a user login, the proxy cannot renew an expired token without the user. Your plugin then gets the error code `session_expired`. A session made with client credentials is renewed for you, up to three times in one run, or at most once a minute for a command with `timeout` set to `none`.
 
 ### Denied calls
 
@@ -922,7 +922,7 @@ A schema problem reads like this. The long patterns are shortened here with "...
 
 ```text
   PATH                 PROBLEM
-  commands[0].timeout  'soon' does not match pattern '^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$'
+  commands[0].timeout  'soon' does not match pattern '^(none|([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+)$'
   owner.bugs           'http://example.com/issues' does not match pattern '^https://...'
   version              'v1.0' does not match pattern '^(0|[1-9][0-9]*)\\....'
 ```

@@ -38,7 +38,8 @@ The manifest is a JSON object for `apiVersion` 1. The commands `plugin dev creat
 | `flags` | No | A list of flags. See [Flag](#flag). |
 | `exitCodes` | No | A list of objects with `code`, an integer from 1 to 255, and `meaning`, up to 200 characters. A code appears once per command. This is documentation for the people who run the command and read the manifest. The CLI checks the list and shows it in `auth0 plugin info` under `COMMANDS`, in an `Exit codes:` section of the help of the command, and in `auth0 commands --json`. It does not use the list to decide anything and it is not part of the approval. |
 | `interactive` | No | `true` when the command needs a terminal. The default is `false`. |
-| `timeout` | No | A Go duration greater than zero, such as `30s` or `10m`. When it is missing, the default of the registry index applies, which is `10m` unless the index sets another value. |
+| `timeout` | No | A Go duration greater than zero, such as `30s` or `10m`, or `none` for a command with no time limit. When it is missing, the default of the registry index applies, which is `10m` unless the index sets another value. The index value must be a duration, not `none`. The consent screen tells the user when a command can run with no time limit, so the user sees it before approving. |
+| `gracePeriod` | No | A Go duration greater than zero and at most `60s`, such as `30s`. The default is `5s`. It is the time between the request to stop (`SIGTERM`, Ctrl-C or the timeout) and the kill. It is not part of the approval. |
 | `output` | No | An object with the booleans `json`, `csv` and `agentMode`. Only the modes that are `true` are allowed. A missing `output` allows no mode. |
 | `permissions` | No | An object with `scopes`, `hosts`, `files` and `env`. See [Permissions](#permissions). |
 
@@ -78,7 +79,7 @@ A scope is an object. A reason is required, because the person who approves the 
 
 | Field | Required | Rules |
 | --- | --- | --- |
-| `name` | Yes | Lowercase letters, a colon, then lowercase letters, digits or underscores, such as `read:clients`. |
+| `name` | Yes | A lowercase letter, then lowercase letters or underscores, a colon, then lowercase letters, digits or underscores, such as `read:clients` or `bulk_import:users`. |
 | `reason` | Yes | Why the plugin needs the scope, with 1 to 200 characters. It cannot contain the phrase `(used if available)` in any letter case, because the consent screen adds that phrase to an optional scope. |
 | `optional` | No | `true` when the plugin still works, with fewer results, without the scope. The default is `false`. |
 
@@ -121,7 +122,7 @@ A command has at most 10 secret paths, and a path appears once for each command,
 
 ### What the approval covers
 
-The approval of a plugin is keyed on a hash of the permissions of all commands, and of each command's name and `interactive` value. For a scope, the hash includes the name, the reason and the `optional` value. For a secret path, it includes the path and the reason. The name of a command is its full name, with all its words. `auth0 plugin info` shows this hash as `PERMISSIONS HASH`. Changing any of these values asks for a new approval. Changing `description`, `flags`, `exitCodes`, `timeout`, `output` or `version` does not.
+The approval of a plugin is keyed on a hash of the permissions of all commands, and of each command's name and `interactive` value. For a scope, the hash includes the name, the reason and the `optional` value. For a secret path, it includes the path and the reason. The name of a command is its full name, with all its words. `auth0 plugin info` shows this hash as `PERMISSIONS HASH`. Changing any of these values asks for a new approval. A command with `timeout` set to `none` is part of the hash, so setting or removing `none` asks for a new approval too. Changing `description`, `flags`, `exitCodes`, `output` or `version` does not, and neither does a change between two durations.
 
 ## Platforms
 
@@ -330,9 +331,9 @@ The proxy answers a call that it does not forward with the HTTP status below. Th
 | `session_expired` | 401 | The session expired or was rejected, and the proxy cannot renew it. For a user login, run `auth0 login`. |
 | `unsupported_response` | 502 | The response from Auth0 is not JSON, or it is too large for the proxy to check. |
 | `upstream_redirect` | 502 | Auth0 answered with a redirect, which the proxy does not follow. |
-| `upstream_failed` | 502 | The proxy could not reach Auth0, or could not read its response. |
+| `upstream_failed` | 502, or 503 with `Retry-After` | The proxy could not reach Auth0, or could not read its response. In a run with no time limit, a 503 also means that the token could not be renewed right now and the plugin should wait and retry. |
 
-The proxy renews a token of a client-credentials session when Auth0 answers 401. It does this up to three times in one run.
+The proxy renews a token of a client-credentials session when Auth0 answers 401. It does this up to three times in one run, or at most once a minute for a command with `timeout` set to `none`.
 
 ### Answers of Auth0
 
