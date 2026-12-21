@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/auth0/auth0-cli/internal/config"
 	"github.com/auth0/auth0-cli/internal/display"
@@ -44,6 +46,8 @@ func TestErrorClass(t *testing.T) {
 		{name: "wrapped auth error", err: authError{err: fmt.Errorf("wrap: %w", errors.New("token expired"))}, expected: "auth"},
 		{name: "local validation error", err: validationError{err: errors.New("schema validation failed")}, expected: "validation"},
 		{name: "wrapped validation error", err: fmt.Errorf("wrap: %w", validationError{err: errors.New("bad json")}), expected: "validation"},
+		{name: "plugin error", err: pluginError{err: errors.New("exited"), reason: "plugin_exit"}, expected: "plugin"},
+		{name: "wrapped plugin error", err: fmt.Errorf("wrap: %w", pluginError{err: errors.New("slow"), reason: "plugin_timeout"}), expected: "plugin"},
 		{name: "missing scopes", err: config.ErrTokenMissingRequiredScopes{MissingScopes: []string{"read:users"}}, expected: "auth"},
 		{name: "401 unauthorized", err: fakeManagementError{status: 401}, expected: "auth"},
 		{name: "403 forbidden", err: fakeManagementError{status: 403}, expected: "auth"},
@@ -109,6 +113,9 @@ func TestErrorReason(t *testing.T) {
 		{name: "malformed token sentinel", err: config.ErrMalformedToken, expected: "token_malformed"},
 		{name: "missing scopes", err: config.ErrTokenMissingRequiredScopes{MissingScopes: []string{"read:users"}}, expected: "missing_scopes"},
 		{name: "validation default", err: validationError{err: errors.New("bad json")}, expected: "local_validation"},
+		{name: "plugin exited", err: pluginError{err: errors.New("exited"), reason: "plugin_exit"}, expected: "plugin_exit"},
+		{name: "plugin timed out", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, expected: "plugin_timeout"},
+		{name: "plugin interrupted", err: pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"}, expected: "plugin_interrupted"},
 		{name: "401 unauthorized", err: fakeManagementError{status: 401}, expected: "unauthorized"},
 		{name: "403 forbidden", err: fakeManagementError{status: 403}, expected: "forbidden"},
 		{name: "400 invalid request", err: fakeManagementError{status: 400}, expected: "invalid_request"},
@@ -134,7 +141,8 @@ func TestErrorReason(t *testing.T) {
 func TestExitCodeForError(t *testing.T) {
 	// Exit codes are intentionally coarse: success is 0 and every failure class
 	// collapses to the generic code, so scripts that only distinguish success from
-	// failure keep working. The granular class lives in the JSON error envelope.
+	// failure keep working. The granular class lives in the JSON error envelope. The
+	// one exception is a plugin that exits by itself, which passes on its own code.
 	tests := []struct {
 		name     string
 		err      error
@@ -145,6 +153,15 @@ func TestExitCodeForError(t *testing.T) {
 		{name: "auth error", err: config.ErrInvalidToken, expected: exitGeneric},
 		{name: "server validation error", err: fakeManagementError{status: 400}, expected: exitGeneric},
 		{name: "local validation error", err: validationError{err: errors.New("bad payload")}, expected: exitGeneric},
+		{name: "plugin exit", err: pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 7}, expected: 7},
+		{name: "plugin timeout", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, expected: exitGeneric},
+		{name: "plugin interrupted", err: pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"}, expected: exitGeneric},
+		{name: "plugin not approved", err: pluginError{err: errors.New("not approved"), reason: "plugin_not_approved"}, expected: exitGeneric},
+		{name: "plugin start failed", err: pluginError{err: errors.New("no such file"), reason: "plugin_start_failed"}, expected: exitGeneric},
+		{name: "plugin timeout that carries a code", err: pluginError{err: errors.New("slow"), reason: "plugin_timeout", exitCode: 9}, expected: exitGeneric},
+		{name: "wrapped plugin exit", err: fmt.Errorf("wrap: %w", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 3}), expected: 3},
+		{name: "wrapped usage error", err: fmt.Errorf("wrap: %w", usageError{err: errors.New("bad flag")}), expected: exitGeneric},
+		{name: "context canceled", err: context.Canceled, expected: exitGeneric},
 		{name: "not found error", err: fakeManagementError{status: 404}, expected: exitGeneric},
 		{name: "rate limit error", err: fakeManagementError{status: 429}, expected: exitGeneric},
 		{name: "api error", err: fakeManagementError{status: 500}, expected: exitGeneric},
@@ -154,6 +171,120 @@ func TestExitCodeForError(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.expected, exitCodeForError(test.err))
+		})
+	}
+}
+
+// TestPluginExitCode covers how the exit code of a plugin becomes the exit code of
+// the process: a code in 1..255 is passed on unchanged, and a code that the
+// operating system would cut to its low byte is mapped so it never becomes 0.
+func TestPluginExitCode(t *testing.T) {
+	tests := []struct {
+		name     string
+		code     int
+		expected int
+	}{
+		{name: "one", code: 1, expected: 1},
+		{name: "three", code: 3, expected: 3},
+		{name: "a code from a shell", code: 127, expected: 127},
+		{name: "a signal that ended the plugin", code: 128 + 15, expected: 143},
+		{name: "kill", code: 128 + 9, expected: 137},
+		{name: "highest code", code: 255, expected: 255},
+		{name: "256 would become 0", code: 256, expected: 1},
+		{name: "257", code: 257, expected: 2},
+		{name: "511", code: 511, expected: 1},
+		{name: "510", code: 510, expected: 255},
+		{name: "300", code: 300, expected: 45},
+		{name: "65537", code: 65537, expected: 2},
+		{name: "unknown", code: -1, expected: exitGeneric},
+		{name: "negative", code: -2, expected: 253},
+		{name: "very negative", code: -255, expected: 255},
+		{name: "minus 256", code: -256, expected: 254},
+		{name: "zero is not an exit by the plugin", code: 0, expected: exitGeneric},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: test.code}
+
+			code, ok := pluginExitCode(err)
+
+			assert.True(t, ok)
+			assert.Equal(t, test.expected, code)
+			assert.Equal(t, test.expected, exitCodeForError(err))
+			assert.NotEqual(t, exitOK, code, "a failure never becomes success")
+			assert.GreaterOrEqual(t, code, 1)
+			assert.LessOrEqual(t, code, 255)
+		})
+	}
+
+	t.Run("other errors are not a plugin exit", func(t *testing.T) {
+		for _, err := range []error{
+			nil,
+			errors.New("boom"),
+			usageError{err: errors.New("bad flag")},
+			pluginError{err: errors.New("slow"), reason: "plugin_timeout", exitCode: 4},
+		} {
+			code, ok := pluginExitCode(err)
+
+			assert.False(t, ok)
+			assert.Zero(t, code)
+		}
+	})
+}
+
+// TestPluginErrorDetailsExitCode checks that a failure of a plugin run that was
+// started has the exit code of the process in the details of the JSON error
+// envelope: it is what finishWithError returns, so a script that reads the envelope
+// and one that reads the shell see the same code. A plugin that exited by itself
+// keeps its own code, and the other reasons exit with the generic code of the CLI.
+// An interrupt by Ctrl-C ends the process with 130 before an envelope is written,
+// see Execute, so the only interrupt that has an envelope is the one by a signal
+// that is not Ctrl-C, which exits with the generic code.
+func TestPluginErrorDetailsExitCode(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		reason   string
+		wantExit int
+	}{
+		{"the plugin exited", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 7}, "plugin_exit", 7},
+		{"the plugin exited with the highest code", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 255}, "plugin_exit", 255},
+		{"the plugin ran out of time", pluginError{err: errors.New("slow"), reason: "plugin_timeout"}, "plugin_timeout", exitGeneric},
+		{"the plugin was interrupted", pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"}, "plugin_interrupted", exitGeneric},
+		{"the plugin could not be started", pluginError{err: errors.New("no such file"), reason: "plugin_start_failed"}, "plugin_start_failed", exitGeneric},
+		{"the plugin ran out of time, wrapped", fmt.Errorf("wrap: %w", pluginError{err: errors.New("slow"), reason: "plugin_timeout"}), "plugin_timeout", exitGeneric},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			defer func(previous func(error) bool) { reportException = previous }(reportException)
+			reportException = func(error) bool { return true }
+
+			var messages strings.Builder
+
+			c := &cli{
+				renderer: &display.Renderer{MessageWriter: &messages, ResultWriter: &strings.Builder{}},
+				json:     true,
+			}
+
+			exit := finishWithError(c, test.err)
+
+			var envelope struct {
+				Error struct {
+					Reason  string `json:"reason"`
+					Details struct {
+						ExitCode *int `json:"exitCode"`
+					} `json:"details"`
+				} `json:"error"`
+			}
+
+			require.NoError(t, json.Unmarshal([]byte(messages.String()), &envelope), messages.String())
+			assert.Equal(t, test.reason, envelope.Error.Reason)
+			assert.Equal(t, test.wantExit, exit, "the code the process exits with")
+			require.NotNil(t, envelope.Error.Details.ExitCode, "the code is always in the details")
+			assert.Equal(t, exit, *envelope.Error.Details.ExitCode, "the details have the code of the process")
+			assert.NotZero(t, *envelope.Error.Details.ExitCode)
 		})
 	}
 }
@@ -169,6 +300,10 @@ func TestAgentModeHelpMatchesExitCodes(t *testing.T) {
 
 	assert.Contains(t, agentModeHelp, "exits 1", "help should state the coarse failure exit code")
 	assert.Contains(t, agentModeHelp, `"code" field`, "help should point the failure class at the JSON envelope")
+
+	for _, class := range []string{"usage", "auth", "validation", "not_found", "conflict", "rate_limit", "api", "plugin"} {
+		assert.Contains(t, agentModeHelp, class, "help should list every failure class of the envelope")
+	}
 }
 
 func TestBuildErrorEnvelope(t *testing.T) {
@@ -225,6 +360,17 @@ func TestBuildErrorEnvelope(t *testing.T) {
 		assert.Equal(t, "usage", envelope.Error.Code)
 		assert.Equal(t, `unknown command "appps" for "auth0"`, envelope.Error.Message)
 		assert.JSONEq(t, `{"suggestions":["apps","apis"]}`, string(envelope.Error.Details))
+	})
+
+	t.Run("carries the plugin and its exit code as details", func(t *testing.T) {
+		envelope := buildErrorEnvelope(pluginError{
+			err: errors.New("checkmate 1.0.0 exited with code 7"), reason: "plugin_exit",
+			pluginID: "auth0/checkmate", version: "1.0.0", exitCode: 7,
+		})
+
+		assert.Equal(t, "plugin", envelope.Error.Code)
+		assert.Equal(t, "plugin_exit", envelope.Error.Reason)
+		assert.JSONEq(t, `{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":7}`, string(envelope.Error.Details))
 	})
 
 	t.Run("omits details when the unknown command has no suggestions", func(t *testing.T) {

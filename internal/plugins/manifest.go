@@ -7,7 +7,6 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -15,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -86,6 +84,20 @@ func AllPlatforms() []Platform {
 	return platforms
 }
 
+// PlatformFor returns the platform with the given operating system, CPU
+// architecture and C library, written the way the manifest names them. The C
+// library is empty for every platform that is not a Linux one. It reports false
+// when there is no such platform.
+func PlatformFor(os, arch, libc string) (Platform, bool) {
+	for _, info := range knownPlatforms {
+		if info.os == os && info.arch == arch && info.libc == libc {
+			return info.platform, true
+		}
+	}
+
+	return "", false
+}
+
 // info returns the parts of the platform, or the zero value for an unknown one.
 func (p Platform) info() platformInfo {
 	for _, info := range knownPlatforms {
@@ -139,8 +151,9 @@ const (
 // reservedFlagNames lists the flags owned by the CLI itself. A plugin command
 // cannot declare a flag with one of these names.
 //
-// TODO: Read this list from the root command's persistent flags once the
-// dynamic plugin commands land (DXCDT-2605).
+// The list is static because the manifest validator cannot see the commands of
+// the CLI. A test in internal/cli fails when a persistent flag of the root
+// command, an output flag or help is missing from it.
 var reservedFlagNames = []string{
 	"tenant",
 	"json",
@@ -156,19 +169,19 @@ var reservedFlagNames = []string{
 // reservedFlagShorthands lists the single letter flags owned by the CLI
 // itself. A plugin command cannot declare a flag with one of these shorthands.
 // The CLI's persistent flags have no shorthand, so the only reserved one comes
-// from cobra's built-in help flag.
-//
-// TODO: Read this list from the root command's persistent flags once the
-// dynamic plugin commands land (DXCDT-2605).
+// from cobra's built-in help flag. A test in internal/cli fails when a flag of
+// the CLI gets another shorthand.
 var reservedFlagShorthands = []string{
 	"h",
 }
 
 // reservedEnvPrefixes lists the environment variable prefixes that the CLI
-// owns, so a plugin cannot ask for variables that start with them.
+// owns, so a plugin cannot ask for variables that start with them. AUTH0_ covers
+// the credentials of the CLI (AUTH0_DOMAIN, AUTH0_CLIENT_ID, AUTH0_CLIENT_SECRET,
+// AUTH0_API_TOKEN), the settings it reads (AUTH0_CLI_) and the variables it sets
+// for plugins (AUTH0_PLUGIN_). The comparison ignores case.
 var reservedEnvPrefixes = []string{
-	"AUTH0_PLUGIN_",
-	"AUTH0_CLI_",
+	"AUTH0_",
 }
 
 // Manifest is the parsed content of a plugin.json file.
@@ -298,11 +311,15 @@ var compileSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 })
 
 // decodeDocument decodes data into generic values, with numbers kept as
-// json.Number, or reports that data is not valid JSON.
+// json.Number, or reports that data is not valid JSON or has a duplicate key.
 func decodeDocument(data []byte) (any, error) {
 	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return nil, &ValidationError{Errors: []string{fmt.Sprintf("manifest is not valid JSON: %v", err)}}
+	}
+
+	if err := RejectDuplicateKeys(data); err != nil {
+		return nil, &ValidationError{Errors: []string{err.Error()}}
 	}
 
 	return document, nil
@@ -333,11 +350,11 @@ func ParseManifest(data []byte) (*Manifest, error) {
 	}
 
 	if err := schema.Validate(instance); err != nil {
-		var schemaErr *jsonschema.ValidationError
-		if !errors.As(err, &schemaErr) {
-			return nil, err
+		if problems := SchemaProblems(err); problems != nil {
+			return nil, &ValidationError{Errors: problems}
 		}
-		return nil, &ValidationError{Errors: collectSchemaErrors(schemaErr)}
+
+		return nil, err
 	}
 
 	var manifest Manifest
@@ -380,6 +397,52 @@ func NameOf(id string) string {
 	return name
 }
 
+// idPattern is the form of a plugin ID, registry/name. It is the pattern that
+// the manifest and index schemas use, and what makes an ID safe to use as a path.
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
+
+// windowsDeviceNames are the names that Windows reserves for devices, with or
+// without an extension, in any case.
+var windowsDeviceNames = []string{
+	"con", "prn", "aux", "nul",
+	"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+	"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+}
+
+// IsWindowsDeviceName reports whether name is one that Windows reserves for a
+// device: con, prn, aux, nul, com1 to com9 and lpt1 to lpt9, in any case, with or
+// without an extension (such as con.txt), and with spaces before the extension
+// or the end. Windows does not allow such a name for a file or a directory, so
+// the rule applies on every system, which lets what installs on one system
+// install on all of them.
+func IsWindowsDeviceName(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+
+	return slices.Contains(windowsDeviceNames, strings.ToLower(strings.TrimRight(stem, " ")))
+}
+
+// ValidateID returns an error when id is not a plugin ID that can be used on
+// every system. A plugin ID is registry/name: both parts use lowercase letters,
+// digits and hyphens and start with a letter or a digit, which leaves no dot, no
+// space and no separator to trip over. Both parts also become directory names,
+// so neither may be a name that Windows reserves for a device, even on a system
+// where that would work. Every place that accepts a plugin ID, from a manifest, a
+// registry index, a lock file, an approval or the command line, uses this one
+// check.
+func ValidateID(id string) error {
+	if !idPattern.MatchString(id) {
+		return fmt.Errorf("%q is not a plugin ID in the form registry/name", id)
+	}
+
+	for part := range strings.SplitSeq(id, "/") {
+		if IsWindowsDeviceName(part) {
+			return fmt.Errorf("%q is not a plugin ID in the form registry/name: %q cannot be a directory name because it is a device name on Windows", id, part)
+		}
+	}
+
+	return nil
+}
+
 // Name returns the plugin name, which is the part of the ID after the registry.
 func (m *Manifest) Name() string {
 	return NameOf(m.ID)
@@ -387,26 +450,31 @@ func (m *Manifest) Name() string {
 
 // semanticErrors runs the checks that JSON Schema cannot express.
 func (m *Manifest) semanticErrors() []string {
-	var found problemList
+	var found ProblemList
+
+	// The schema checks the form of the ID. The names that Windows reserves
+	// are refused here, because the pattern cannot say it.
+	if err := ValidateID(m.ID); err != nil {
+		found.Addf("id: %v", err)
+	}
 
 	commandNames := make(map[string]string, len(m.Commands))
 
 	for i, command := range m.Commands {
 		commandPath := itemPath("", "commands", i)
 
-		found.checkUnique(commandNames, command.Name, commandPath, "name", "command name")
+		found.CheckUnique(commandNames, command.Name, commandPath, "name", "command name")
 
 		if command.Timeout != "" {
-			timeout, err := time.ParseDuration(command.Timeout)
-			if err != nil || timeout <= 0 {
-				found.addf("%s.timeout: %q must be a Go duration greater than zero, for example \"30s\" or \"10m\"", commandPath, command.Timeout)
+			if err := CheckTimeout(command.Timeout); err != nil {
+				found.Addf("%s.timeout: %v", commandPath, err)
 			}
 		}
 
 		exitCodes := make(map[string]string, len(command.ExitCodes))
 
 		for j, exitCode := range command.ExitCodes {
-			found.checkUnique(exitCodes, strconv.Itoa(exitCode.Code), itemPath(commandPath, "exitCodes", j), "code", "exit code")
+			found.CheckUnique(exitCodes, strconv.Itoa(exitCode.Code), itemPath(commandPath, "exitCodes", j), "code", "exit code")
 		}
 
 		flagNames := make(map[string]string, len(command.Flags))
@@ -416,9 +484,9 @@ func (m *Manifest) semanticErrors() []string {
 			flagPath := itemPath(commandPath, "flags", j)
 
 			if slices.Contains(reservedFlagNames, flag.Name) {
-				found.addf("%s.name: flag %q collides with a flag owned by the CLI", flagPath, flag.Name)
+				found.Addf("%s.name: flag %q collides with a flag owned by the CLI", flagPath, flag.Name)
 			}
-			found.checkUnique(flagNames, flag.Name, flagPath, "name", "flag name")
+			found.CheckUnique(flagNames, flag.Name, flagPath, "name", "flag name")
 			found.checkFlagMetadata(flagPath, flag)
 
 			if flag.Shorthand == "" {
@@ -426,9 +494,9 @@ func (m *Manifest) semanticErrors() []string {
 			}
 
 			if slices.Contains(reservedFlagShorthands, flag.Shorthand) {
-				found.addf("%s.shorthand: shorthand %q collides with a shorthand owned by the CLI", flagPath, flag.Shorthand)
+				found.Addf("%s.shorthand: shorthand %q collides with a shorthand owned by the CLI", flagPath, flag.Shorthand)
 			}
-			found.checkUnique(flagShorthands, flag.Shorthand, flagPath, "shorthand", "shorthand")
+			found.CheckUnique(flagShorthands, flag.Shorthand, flagPath, "shorthand", "shorthand")
 		}
 
 		if command.Permissions == nil {
@@ -438,7 +506,7 @@ func (m *Manifest) semanticErrors() []string {
 		scopeNames := make(map[string]string, len(command.Permissions.Scopes))
 
 		for j, scope := range command.Permissions.Scopes {
-			found.checkUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
+			found.CheckUnique(scopeNames, scope.Name, itemPath(commandPath+".permissions", "scopes", j), "name", "scope name")
 		}
 
 		secretPaths := make(map[string]string, len(command.Permissions.Secrets))
@@ -447,7 +515,7 @@ func (m *Manifest) semanticErrors() []string {
 			secretPath := itemPath(commandPath+".permissions", "secrets", j)
 
 			if first, duplicate := secretPaths[strings.ToLower(secret.Path)]; duplicate {
-				found.addf("%s.path: duplicate secret path %q, already used by %s", secretPath, secret.Path, first)
+				found.Addf("%s.path: duplicate secret path %q, already used by %s", secretPath, secret.Path, first)
 				continue
 			}
 
@@ -456,10 +524,10 @@ func (m *Manifest) semanticErrors() []string {
 
 		for j, env := range command.Permissions.Env {
 			reserved := slices.ContainsFunc(reservedEnvPrefixes, func(prefix string) bool {
-				return strings.HasPrefix(env.Name, prefix)
+				return strings.HasPrefix(strings.ToUpper(env.Name), prefix)
 			})
 			if reserved {
-				found.addf("%s.name: %q uses a prefix reserved by the CLI (%s)",
+				found.Addf("%s.name: %q uses a prefix reserved by the CLI (%s)",
 					itemPath(commandPath+".permissions", "env", j), env.Name, strings.Join(reservedEnvPrefixes, ", "))
 			}
 		}
@@ -552,30 +620,30 @@ func flagValueKey(flagType FlagType, value string) (string, bool) {
 
 // checkFlagMetadata adds a problem for every default, enum or required value of
 // the flag at path that does not fit the flag type or contradicts another one.
-func (p *problemList) checkFlagMetadata(path string, flag Flag) {
+func (p *ProblemList) checkFlagMetadata(path string, flag Flag) {
 	if flag.Required && flag.Default != "" {
-		p.addf("%s.default: flag %q is required, so it cannot also have a default, remove the default or set required to false", path, flag.Name)
+		p.Addf("%s.default: flag %q is required, so it cannot also have a default, remove the default or set required to false", path, flag.Name)
 	}
 
 	switch flag.Type {
 	case FlagTypeBool:
 		if flag.Required {
-			p.addf("%s.required: a bool flag cannot be required, remove required or use another flag type", path)
+			p.Addf("%s.required: a bool flag cannot be required, remove required or use another flag type", path)
 		}
 
 		if len(flag.Enum) > 0 {
-			p.addf("%s.enum: a bool flag cannot have an enum, remove the enum or use another flag type", path)
+			p.Addf("%s.enum: a bool flag cannot have an enum, remove the enum or use another flag type", path)
 		}
 	case FlagTypeStringArray:
 		if flag.Default != "" {
-			p.addf("%s.default: a stringArray flag cannot have a default, remove the default", path)
+			p.Addf("%s.default: a stringArray flag cannot have a default, remove the default", path)
 		}
 	case FlagTypeString, FlagTypeInt, FlagTypeFloat:
 	}
 
 	if flag.Default != "" && flag.Type != FlagTypeStringArray {
 		if problem := flagValueProblem(flag.Type, flag.Default); problem != "" {
-			p.addf("%s.default: %q %s", path, flag.Default, problem)
+			p.Addf("%s.default: %q %s", path, flag.Default, problem)
 		}
 	}
 
@@ -589,7 +657,7 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 
 	for i, value := range flag.Enum {
 		if problem := flagValueProblem(flag.Type, value); problem != "" {
-			p.addf("%s.enum[%d]: %q %s", path, i, value, problem)
+			p.Addf("%s.enum[%d]: %q %s", path, i, value, problem)
 			continue
 		}
 
@@ -599,7 +667,7 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 		}
 
 		if first, duplicate := firstWithValue[key]; duplicate {
-			p.addf("%s.enum[%d]: duplicate enum value %q, it is the same number as %q in %s.enum[%d]", path, i, value, flag.Enum[first], path, first)
+			p.Addf("%s.enum[%d]: duplicate enum value %q, it is the same number as %q in %s.enum[%d]", path, i, value, flag.Enum[first], path, first)
 			continue
 		}
 
@@ -607,6 +675,6 @@ func (p *problemList) checkFlagMetadata(path string, flag Flag) {
 	}
 
 	if flag.Default != "" && len(flag.Enum) > 0 && !slices.Contains(flag.Enum, flag.Default) {
-		p.addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
+		p.Addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
 	}
 }

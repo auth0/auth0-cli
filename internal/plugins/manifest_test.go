@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -63,7 +64,9 @@ func readValidManifest(t *testing.T) []byte {
 	data, err := os.ReadFile("testdata/valid-manifest.json")
 	require.NoError(t, err)
 
-	return data
+	// A checkout on Windows can turn the line breaks into CRLF, and the tests that
+	// edit the text look for the LF.
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 }
 
 // mutateManifest applies fn to the valid manifest and returns the new JSON.
@@ -249,8 +252,17 @@ func TestPlatform(t *testing.T) {
 			assert.Equal(t, test.os, test.platform.OS())
 			assert.Equal(t, test.arch, test.platform.Arch())
 			assert.Equal(t, test.libc, test.platform.Libc())
+
+			found, ok := PlatformFor(test.os, test.arch, test.libc)
+			assert.Equal(t, test.os != "", ok)
+			assert.Equal(t, test.platform == found, ok)
 		})
 	}
+
+	t.Run("finds no platform for a Linux build without a C library", func(t *testing.T) {
+		_, ok := PlatformFor("linux", "x64", "")
+		assert.False(t, ok)
+	})
 
 	t.Run("lists all seven platforms in manifest order", func(t *testing.T) {
 		assert.Len(t, AllPlatforms(), 7)
@@ -322,6 +334,7 @@ func TestParseManifest_Valid(t *testing.T) {
 		{name: "accepts a prerelease version", mutate: setValue("1.0.0-rc.1", "version")},
 		{name: "accepts a beta prerelease version", mutate: setValue("1.0.0-beta.1", "version")},
 		{name: "accepts a prerelease with a numeric and a hyphenated identifier", mutate: setValue("1.0.0-0.alpha-1.7", "version")},
+		{name: "accepts the largest core numbers that fit 64 bits", mutate: setValue("9999999999999999999.9999999999999999999.9999999999999999999", "version")},
 		{name: "accepts a version of exactly 64 characters", mutate: setValue("1.0.0-"+strings.Repeat("a", 58), "version")},
 		{name: "accepts a manifest without engines", mutate: removeValue("engines")},
 		{name: "accepts a homepage", mutate: setValue("https://auth0.com/docs/checkmate?ref=cli#top", "homepage")},
@@ -520,6 +533,8 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects an id without a registry", mutate: setValue("checkmate", "id"), wantErrs: []string{"id:"}},
 		{name: "rejects an id with uppercase letters", mutate: setValue("Auth0/CheckMate", "id"), wantErrs: []string{"id:"}},
 		{name: "rejects an id with more than one slash", mutate: setValue("auth0/check/mate", "id"), wantErrs: []string{"id:"}},
+		{name: "rejects an id that is a device name on Windows", mutate: setValue("auth0/con", "id"), wantErrs: []string{"id:", "device name on Windows"}},
+		{name: "rejects an id with a registry that is a device name on Windows", mutate: setValue("com1/checkmate", "id"), wantErrs: []string{"id:", "device name on Windows"}},
 		{name: "rejects a missing version", mutate: removeValue("version"), wantErrs: []string{"version: required field is missing"}},
 		{name: "rejects a version with a leading v", mutate: setValue("v1.0.0", "version"), wantErrs: []string{"version:"}},
 		{name: "rejects a version that is not full semver", mutate: setValue("1.0", "version"), wantErrs: []string{"version:"}},
@@ -530,6 +545,8 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects an empty prerelease", mutate: setValue("1.0.0-", "version"), wantErrs: []string{"version:"}},
 		{name: "rejects an empty prerelease identifier", mutate: setValue("1.0.0-a..b", "version"), wantErrs: []string{"version:"}},
 		{name: "rejects a numeric prerelease identifier with a leading zero", mutate: setValue("1.0.0-01", "version"), wantErrs: []string{"version:"}},
+		{name: "rejects a core number of 20 digits", mutate: setValue("1.0.18446744073709551616", "version"), wantErrs: []string{"version:"}},
+		{name: "rejects a core number that overflows 64 bits", mutate: setValue("99999999999999999999.0.0", "version"), wantErrs: []string{"version:"}},
 		{name: "rejects a version of 65 characters", mutate: setValue("1.0.0-"+strings.Repeat("a", 59), "version"), wantErrs: []string{"version:"}},
 		{name: "rejects a missing apiVersion", mutate: removeValue("apiVersion"), wantErrs: []string{"apiVersion: required field is missing"}},
 		{name: "rejects an unsupported apiVersion", mutate: setValue(2, "apiVersion"), wantErrs: []string{"apiVersion:"}},
@@ -911,6 +928,9 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "a zero width space", value: "\u200b"},
 		{name: "a byte order mark", value: "\ufeff"},
 		{name: "an escape character", value: "\x1b"},
+		{name: "a C1 control", value: "\u0080"},
+		{name: "an 8-bit CSI escape", value: "\u009b"},
+		{name: "the last C1 control", value: "\u009f"},
 	}
 	for _, field := range manifestTextFields {
 		for _, character := range unsafeCharacters {
@@ -1025,6 +1045,40 @@ func TestParseManifest_ReservedFlagNames(t *testing.T) {
 	}
 }
 
+func TestParseManifest_ReservedEnvNames(t *testing.T) {
+	names := []string{
+		"AUTH0_CLIENT_SECRET", "AUTH0_API_TOKEN", "AUTH0_CLIENT_ID", "AUTH0_DOMAIN",
+		"AUTH0_CLI_X", "AUTH0_PLUGIN_X", "AUTH0_ANYTHING", "auth0_client_secret", "Auth0_Domain",
+	}
+
+	for _, name := range names {
+		t.Run("rejects "+name, func(t *testing.T) {
+			_, err := ParseManifest(mutateManifest(t, setValue(name, "commands", 0, "permissions", "env", 0, "name")))
+
+			requireValidationError(t, err, "commands[0].permissions.env[0].name:", name)
+		})
+
+		// The schema only accepts upper case names, so the check of the reserved
+		// prefixes on a manifest that skipped the schema is tried on its own.
+		t.Run("the check alone rejects "+name, func(t *testing.T) {
+			manifest := parseMutated(t, func(map[string]any) {})
+			manifest.Commands[0].Permissions.Env[0].Name = name
+
+			problems := manifest.semanticErrors()
+
+			require.Len(t, problems, 1)
+			assert.Contains(t, problems[0], "commands[0].permissions.env[0].name:")
+			assert.Contains(t, problems[0], "reserved by the CLI")
+		})
+	}
+
+	t.Run("accepts a name that only looks like it", func(t *testing.T) {
+		manifest := parseMutated(t, setValue("AUTH0X_NAME", "commands", 0, "permissions", "env", 0, "name"))
+
+		assert.Equal(t, "AUTH0X_NAME", manifest.Commands[0].Permissions.Env[0].Name)
+	})
+}
+
 func TestParseManifest_MalformedJSON(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1068,6 +1122,19 @@ func TestValidationError(t *testing.T) {
 	})
 }
 
+func TestCheckTimeout(t *testing.T) {
+	for _, valid := range []string{"30s", "10m", "1h30m", "1ms"} {
+		assert.NoError(t, CheckTimeout(valid), valid)
+	}
+
+	for _, invalid := range []string{"soon", "0s", "-5s", "10", "1d"} {
+		err := CheckTimeout(invalid)
+
+		require.Error(t, err, invalid)
+		assert.Equal(t, `"`+invalid+`" must be a Go duration greater than zero, for example "30s" or "10m"`, err.Error())
+	}
+}
+
 func TestItemPath(t *testing.T) {
 	assert.Equal(t, "commands[2]", itemPath("", "commands", 2))
 	assert.Equal(t, "commands[0].flags[1]", itemPath("commands[0]", "flags", 1))
@@ -1089,6 +1156,100 @@ func TestNameOf(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.want, NameOf(test.id))
 			assert.Equal(t, test.want, (&Manifest{ID: test.id}).Name())
+		})
+	}
+}
+
+func TestValidateID(t *testing.T) {
+	tests := []struct {
+		name  string
+		id    string
+		fails string
+	}{
+		{name: "accepts an id", id: "auth0/checkmate"},
+		{name: "accepts digits and hyphens", id: "a-1/b-2"},
+		{name: "accepts a name that only starts like a device name", id: "auth0/console"},
+		{name: "accepts com10", id: "auth0/com10"},
+		{name: "accepts com0", id: "auth0/com0"},
+		{name: "accepts a registry that only ends like a device name", id: "nulled/checkmate"},
+		{name: "accepts lpt without a digit", id: "auth0/lpt"},
+		{name: "rejects an empty id", id: "", fails: "in the form registry/name"},
+		{name: "rejects an id without a registry", id: "checkmate", fails: "in the form registry/name"},
+		{name: "rejects uppercase", id: "auth0/Check", fails: "in the form registry/name"},
+		{name: "rejects a parent directory", id: "auth0/..", fails: "in the form registry/name"},
+		{name: "rejects an extra part", id: "auth0/a/b", fails: "in the form registry/name"},
+		{name: "rejects a trailing dot", id: "auth0/checkmate.", fails: "in the form registry/name"},
+		{name: "rejects a trailing space", id: "auth0/checkmate ", fails: "in the form registry/name"},
+		{name: "rejects a newline at the end", id: "auth0/checkmate\n", fails: "in the form registry/name"},
+		{name: "rejects con", id: "auth0/con", fails: "device name on Windows"},
+		{name: "rejects prn", id: "auth0/prn", fails: "device name on Windows"},
+		{name: "rejects aux", id: "auth0/aux", fails: "device name on Windows"},
+		{name: "rejects nul", id: "auth0/nul", fails: "device name on Windows"},
+		{name: "rejects com1", id: "auth0/com1", fails: "device name on Windows"},
+		{name: "rejects com9", id: "auth0/com9", fails: "device name on Windows"},
+		{name: "rejects lpt1", id: "auth0/lpt1", fails: "device name on Windows"},
+		{name: "rejects lpt9", id: "auth0/lpt9", fails: "device name on Windows"},
+		{name: "rejects a registry that is a device name", id: "nul/checkmate", fails: "device name on Windows"},
+		{name: "rejects both parts being device names", id: "con/aux", fails: "device name on Windows"},
+		{name: "rejects uppercase device name as a form problem", id: "auth0/CON", fails: "in the form registry/name"},
+		{name: "rejects a device name with an extension as a form problem", id: "auth0/con.txt", fails: "in the form registry/name"},
+		{name: "rejects a device name with a trailing space as a form problem", id: "auth0/con ", fails: "in the form registry/name"},
+		{name: "rejects a device name with a trailing dot as a form problem", id: "auth0/con.", fails: "in the form registry/name"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateID(test.id)
+
+			if test.fails == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is not a plugin ID in the form registry/name")
+			assert.Contains(t, err.Error(), test.fails)
+		})
+	}
+}
+
+func TestIsWindowsDeviceName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{name: "con", want: true},
+		{name: "CON", want: true},
+		{name: "Prn", want: true},
+		{name: "aux", want: true},
+		{name: "NUL", want: true},
+		{name: "com1", want: true},
+		{name: "COM9", want: true},
+		{name: "lpt1", want: true},
+		{name: "Lpt9", want: true},
+		{name: "con.txt", want: true},
+		{name: "NUL.tar.gz", want: true},
+		{name: "aux.", want: true},
+		{name: "con ", want: true},
+		{name: "con .txt", want: true},
+		{name: "con. ", want: true},
+		{name: "", want: false},
+		{name: "console", want: false},
+		{name: "connect.exe", want: false},
+		{name: "com0", want: false},
+		{name: "com10", want: false},
+		{name: "lpt", want: false},
+		{name: "lpt10.exe", want: false},
+		{name: "nulled", want: false},
+		{name: "xcon", want: false},
+		{name: ".con", want: false},
+		{name: "plugin.con", want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, IsWindowsDeviceName(test.name))
 		})
 	}
 }

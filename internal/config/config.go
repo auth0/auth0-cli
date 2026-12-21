@@ -31,9 +31,16 @@ type Config struct {
 
 	path string
 
-	InstallID     string  `json:"install_id,omitempty"`
-	DefaultTenant string  `json:"default_tenant"`
-	Tenants       Tenants `json:"tenants"`
+	InstallID     string           `json:"install_id,omitempty"`
+	DefaultTenant string           `json:"default_tenant"`
+	Tenants       Tenants          `json:"tenants"`
+	Registries    []RegistryConfig `json:"registries,omitempty"`
+}
+
+// RegistryConfig configures a plugin registry.
+type RegistryConfig struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 // Initialize will load the config settings into memory.
@@ -216,6 +223,17 @@ func (c *Config) ensureInstallIDAssigned() {
 	}
 
 	c.InstallID = uuid.NewString()
+}
+
+// PluginsDir returns the directory of the plugin store, which sits next to the
+// config file. It does not create the directory or change the config.
+func (c *Config) PluginsDir() string {
+	configPath := c.path
+	if configPath == "" {
+		configPath = defaultPath()
+	}
+
+	return filepath.Join(filepath.Dir(configPath), "plugins")
 }
 
 func (c *Config) loadFromDisk() error {

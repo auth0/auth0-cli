@@ -1,0 +1,37 @@
+import { UsageError } from "../lib/errors";
+import { name } from "../lib/plugin";
+import { clients } from "./clients";
+import { reportShow } from "./report";
+import type { Command } from "./types";
+
+/** Every command of the plugin. To add one, import it and add it here. */
+export const commands: readonly Command[] = [clients, reportShow];
+
+/**
+ * Returns the command for the arguments, and the arguments that are left. When the
+ * names of two commands both start the arguments, such as "report" and
+ * "report show", the longer one wins.
+ */
+export function findCommand(argv: readonly string[]): { command: Command; rest: string[] } {
+  let found: { command: Command; words: number } | undefined;
+  for (const command of commands) {
+    const words = command.name.split(" ");
+    const matches = command.name !== name && words.length <= argv.length && words.every((word, i) => word === argv[i]);
+    if (matches && words.length > (found?.words ?? 0)) {
+      found = { command, words: words.length };
+    }
+  }
+  if (found) {
+    return { command: found.command, rest: argv.slice(found.words) };
+  }
+
+  const root = commands.find((c) => c.name === name);
+  if (root) {
+    return { command: root, rest: [...argv] };
+  }
+
+  if (argv.length === 0) {
+    throw new UsageError("a command is required");
+  }
+  throw new UsageError(`unknown command "${argv[0]}"`);
+}
