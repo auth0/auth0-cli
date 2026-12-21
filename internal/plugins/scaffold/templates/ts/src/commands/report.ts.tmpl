@@ -1,0 +1,67 @@
+import { UsageError } from "../lib/errors";
+import { parseFlags } from "../lib/flags";
+import type { Stripped } from "../lib/stripped";
+import type { Command } from "./types";
+
+/** The field of a client that the CLI proxy removes from every response. */
+const secretField = "client_secret";
+
+// This is the sample nested command. Its name has two words, so it runs as
+// `auth0 __PLUGIN_NAME__ report show`, and the CLI passes both words as the first
+// arguments. A name can have up to three words.
+export const reportShow: Command = {
+  name: "report show",
+  help: "Show one client of the tenant",
+
+  // It needs the read:clients scope, which plugin.json declares for the command.
+  async run({ args, out, signal, client, stripped }) {
+    // plugin.json marks this flag as required. The CLI shows that in its help but
+    // does not check it, so the plugin does.
+    const { values } = parseFlags(args, { "client-id": { type: "string" } });
+    const id = values["client-id"];
+    if (typeof id !== "string" || id === "") {
+      throw new UsageError("--client-id is required");
+    }
+
+    // The secret is asked for on purpose, to show what the proxy does with it.
+    const found = await client().clients.get(
+      id,
+      { fields: `client_id,name,app_type,${secretField}`, include_fields: true },
+      { abortSignal: signal },
+    );
+
+    // The proxy removes secrets from every response and lists what it removed in
+    // the X-Auth0-CLI-Stripped header, which `stripped` collects. A field that is
+    // missing and listed there was removed on purpose, so do not report it as a
+    // bug, and do not ask for a scope to get it back.
+    const secret = secretStatus(stripped, found.client_secret !== undefined);
+
+    if (out.json) {
+      out.printJson({
+        client_id: found.client_id,
+        name: found.name,
+        app_type: found.app_type,
+        stripped: stripped.list(),
+      });
+      return;
+    }
+
+    out.printTable(
+      ["FIELD", "VALUE"],
+      [
+        ["client_id", found.client_id ?? ""],
+        ["name", found.name ?? ""],
+        ["app_type", found.app_type ?? ""],
+        [secretField, secret],
+      ],
+    );
+  },
+};
+
+/** Says what to show for the secret. The value itself is never printed. */
+function secretStatus(stripped: Stripped, present: boolean): string {
+  if (stripped.has(secretField)) {
+    return "removed by the CLI";
+  }
+  return present ? "returned, not shown" : "not returned";
+}

@@ -1,0 +1,120 @@
+# __PLUGIN_NAME__
+
+A plugin for the [Auth0 CLI](https://github.com/auth0/auth0-cli), written in Go with the [go-auth0](https://github.com/auth0/go-auth0) SDK. It runs as `auth0 __PLUGIN_NAME__` and calls the Management API through the CLI, which never gives the plugin a real token.
+
+The sample command lists the clients of your tenant and checks that their names are unique, and a nested sample command shows one client. Make them your own.
+
+## Requirements
+
+- Go 1.26 or later
+- The Auth0 CLI, with plugin development turned on: `export AUTH0_CLI_PLUGIN_DEV_MODE=true`
+
+## Layout
+
+`main.go` starts the command, `commands/` holds one file per command (`clients.go` and `report.go`) and the registry that finds it, and `plugin/` holds the shared code: environment and SDK client, output, error text with exit codes, the record of removed fields, and pagination. `plugin.json` is the manifest: commands, flags, exit codes and the Management API scopes each command may use.
+
+The Go module is named `example.com/__PLUGIN_NAME__`, a path reserved for examples, so change it in `go.mod`, the imports and the `-X` flag of `.goreleaser.yaml` when you publish the project.
+
+## Build and run
+
+```sh
+go mod tidy          # also writes go.sum; commit it
+go build -o __PLUGIN_NAME__ .
+```
+
+Link the build to the CLI once. The link reads `plugin.json` and the executable again on every run, so after a change you only rebuild.
+
+```sh
+auth0 plugin dev link
+auth0 plugin approve __PLUGIN_NAME__    # a person reviews the scopes; repeat when they change
+auth0 __PLUGIN_NAME__
+auth0 __PLUGIN_NAME__ --json
+auth0 __PLUGIN_NAME__ report show --client-id <id>
+```
+
+`make build`, `make test` and `make lint` do the same from the Makefile.
+
+## The manifest
+
+`plugin.json` describes each command to the CLI, which uses it for help, completion and approval. A command that it does not list does not run.
+
+- **Scopes.** Each scope under `permissions.scopes` is an object with a `name`, a `reason` and an optional `optional` flag, for example `{ "name": "read:clients", "reason": "Reads clients through the Management API to run the example check." }`. The reason is what a person reads when they approve the plugin, so say what the command does with the scope. A changed reason or `optional` value needs a new `auth0 plugin approve __PLUGIN_NAME__`. The CLI proxy refuses every call that needs a scope the command did not declare, and the plugin then says which scope is missing. The sample commands need `read:clients`.
+- **Flags.** A flag has a `name`, a `type` and a `description`, and may have a `default`, an `enum` of allowed values and `required`. A required flag has no default. The CLI shows them in its help, completion and agent schema, but it does not apply or check them: the plugin applies the default and rejects a value that is not allowed. The sample `--format` flag (default `table`, allowed `table` and `json`) and the required `--client-id` flag of `report show` do this.
+- **Exit codes.** `exitCodes` lists the codes a command can end with and what each means, such as 1 for a failed command, 2 for input that was not valid and 3 for a check that found a problem. It is documentation. It shows in `auth0 plugin info` for the installed version, in the help of the command under "Exit codes:", and in `auth0 commands --json --detailed`. It is not part of approval.
+- **Nested commands.** A command name can have up to three words, such as `report show`, which runs as `auth0 __PLUGIN_NAME__ report show`. The list stays flat: every entry has its own flags, scopes and timeout. A name can be the start of another name, and a parent without an entry only lists its children in help. The plugin gets the words of the name as its first arguments.
+
+__DEV_POLICY_SECTION__
+
+## Exit codes
+
+The CLI passes the exit code of the plugin through. 0 stays 0, and any other code becomes the exit code of the `auth0` command, so a script can tell a check that found a problem (3) from input that was not valid (2). The plugin prints its own message, and the CLI adds none in a terminal. With `--json` or in agent mode the CLI also writes an error object to stderr. Failures that the CLI causes keep the CLI's own codes, such as a refused approval or a timeout. `plugin/errors.go` decides the code for each kind of error.
+
+## Removed fields
+
+The CLI proxy removes secret fields, such as `client_secret`, from every response. When it removes something, the response carries an `X-Auth0-CLI-Stripped` header with the names of the removed fields, separated by commas. `plugin/stripped.go` records it, and `api.Stripped.Has("client_secret")` tells a removed field from one that was never returned. The `report show` command does this. Do not treat a field as a bug, or ask for a scope to get it back, when it is listed there.
+
+## Develop with the CLI
+
+```sh
+auth0 plugin dev validate    # check plugin.json the way the registry does
+auth0 plugin dev link        # run this directory as `auth0 __PLUGIN_NAME__`
+auth0 plugin dev record .    # print the catalog record that is built from plugin.json
+```
+
+`validate` prints every problem with the path of its field, and warns about a scope whose reason is still the starter text. `link` reads `plugin.json` and the executable again on every run, so after a change you only rebuild. `record` prints the version, platforms, engines, commands and permissions hash that the catalog needs, which lets you compare them with the archive you release.
+
+## Add a command
+
+1. Copy `commands/clients.go` to `commands/<name>.go`. Change the name, the help text and the code in the run function, and keep the call to `Register` in `init`. A name of two or three words, such as `report show`, makes a nested command.
+2. Add the command to `commands` in `plugin.json`, with its description, flags, exit codes and the scopes it needs, each with a reason.
+3. Rebuild. A command that is not the root command runs as `auth0 __PLUGIN_NAME__ <name>`.
+
+Flags: declare them on the command's `flag.FlagSet` and list them under `flags` in `plugin.json`; the flags of the CLI itself (`--json`, `--tenant` and so on) are handled for you. Use `out.JSON` to choose between `out.PrintJSON` and `out.PrintTable`, and `plugin.Collect` for every page of a list call. Results go to stdout, anything else to stderr.
+
+## Environment
+
+The CLI sets these for every run. Only `plugin/client.go` and `plugin/output.go` read them.
+
+| Variable | Meaning |
+| --- | --- |
+| `AUTH0_PLUGIN_DOMAIN` | Address of the CLI proxy (`host:port`) |
+| `AUTH0_PLUGIN_MANAGEMENT_TOKEN` | A secret for this run that lets the plugin use the proxy |
+| `AUTH0_PLUGIN_CA_CERT` | PEM file with the certificate of the proxy |
+| `AUTH0_PLUGIN_JSON`, `AUTH0_PLUGIN_JSON_COMPACT` | `true` when the user asked for JSON output (agent mode turns it on) |
+| `AUTH0_PLUGIN_TENANT` | The tenant the run is for |
+| `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the command that the session has, separated by spaces. It is advice: unset when the CLI does not know them, and empty when the session has none of them. The starter does not read it |
+
+## Releasing
+
+Edit nothing by hand: run one command, then merge the pull request it opens.
+
+```sh
+make release BUMP=patch             # or minor, or major
+make release VERSION=1.2.3          # an exact version
+make release BUMP=patch DRY_RUN=1   # show the steps, change nothing
+```
+
+It needs `git`, `gh` (`gh auth login`) and a clean `main` that matches `origin`. It creates `release/v<version>`, raises `version` in `plugin.json`, commits `chore: release v<version>` with your own git settings, pushes and opens the pull request. A keyword refuses a prerelease version; give the exact version then.
+
+Merging runs the Release workflow, which:
+
+1. runs the tests (`ci.yml`) on the merged commit,
+2. tags it `v<version>`,
+3. runs GoReleaser: seven platforms, each packed with `plugin.json` into `<name>_<version>_<platform>.tar.gz` (`.zip` on Windows), plus `checksums.txt`,
+4. publishes them as a GitHub release with generated notes.
+
+If a run fails half way, re-run it or run the workflow by hand on `main`: it finishes what is missing and does nothing once the release is complete. The first push of a new project releases the scaffolded version. The workflow listens to `main`; change that in `release.yml` for another branch name.
+
+| File | What it does |
+| --- | --- |
+| `scripts/release/` | The program behind `make release` |
+| `.github/workflows/ci.yml` | Vet, test, build and lint; the release calls it too |
+| `.github/workflows/release.yml` | The steps above |
+| `.github/actions/read-version/` | Reads the version and tells whether its tag and release exist (`.github/scripts/`) |
+| `.goreleaser.yaml` | Builds, archives and checksums; `make release-snapshot` runs it into `dist/` without publishing |
+
+The workflow stops at the GitHub release. Signing, attestations and publishing to the plugin catalog come later.
+
+## License
+
+__LICENSE__
