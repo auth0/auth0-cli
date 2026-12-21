@@ -48,6 +48,10 @@ func TestBaseEnv(t *testing.T) {
 		"SystemRoot=value-of-SystemRoot", "TEMP=value-of-TEMP", "TMP=value-of-TMP",
 		"USERPROFILE=value-of-USERPROFILE", "APPDATA=value-of-APPDATA", "LOCALAPPDATA=value-of-LOCALAPPDATA",
 		"PATHEXT=value-of-PATHEXT", "ComSpec=value-of-ComSpec",
+		"SystemDrive=value-of-SystemDrive", "windir=value-of-windir", "ProgramData=value-of-ProgramData",
+		"ProgramFiles=value-of-ProgramFiles", "ProgramFiles(x86)=value-of-ProgramFiles(x86)",
+		"HOMEDRIVE=value-of-HOMEDRIVE", "HOMEPATH=value-of-HOMEPATH", "USERNAME=value-of-USERNAME",
+		"ALLUSERSPROFILE=value-of-ALLUSERSPROFILE", "PROCESSOR_ARCHITECTURE=value-of-PROCESSOR_ARCHITECTURE",
 	}
 
 	tests := []struct {
@@ -74,6 +78,28 @@ func TestBaseEnv(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("passes the Windows variables only on Windows, and no secret next to them", func(t *testing.T) {
+		t.Parallel()
+
+		env := map[string]string{
+			"SystemDrive": "C:", "windir": `C:\Windows`, "ProgramData": `C:\ProgramData`, "ProgramFiles": `C:\Program Files`,
+			"ProgramFiles(x86)": `C:\Program Files (x86)`, "HOMEDRIVE": "C:", "HOMEPATH": `\Users\dev`, "USERNAME": "dev",
+			"ALLUSERSPROFILE": `C:\ProgramData`, "PROCESSOR_ARCHITECTURE": "AMD64",
+			"AUTH0_CLIENT_SECRET": "secret", "GITHUB_TOKEN": "token",
+		}
+
+		got := BaseEnv(lookupIn(env), "windows")
+
+		assert.ElementsMatch(t, []string{
+			"SystemDrive=C:", `windir=C:\Windows`, `ProgramData=C:\ProgramData`, `ProgramFiles=C:\Program Files`,
+			`ProgramFiles(x86)=C:\Program Files (x86)`, "HOMEDRIVE=C:", `HOMEPATH=\Users\dev`, "USERNAME=dev",
+			`ALLUSERSPROFILE=C:\ProgramData`, "PROCESSOR_ARCHITECTURE=AMD64",
+		}, got)
+
+		assert.Empty(t, BaseEnv(lookupIn(env), "linux"))
+		assert.Empty(t, BaseEnv(lookupIn(env), "darwin"))
+	})
 
 	t.Run("leaves out what is not set", func(t *testing.T) {
 		t.Parallel()
