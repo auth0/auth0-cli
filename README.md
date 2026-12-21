@@ -289,6 +289,7 @@ Select **y** to proceed with your default tenant, or **N** to choose a different
 - [auth0 login](https://auth0.github.io/auth0-cli/auth0_login.html) - Authenticate the Auth0 CLI
 - [auth0 logout](https://auth0.github.io/auth0-cli/auth0_logout.html) - Log out of a tenant's session
 - [auth0 logs](https://auth0.github.io/auth0-cli/auth0_logs.html) - View tenant logs
+- [auth0 mcp](https://auth0.github.io/auth0-cli/auth0_mcp.html) - Configure Auth0 for MCP servers
 - [auth0 network-acl](https://auth0.github.io/auth0-cli/auth0_network-acl.html) - Manage network ACL settings
 - [auth0 orgs](https://auth0.github.io/auth0-cli/auth0_orgs.html) - Manage resources for organizations
 - [auth0 phone](https://auth0.github.io/auth0-cli/auth0_phone.html) - Manage phone providers
