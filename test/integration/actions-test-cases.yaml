@@ -121,3 +121,14 @@ tests:
   011 - given a test action, it successfully deletes the action:
     command: auth0 actions delete $(./test/integration/scripts/get-action-id.sh) --force
     exit-code: 0
+
+  012 - it successfully creates an action with the node26 runtime:
+    command: auth0 actions create -n "integration-test-action-node26" -r node26 -t "post-login" -c "function() {}" --json
+    exit-code: 0
+    stdout:
+      json:
+        name: "integration-test-action-node26"
+        runtime: "node26"
+        supported_triggers.0.id: "post-login"
+        supported_triggers.0.version: "v3"
+        code: "function() {}"
