@@ -217,7 +217,7 @@ func tailLogsCmd(cli *cli) *cobra.Command {
 						return
 					}
 
-					if len(list) > 1 {
+					if len(list) > 0 {
 						logsCh <- dedupeLogs(list, set)
 						lastLogID = list[0].GetLogID()
 					}
