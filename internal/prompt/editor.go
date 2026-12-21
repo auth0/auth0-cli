@@ -21,6 +21,9 @@ var (
 
 var defaultEditorPrompt = &editorPrompt{cmd: getDefaultEditor()}
 
+// isTerminal reports whether stdin and stdout are both a terminal.
+var isTerminal = func() bool { return iostream.IsInputTerminal() && iostream.IsOutputTerminal() }
+
 // CaptureInputViaEditor is the high level function to use in this package in
 // order to capture input from an editor.
 //
@@ -38,6 +41,11 @@ type editorPrompt struct {
 // openFile opens filename in the preferred text editor, resolving the
 // arguments with editor specific logic.
 func (p *editorPrompt) openFile(filename string, infoFn func()) error {
+	// Never launch the user's editor command without an interactive terminal.
+	if !isTerminal() {
+		return fmt.Errorf("an editor can only be opened in an interactive terminal")
+	}
+
 	args, err := parseEditorArgs(p.cmd)
 	if err != nil {
 		return err
