@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
+	"github.com/auth0/go-auth0/v3/management/core"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -145,6 +147,34 @@ func TestBuildFormEnvelope(t *testing.T) {
 	action := flowMap["actions"].([]interface{})[0].(map[string]interface{})
 	params := action["params"].(map[string]interface{})
 	assert.Equal(t, "#CONN-1#", params["connection_id"])
+}
+
+func TestVaultConnectionPickerOptions(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	secondPage := &auth0.FlowsVaultConnectionSummaryPage{
+		Results: []*managementv3.FlowsVaultConnectionSummary{{ID: "id-2", Name: "Connection 2"}},
+		NextPageFunc: func(_ context.Context) (*auth0.FlowsVaultConnectionSummaryPage, error) {
+			return nil, core.ErrNoPages
+		},
+	}
+	firstPage := &auth0.FlowsVaultConnectionSummaryPage{
+		Results: []*managementv3.FlowsVaultConnectionSummary{{ID: "id-1", Name: "Connection 1"}},
+		NextPageFunc: func(_ context.Context) (*auth0.FlowsVaultConnectionSummaryPage, error) {
+			return secondPage, nil
+		},
+	}
+
+	connectionAPI := mock.NewMockFlowVaultConnectionAPIV3(ctrl)
+	connectionAPI.EXPECT().List(gomock.Any(), gomock.Any()).Return(firstPage, nil)
+
+	cli := &cli{apiv3: &auth0.APIV3{FlowVaultConnection: connectionAPI}}
+
+	opts, err := cli.vaultConnectionPickerOptions(context.Background())
+	require.NoError(t, err)
+	require.Len(t, opts, 2)
+	assert.Equal(t, "id-2", opts[1].value)
 }
 
 func TestResolveFormEnvelope(t *testing.T) {

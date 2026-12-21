@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
 	"github.com/spf13/cobra"
 
 	"github.com/auth0/auth0-cli/internal/ansi"
@@ -161,16 +162,16 @@ func collectFlowIDs(formMap map[string]interface{}) []string {
 // vaultConnectionPickerOptions lists the tenant's flow vault connections as
 // selectable options for mapping envelope connection placeholders on import.
 func (c *cli) vaultConnectionPickerOptions(ctx context.Context) (pickerOptions, error) {
-	var list *management.FlowVaultConnectionList
+	var connections []*managementv3.FlowsVaultConnectionSummary
 	if err := ansi.Waiting(func() (err error) {
-		list, err = c.api.FlowVaultConnection.GetConnectionList(ctx)
+		connections, err = collectVaultConnections(ctx, c, &managementv3.ListFlowsVaultConnectionsRequestParameters{}, 0)
 		return err
 	}); err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-	for _, conn := range list.Connections {
+	for _, conn := range connections {
 		label := fmt.Sprintf("%s %s", conn.GetName(), ansi.Faint("("+conn.GetID()+")"))
 		opts = append(opts, pickerOption{value: conn.GetID(), label: label})
 	}
