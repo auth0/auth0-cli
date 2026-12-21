@@ -67,6 +67,9 @@ type fileDoc struct {
 	Path        string `json:"path"`
 	Exists      bool   `json:"exists"`
 	Certificate bool   `json:"certificate"`
+
+	// Content is the text of the file, which holds certificates only.
+	Content string `json:"content,omitempty"`
 }
 
 // envFiles prints, for each variable in --vars=, which is a list separated by
@@ -81,6 +84,7 @@ func envFiles(options map[string]string) int {
 
 		if data, err := os.ReadFile(doc.Path); err == nil {
 			doc.Exists = true
+			doc.Content = string(data)
 
 			pool := x509.NewCertPool()
 			doc.Certificate = pool.AppendCertsFromPEM(data)

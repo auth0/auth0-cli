@@ -93,6 +93,38 @@ func TestLogoutRemovesPluginApprovals(t *testing.T) {
 		assert.NoError(t, err, "the tenant is still logged in, so logout can be tried again")
 	})
 
+	t.Run("a plugins directory that is not absolute is left alone and the logout works", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the home directory of Windows does not come from HOME")
+		}
+
+		gokeyring.MockInit()
+
+		// Without a home directory the config file, and the plugins directory next
+		// to it, are relative to the current directory.
+		t.Chdir(t.TempDir())
+		t.Setenv("HOME", "")
+
+		var saved config.Config
+		require.NoError(t, saved.AddTenant(config.Tenant{Domain: tenant}))
+
+		c := &cli{renderer: display.NewRenderer()}
+		require.False(t, filepath.IsAbs(c.Config.PluginsDir()), "the plugins directory is relative here")
+
+		// A file that is damaged is deleted by the removal, so it shows whether the
+		// directory was looked at.
+		marker := filepath.Join(c.Config.PluginsDir(), "approvals.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(marker), 0o700))
+		require.NoError(t, os.WriteFile(marker, []byte("not json"), 0o600))
+
+		require.NoError(t, logout(c))
+
+		assert.FileExists(t, marker, "a relative plugins directory is not touched")
+
+		_, err := c.Config.GetTenant(tenant)
+		assert.Error(t, err, "the tenant is logged out")
+	})
+
 	t.Run("a user who never used plugins sees no change", func(t *testing.T) {
 		c, plugins := setup(t)
 

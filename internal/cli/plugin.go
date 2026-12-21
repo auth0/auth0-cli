@@ -605,7 +605,10 @@ func installPluginCmd(cli *cli) *cobra.Command {
   auth0 plugin install checkmate@1.0.0 --tenant acme.us.auth0.com
   auth0 plugin install checkmate --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var ref pluginRef
+			var (
+				ref pluginRef
+				svc *pluginService
+			)
 
 			retry := "auth0 plugin install"
 
@@ -620,13 +623,20 @@ func installPluginCmd(cli *cli) *cobra.Command {
 				}
 
 				retry += " " + args[0]
-			} else if canPick, err := canPickPlugin(cmd, cli); err != nil {
-				return err
-			} else if !canPick {
-				return missingPluginError("auth0 plugin install checkmate", needsSearch)
+			} else {
+				picked, canPick, err := canPickPlugin(cmd, cli)
+				if err != nil {
+					return err
+				}
+
+				if !canPick {
+					return missingPluginError("auth0 plugin install checkmate", needsSearch)
+				}
+
+				svc = picked
 			}
 
-			svc, err := changePluginService(cmd, cli)
+			svc, err := changePluginService(cmd, cli, svc)
 			if err != nil {
 				return err
 			}
@@ -705,8 +715,10 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 				return targetError
 			}
 
+			var svc *pluginService
+
 			if !all && len(args) == 0 {
-				canPick, err := canPickPlugin(cmd, cli)
+				picked, canPick, err := canPickPlugin(cmd, cli)
 				if err != nil {
 					return err
 				}
@@ -714,6 +726,8 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 				if !canPick {
 					return targetError
 				}
+
+				svc = picked
 			}
 
 			var ref pluginRef
@@ -725,7 +739,7 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 				}
 			}
 
-			svc, err := changePluginService(cmd, cli)
+			svc, err := changePluginService(cmd, cli, svc)
 			if err != nil {
 				return err
 			}
@@ -866,7 +880,7 @@ func approvePluginCmd(cli *cli) *cobra.Command {
 				return err
 			}
 
-			svc, err := changePluginService(cmd, cli)
+			svc, err := changePluginService(cmd, cli, nil)
 			if err != nil {
 				return err
 			}
@@ -1041,8 +1055,9 @@ var errPluginNoTenant = errors.New("there is no tenant to approve the plugin for
 // approval pins are not valid, and when the tenant or the approvals file cannot
 // be used. All of that is checked before the registry is asked for anything, so
 // a command that fails leaves nothing installed. The commands that only read or
-// only remove need none of it.
-func changePluginService(cmd *cobra.Command, cli *cli) (*pluginService, error) {
+// only remove need none of it. A command that built the service already passes
+// it, so that it is built once, and the others pass nil.
+func changePluginService(cmd *cobra.Command, cli *cli, svc *pluginService) (*pluginService, error) {
 	if err := checkPluginsEnabled(cmd); err != nil {
 		return nil, err
 	}
@@ -1051,9 +1066,11 @@ func changePluginService(cmd *cobra.Command, cli *cli) (*pluginService, error) {
 		return nil, err
 	}
 
-	svc, err := cli.getPlugins()
-	if err != nil {
-		return nil, err
+	if svc == nil {
+		var err error
+		if svc, err = cli.getPlugins(); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := svc.usePins(); err != nil {
@@ -1088,6 +1105,13 @@ func checkPluginsEnabled(cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+// pluginsDisabled reports whether plugins are turned off, for what the list of
+// commands says about the commands of a plugin. It is the same test as
+// checkPluginsEnabled makes before a command runs.
+func pluginsDisabled() bool {
+	return checkPluginsEnabled(&cobra.Command{}) != nil
 }
 
 // checkPluginTenantFlag fails when env auth mode fixes the tenant with
@@ -1898,6 +1922,12 @@ func (c *cli) getPlugins() (*pluginService, error) {
 // newPluginService builds the plugin service for the plugins directory next to
 // the config file. It does not read the approval pins, see usePins.
 func newPluginService(c *cli) (*pluginService, error) {
+	// A relative plugins directory is refused before the config is read, because
+	// the config would be read from the current directory as well.
+	if err := (&store.Store{Dir: c.Config.PluginsDir()}).CheckDir(); err != nil {
+		return nil, validationError{err: err, reason: "plugin_store_path"}
+	}
+
 	// Env auth mode promises not to read the config file, so it is left out and
 	// the built-in registry is used.
 	if !envAuthEnabled(os.Getenv) {

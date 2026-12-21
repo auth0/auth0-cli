@@ -275,6 +275,19 @@ func TestPluginChangeView(t *testing.T) {
 	}
 }
 
+func TestPluginChangeView_RowIsSafeText(t *testing.T) {
+	view := &pluginChangeView{PluginChangeResult{ID: "auth0/check\x1b[31mmate", Version: "1.0.0\x07", Action: "inst\x1b]0;x\x07alled"}}
+
+	row := view.AsTableRow()
+
+	assert.Equal(t, []string{plugins.SafeText(view.ID), plugins.SafeText(view.Version), plugins.SafeText(view.Action)}, row)
+
+	for _, cell := range row {
+		assert.NotContains(t, cell, "\x1b")
+		assert.NotContains(t, cell, "\x07")
+	}
+}
+
 func TestPluginInfoView(t *testing.T) {
 	approvedAt := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
 

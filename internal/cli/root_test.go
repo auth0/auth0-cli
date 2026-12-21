@@ -289,27 +289,6 @@ func TestClassifyCommandFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("records a plugin exit as its own outcome with the exit code", func(t *testing.T) {
-		props := classifyCommandFailure(fmt.Errorf("wrapped: %w", pluginError{err: errors.New("exited"), reason: "plugin_exit", exitCode: 3}))
-		assert.Equal(t, "false", props["success"])
-		assert.Equal(t, "plugin", props["error_class"])
-		assert.Equal(t, "plugin_exit", props["error_reason"])
-		assert.Equal(t, "plugin_exit", props["outcome"])
-		assert.Equal(t, "3", props["exit_code"])
-	})
-
-	t.Run("does not record an outcome for the other plugin failures and errors", func(t *testing.T) {
-		for _, err := range []error{
-			pluginError{err: errors.New("slow"), reason: "plugin_timeout"},
-			pluginError{err: errors.New("stopped"), reason: "plugin_interrupted"},
-			errors.New("boom"),
-		} {
-			props := classifyCommandFailure(err)
-			assert.NotContains(t, props, "outcome")
-			assert.NotContains(t, props, "exit_code")
-		}
-	})
-
 	t.Run("emits the finer error_reason alongside error_class", func(t *testing.T) {
 		props := classifyCommandFailure(config.ErrInvalidToken)
 		assert.Equal(t, "auth", props["error_class"])

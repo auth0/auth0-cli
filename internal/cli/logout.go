@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -27,9 +28,14 @@ func logoutCmd(cli *cli) *cobra.Command {
 			// The approvals go first, so that a failure leaves the tenant logged in and
 			// logging out can be tried again. Consent never outlives the session it
 			// was given in.
-			pluginApprovals := &approvals.Approvals{Dir: cli.Config.PluginsDir()}
-			if err := pluginApprovals.RemoveTenant(selectedTenant); err != nil {
-				return fmt.Errorf("failed to remove the plugin approvals of the tenant %q: %w", selectedTenant, err)
+			//
+			// A plugins directory that is not absolute is never used, so there is
+			// nothing in it to remove, and logging out must still work.
+			if pluginsDir := cli.Config.PluginsDir(); filepath.IsAbs(pluginsDir) {
+				pluginApprovals := &approvals.Approvals{Dir: pluginsDir}
+				if err := pluginApprovals.RemoveTenant(selectedTenant); err != nil {
+					return fmt.Errorf("failed to remove the plugin approvals of the tenant %q: %w", selectedTenant, err)
+				}
 			}
 
 			if err := cli.Config.RemoveTenant(selectedTenant); err != nil {
