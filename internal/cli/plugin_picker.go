@@ -2,12 +2,15 @@ package cli
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"github.com/auth0/auth0-cli/internal/plugins"
+	"github.com/auth0/auth0-cli/internal/plugins/devlink"
 	"github.com/auth0/auth0-cli/internal/plugins/registry"
 	"github.com/auth0/auth0-cli/internal/plugins/store"
 )
@@ -98,10 +101,15 @@ const (
 // pickerLine returns a line of a picker: the plugin ID, the version with its tag,
 // a short description and the notes, such as the plugin being installed.
 func pickerLine(id, version, description string, notes ...string) string {
-	parts := []string{plugins.SafeText(id), plugins.SafeText(version)}
+	parts := []string{plugins.SafeText(id)}
 
-	if tag := plugins.VersionTag(version); tag != "" {
-		parts[1] += " [" + tag + "]"
+	if version != "" {
+		text := plugins.SafeText(version)
+		if tag := plugins.VersionTag(version); tag != "" {
+			text += " [" + tag + "]"
+		}
+
+		parts = append(parts, text)
 	}
 
 	if description = shortDescription(description); description != "" {
@@ -175,17 +183,52 @@ func installedChoices(installed []store.Installed, manifests map[string]*plugins
 }
 
 // canPickPlugin reports whether a picker can be shown for the command, before
-// the plugin service is built for it. A service that cannot be built means that
-// the command fails later for that reason, so it is treated as no picker.
-func canPickPlugin(cmd *cobra.Command, cli *cli) bool {
+// the plugin service is built for it. A service that cannot be built is the
+// error of the command, such as plugins being turned off, so it is returned and
+// not hidden behind a message about a missing name.
+func canPickPlugin(cmd *cobra.Command, cli *cli) (bool, error) {
 	svc, err := cli.getPlugins()
+	if err != nil {
+		return false, err
+	}
 
-	return err == nil && svc.canPick(cmd, cli)
+	return svc.canPick(cmd, cli), nil
 }
 
-// pickInfoPlugin lets the person choose a plugin of the registry to show.
+// pickInfoPlugin lets the person choose a plugin of the registry to show, or a
+// plugin that is linked for development.
 func pickInfoPlugin(cli *cli, svc *pluginService, index *registry.Index) (pluginRef, bool, error) {
-	return pickPluginRef(cli, svc, registryChoices(index, nil, false), "There are no plugins in the registry.")
+	choices := registryChoices(index, nil, false)
+
+	// A link that cannot be read is left out here, and the commands that use the
+	// link say why it is unusable.
+	links, _ := devLinks(svc.store.Dir)
+
+	choices = withLinkedChoices(choices, links)
+
+	return pickPluginRef(cli, svc, choices, "There are no plugins in the registry.")
+}
+
+// withLinkedChoices marks the choices that are linked for development, and adds
+// the linked plugins that the registry does not list, in the order of their IDs.
+func withLinkedChoices(choices []pluginChoice, links map[string]devlink.Link) []pluginChoice {
+	listed := make(map[string]bool, len(choices))
+
+	for n, choice := range choices {
+		listed[choice.id] = true
+
+		if _, linked := links[choice.id]; linked {
+			choices[n].label += "  (linked)"
+		}
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(links)) {
+		if !listed[id] {
+			choices = append(choices, pluginChoice{label: pickerLine(id, "", "", "linked"), id: id})
+		}
+	}
+
+	return choices
 }
 
 // pickInstallPlugin lets the person choose a plugin of the registry to install.

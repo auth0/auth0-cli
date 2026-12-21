@@ -80,7 +80,7 @@ var (
 	pluginCreateVersion = Flag{
 		Name:     "Version",
 		LongForm: "version",
-		Help:     "First version of the plugin, as MAJOR.MINOR.PATCH.",
+		Help:     "First version of the plugin, as MAJOR.MINOR.PATCH with an optional lowercase prerelease, such as 1.0.0-beta.1.",
 	}
 	pluginCreateDescription = Flag{
 		Name:     "Description",

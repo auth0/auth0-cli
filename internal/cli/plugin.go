@@ -278,10 +278,6 @@ func infoPluginCmd(cli *cli) *cobra.Command {
 
 			svc, err := cli.getPlugins()
 			if err != nil {
-				if len(args) == 0 {
-					return missingPluginError("auth0 plugin info checkmate", needsSearch)
-				}
-
 				return err
 			}
 
@@ -291,21 +287,25 @@ func infoPluginCmd(cli *cli) *cobra.Command {
 
 			// A linked plugin is described by its manifest, which needs no registry. A
 			// version that was asked for is a version of the registry.
-			if len(args) == 1 && ref.Version == "" {
+			showLinked := func() (bool, error) {
 				build, linked, err := linkedPlugin(cli, svc, ref.ID)
-				if err != nil {
-					return err
+				if err != nil || !linked {
+					return false, err
 				}
 
-				if linked {
-					view, err := linkedPluginInfo(cli, svc, build)
-					if err != nil {
-						return err
-					}
+				view, err := linkedPluginInfo(cli, svc, build)
+				if err != nil {
+					return false, err
+				}
 
-					cli.renderer.PluginInfo(*view)
+				cli.renderer.PluginInfo(*view)
 
-					return nil
+				return true, nil
+			}
+
+			if len(args) == 1 && ref.Version == "" {
+				if done, err := showLinked(); err != nil || done {
+					return err
 				}
 			}
 
@@ -321,6 +321,12 @@ func infoPluginCmd(cli *cli) *cobra.Command {
 				}
 
 				ref = picked
+
+				// The picker offers the linked plugins too, and a linked plugin is
+				// described by its manifest.
+				if done, err := showLinked(); err != nil || done {
+					return err
+				}
 			}
 
 			view, err := buildPluginInfo(cmd, cli, svc, index, ref)
@@ -608,7 +614,9 @@ func installPluginCmd(cli *cli) *cobra.Command {
 				}
 
 				retry += " " + args[0]
-			} else if !canPickPlugin(cmd, cli) {
+			} else if canPick, err := canPickPlugin(cmd, cli); err != nil {
+				return err
+			} else if !canPick {
 				return missingPluginError("auth0 plugin install checkmate", needsSearch)
 			}
 
@@ -691,8 +699,15 @@ func updatePluginCmd(cli *cli) *cobra.Command {
 				return targetError
 			}
 
-			if !all && len(args) == 0 && !canPickPlugin(cmd, cli) {
-				return targetError
+			if !all && len(args) == 0 {
+				canPick, err := canPickPlugin(cmd, cli)
+				if err != nil {
+					return err
+				}
+
+				if !canPick {
+					return targetError
+				}
 			}
 
 			var ref pluginRef
@@ -773,10 +788,6 @@ func uninstallPluginCmd(cli *cli) *cobra.Command {
 			// the registry cannot be reached and where the approval pins are wrong.
 			svc, err := cli.getPlugins()
 			if err != nil {
-				if len(args) == 0 {
-					return missingPluginError("auth0 plugin uninstall checkmate", needsList)
-				}
-
 				return err
 			}
 

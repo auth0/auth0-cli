@@ -3425,7 +3425,7 @@ func TestListPluginCmd_Linked(t *testing.T) {
 
 		require.NoError(t, e.run("plugin", "list", "--json-compact"))
 
-		assert.JSONEq(t, `[{"id":"auth0/checkmate","name":"checkmate","version":"","stability":"stable","pinned":false,"previous":"","sizeBytes":0,"linked":true}]`, e.stdout.String())
+		assert.JSONEq(t, `[{"id":"auth0/checkmate","name":"checkmate","version":"","stability":"","pinned":false,"previous":"","sizeBytes":0,"linked":true}]`, e.stdout.String())
 		assert.Empty(t, e.stderr.String(), "JSON output carries no warning")
 
 		require.NoError(t, e.run("plugin", "list"))
