@@ -439,3 +439,60 @@ func TestReasonCannotFakeAHeaderAfterTheSoftWrap(t *testing.T) {
 
 	assert.Equal(t, 1, strings.Count(got, "\nHosts\n"), "there is one header of Hosts")
 }
+
+func TestFilePathIsShownInFull(t *testing.T) {
+	setColors(t, false)
+
+	const tail = "../../.ssh/authorized_keys"
+
+	// The path is 232 characters, which is more than a reason may show, and has no
+	// space that a line could break at.
+	path := "$CWD/" + strings.Repeat("a", 232-len("$CWD/")-len(tail)) + tail
+	require.Len(t, path, 232)
+
+	first := approvals.Request{ID: id, Version: "1.0.0", New: plugins.Permissions{
+		Files: []plugins.FilePermission{{Path: path, Access: plugins.FileAccessWrite, Reason: "Save the report"}},
+	}}
+	update := approvals.Request{ID: id, Version: "1.1.0", Old: &plugins.Permissions{}, New: first.New}
+
+	// The filesText function returns the Files section, up to the blank line, with
+	// all white space removed, so that a path that wraps is one string.
+	filesText := func(t *testing.T, screen string) string {
+		t.Helper()
+
+		_, after, found := strings.Cut(screen, "Files\n")
+		require.True(t, found, "the screen has a Files section: %q", screen)
+
+		section, _, _ := strings.Cut(after, "\n\n")
+
+		return strings.Join(strings.Fields(section), "")
+	}
+
+	for _, width := range []int{0, 40, 80, 120} {
+		t.Run(fmt.Sprintf("the first screen at %d columns", width), func(t *testing.T) {
+			got := approvals.Render(tenant, first, width)
+
+			assert.Contains(t, filesText(t, got), path+"(write)", "the whole path is on the screen, and its end with it")
+
+			if width == 0 {
+				assert.Contains(t, got, "  "+path+"  (write)\n")
+
+				return
+			}
+
+			for _, line := range strings.Split(got, "\n") {
+				assert.LessOrEqual(t, plugins.Cells(line), width, "a line takes at most the width: %q", line)
+			}
+		})
+	}
+
+	t.Run("the screen of an update", func(t *testing.T) {
+		got := approvals.Render(tenant, update, 80)
+
+		assert.Contains(t, strings.Join(strings.Fields(got), ""), path+"(write)")
+
+		for _, line := range strings.Split(got, "\n") {
+			assert.LessOrEqual(t, plugins.Cells(line), 80, "a line takes at most the width: %q", line)
+		}
+	})
+}

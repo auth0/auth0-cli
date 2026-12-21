@@ -10,15 +10,15 @@ import (
 )
 
 const (
-	// MaxTextWidth is the widest that the plugin screens wrap text, however wide the
-	// terminal is, because a long line of prose is hard to read.
+	// The widest that the plugin screens wrap text, however wide the terminal
+	// is, because a long line of prose is hard to read.
 	maxTextWidth = 100
 
-	// MinTextWidth is the narrowest that the plugin screens wrap text, however
-	// narrow the terminal is.
+	// The narrowest that the plugin screens wrap text, however narrow the
+	// terminal is.
 	minTextWidth = 40
 
-	// DefaultTextWidth is the width of a terminal whose size is not known.
+	// The width of a terminal whose size is not known.
 	defaultTextWidth = 80
 )
 

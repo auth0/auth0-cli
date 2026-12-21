@@ -109,6 +109,9 @@ func TestLinks_LoadIsRefusedWhenTheFileIsNotTrustworthy(t *testing.T) {
 		{"a policy that is not absolute", `{"formatVersion":1,"links":{"auth0/a":{"path":` + strconv.Quote(path) + `,"bin":` + strconv.Quote(path) + `,"policy":"dev-policy.json"}}}`},
 		{"a duplicate policy key", `{"formatVersion":1,"links":{"auth0/a":{"path":` + strconv.Quote(path) + `,"bin":` + strconv.Quote(path) + `,"policy":` + strconv.Quote(path) + `,"policy":` + strconv.Quote(path) + `}}}`},
 		{"an empty plugin ID", `{"formatVersion":1,"links":{"":` + link + `}}`},
+		{"a plugin ID without a registry", `{"formatVersion":1,"links":{"checkmate":` + link + `}}`},
+		{"a plugin ID that is a device name on Windows", `{"formatVersion":1,"links":{"auth0/nul":` + link + `}}`},
+		{"a plugin ID with a path in it", `{"formatVersion":1,"links":{"auth0/../x":` + link + `}}`},
 		{"a file larger than allowed", `{"formatVersion":1,"links":{},"pad":"` + strings.Repeat("x", maxFileBytes) + `"}`},
 	}
 
@@ -313,6 +316,11 @@ func TestLinks_AddRefusesWhatIsNotAbsolute(t *testing.T) {
 		{"a relative bin", testID, Link{Path: abs(t, "dir"), Bin: "bin"}},
 		{"a relative policy", testID, Link{Path: abs(t, "dir"), Bin: abs(t, "bin"), Policy: "dev-policy.json"}},
 		{"no ID", "", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
+		{"an ID without a registry", "checkmate", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
+		{"an ID with three parts", "auth0/a/b", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
+		{"an ID in upper case", "Auth0/Checkmate", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
+		{"an ID that is a device name on Windows", "auth0/nul", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
+		{"an ID with a path in it", "auth0/../x", Link{Path: abs(t, "dir"), Bin: abs(t, "bin")}},
 	}
 
 	for _, test := range tests {

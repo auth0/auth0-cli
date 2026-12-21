@@ -1,10 +1,12 @@
 package approvals_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,4 +152,122 @@ func content(text string) func(t *testing.T, path string) {
 // errOf returns the error of a function that also returns a value.
 func errOf[T any](_ T, err error) error {
 	return err
+}
+
+// A writer renames a new file over approvals.json while readers check it. A
+// reader must see the old file or the new one, and never a file that is damaged.
+func TestCheckDoesNotSeeADamagedFileWhileAWriterReplacesIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file that is open cannot be replaced on Windows")
+	}
+
+	a := newApprovals(t)
+	require.NoError(t, a.Approve(t.Context(), tenant, id, hashA))
+
+	var (
+		group    sync.WaitGroup
+		stop     = make(chan struct{})
+		failures = make(chan error, 16)
+	)
+
+	for range 4 {
+		group.Add(1)
+
+		go func() {
+			defer group.Done()
+
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				var notApproved *approvals.NotApprovedError
+
+				if err := a.Check(tenant, id, hashA); err != nil && !errors.As(err, &notApproved) {
+					select {
+					case failures <- err:
+					default:
+					}
+
+					return
+				}
+			}
+		}()
+	}
+
+	for i := range 150 {
+		hash := hashA
+		if i%2 == 0 {
+			hash = hashB
+		}
+
+		if err := a.Approve(t.Context(), tenant, id, hash); err != nil {
+			t.Errorf("Approve failed: %v", err)
+
+			break
+		}
+	}
+
+	close(stop)
+	group.Wait()
+	close(failures)
+
+	for err := range failures {
+		assert.NoError(t, err, "a reader saw the file while it was replaced")
+	}
+}
+
+func TestApproveChecksThePluginsDirectoryAndDoesNotChangeIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits to check")
+	}
+
+	t.Run("a directory that the person made is left as it is", func(t *testing.T) {
+		a := newApprovals(t)
+		require.NoError(t, os.MkdirAll(a.Dir, 0o755))
+		require.NoError(t, os.Chmod(a.Dir, 0o755))
+
+		require.NoError(t, a.Approve(t.Context(), tenant, id, hashA))
+
+		info, err := os.Stat(a.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+		require.NoError(t, a.Check(tenant, id, hashA))
+	})
+
+	t.Run("a missing directory is created for the current user alone", func(t *testing.T) {
+		a := newApprovals(t)
+
+		require.NoError(t, a.Approve(t.Context(), tenant, id, hashA))
+
+		info, err := os.Stat(a.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	})
+
+	t.Run("a directory that other users can write to is refused", func(t *testing.T) {
+		a := newApprovals(t)
+		require.NoError(t, os.MkdirAll(a.Dir, 0o700))
+		require.NoError(t, os.Chmod(a.Dir, 0o777))
+
+		err := a.Approve(t.Context(), tenant, id, hashA)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "can be written to by other users")
+
+		_, err = os.Lstat(filepath.Join(a.Dir, "approvals.json"))
+		assert.ErrorIs(t, err, os.ErrNotExist, "nothing is written to a directory that is not private")
+
+		info, err := os.Stat(a.Dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o777), info.Mode().Perm(), "the directory is not changed")
+	})
+
+	t.Run("a path that is a file is refused", func(t *testing.T) {
+		a := newApprovals(t)
+		require.NoError(t, os.WriteFile(a.Dir, []byte("x"), 0o600))
+
+		require.Error(t, a.Approve(t.Context(), tenant, id, hashA))
+	})
 }

@@ -380,3 +380,67 @@ func TestParseInstalledManifest_APIVersion(t *testing.T) {
 		assert.NotContains(t, err.Error(), "newer auth0 CLI")
 	})
 }
+
+func TestParseInstalledManifest_RejectsKeysThatDifferOnlyInCase(t *testing.T) {
+	tests := []manifestCase{
+		{
+			name:     "a top-level key",
+			mutate:   setValue("Shadow description", "Description"),
+			wantErrs: []string{`Description: the field name differs from "description" only in letter case`},
+		},
+		{
+			name:     "a key of the owner",
+			mutate:   setValue("someone@example.com", "owner", "Bugs"),
+			wantErrs: []string{`owner.Bugs: the field name differs from "bugs" only in letter case`},
+		},
+		{
+			name:     "a key of the engines",
+			mutate:   setValue(">=99.0.0", "engines", "Auth0-CLI"),
+			wantErrs: []string{`engines.Auth0-CLI: the field name differs from "auth0-cli" only in letter case`},
+		},
+		{
+			name:     "a key of a command",
+			mutate:   setCommand(true, "Interactive"),
+			wantErrs: []string{`commands[0].Interactive: the field name differs from "interactive" only in letter case`},
+		},
+		{
+			name:     "a key of a flag",
+			mutate:   setCommand("string", "flags", 0, "Type"),
+			wantErrs: []string{`commands[0].flags[0].Type: the field name differs from "type" only in letter case`},
+		},
+		{
+			name:     "a key of the output",
+			mutate:   setCommand(true, "output", "AgentMode"),
+			wantErrs: []string{`commands[0].output.AgentMode: the field name differs from "agentMode" only in letter case`},
+		},
+		{
+			name:     "a key of a scope",
+			mutate:   setCommand("read:everything", "permissions", "scopes", 0, "NAME"),
+			wantErrs: []string{`commands[0].permissions.scopes[0].NAME: the field name differs from "name" only in letter case`},
+		},
+		{
+			name:     "a key of an exit code",
+			mutate:   setCommand([]any{map[string]any{"code": 2, "meaning": "Failed", "Code": 0}}, "exitCodes"),
+			wantErrs: []string{`commands[0].exitCodes[0].Code: the field name differs from "code" only in letter case`},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run("rejects "+test.name, func(t *testing.T) {
+			data := mutateManifest(t, test.mutate)
+
+			manifest, err := ParseInstalledManifest(data)
+
+			assert.Nil(t, manifest)
+			requireValidationError(t, err, test.wantErrs...)
+		})
+	}
+
+	t.Run("still ignores a key that matches no field in any case", func(t *testing.T) {
+		data := mutateManifest(t, combine(setValue(true, "futureField"), setCommand(true, "futureCommandField")))
+
+		_, err := ParseInstalledManifest(data)
+
+		require.NoError(t, err)
+	})
+}

@@ -21,6 +21,10 @@ import (
 //     the scopes, hosts, files and env lists, is rejected with an error that
 //     names the field and says that the plugin needs a newer auth0 CLI. A
 //     permission this CLI does not understand must never be silently ignored.
+//   - A key that differs from a field this version knows only in letter case,
+//     such as "Interactive" for "interactive", is rejected at every level.
+//     encoding/json matches keys without regard to case, so such a key would
+//     otherwise silently replace the known field.
 //   - Unknown fields anywhere else are ignored. The manifest is decoded without
 //     rejecting unknown fields, encoded again, and the result goes through
 //     ParseManifest, so all of the normal validation still applies to every
@@ -51,7 +55,10 @@ func ParseInstalledManifest(data []byte) (*Manifest, error) {
 		}
 	}
 
-	if problems := unknownPermissionFields(root); len(problems) > 0 {
+	problems := append(unknownPermissionFields(root), caseCollisions("", root, reflect.TypeFor[Manifest]())...)
+	if len(problems) > 0 {
+		slices.Sort(problems)
+
 		return nil, &ValidationError{Errors: problems}
 	}
 
@@ -176,6 +183,58 @@ func unknownPermissionFields(root map[string]any) []string {
 	}
 
 	slices.Sort(problems)
+
+	return problems
+}
+
+// caseCollisions reports every key of value that matches a field of the Go type
+// t only when case is ignored, at every level of the document. A key that
+// matches no field in any case is not reported, so a field that a newer version
+// adds is still ignored. The value is the manifest decoded into generic values,
+// and path is the path of value, which is empty for the manifest root. The
+// problems are not sorted.
+func caseCollisions(path string, value any, t reflect.Type) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	var problems []string
+
+	switch t.Kind() {
+	case reflect.Slice:
+		items, _ := value.([]any)
+		for i, item := range items {
+			problems = append(problems, caseCollisions(fmt.Sprintf("%s[%d]", path, i), item, t.Elem())...)
+		}
+	case reflect.Struct:
+		object, _ := value.(map[string]any)
+		fields := make(map[string]reflect.Type, t.NumField())
+
+		for field := range t.Fields() {
+			if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+				fields[name] = field.Type
+			}
+		}
+
+		for key, item := range object {
+			keyPath := key
+			if path != "" {
+				keyPath = path + "." + key
+			}
+
+			if fieldType, exact := fields[key]; exact {
+				problems = append(problems, caseCollisions(keyPath, item, fieldType)...)
+				continue
+			}
+
+			for name := range fields {
+				if strings.EqualFold(key, name) {
+					problems = append(problems, fmt.Sprintf("%s: the field name differs from %q only in letter case, write it exactly as %q", keyPath, name, name))
+				}
+			}
+		}
+	default:
+	}
 
 	return problems
 }
