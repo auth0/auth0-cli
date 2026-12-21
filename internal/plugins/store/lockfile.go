@@ -84,6 +84,10 @@ type installedVersion struct {
 //
 // It takes no lock, because the file is always replaced by a rename.
 func (s *Store) readLockfile() (*lockfile, error) {
+	if err := s.CheckDir(); err != nil {
+		return nil, err
+	}
+
 	path := filepath.Join(s.Dir, lockfileName)
 
 	data, err := readRegularFile(path, maxLockfileBytes)

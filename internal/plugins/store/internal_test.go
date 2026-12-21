@@ -1,11 +1,14 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +24,15 @@ func SetRenameFile(rename func(oldPath, newPath string) error) (restore func()) 
 	renameFile = rename
 
 	return func() { renameFile = original }
+}
+
+// SetIdleTimeout replaces how long a download may wait for data, and returns a
+// function that puts the original back.
+func SetIdleTimeout(timeout time.Duration) (restore func()) {
+	original := idleTimeout
+	idleTimeout = timeout
+
+	return func() { idleTimeout = original }
 }
 
 // SetCurrentPlatform replaces the platform of this machine, and returns a
@@ -87,12 +99,13 @@ func TestCheckDownloadURL(t *testing.T) {
 }
 
 func TestPluginPath(t *testing.T) {
-	s := &Store{Dir: filepath.Join("home", "plugins")}
+	dir := filepath.Join(t.TempDir(), "plugins")
+	s := &Store{Dir: dir}
 
 	path, err := s.pluginPath("auth0/checkmate")
 
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join("home", "plugins", "store", "auth0", "checkmate"), path)
+	assert.Equal(t, filepath.Join(dir, "store", "auth0", "checkmate"), path)
 
 	// Names that only start like a device name are fine. The names that Windows
 	// reserves are refused by badFileName, which TestBadFileName covers.
@@ -101,6 +114,98 @@ func TestPluginPath(t *testing.T) {
 
 		require.NoError(t, err, id)
 	}
+}
+
+func TestStore_RefusesRelativeDir(t *testing.T) {
+	for _, dir := range []string{"", "plugins", filepath.Join("home", "plugins"), filepath.Join(".", "plugins"), filepath.Join("..", "plugins")} {
+		t.Run("dir "+dir, func(t *testing.T) {
+			s := &Store{Dir: dir}
+
+			assert.ErrorIs(t, s.CheckDir(), ErrRelativeDir)
+
+			_, err := s.pluginPath("auth0/checkmate")
+			assert.ErrorIs(t, err, ErrRelativeDir)
+
+			release, err := s.lock(context.Background())
+			assert.ErrorIs(t, err, ErrRelativeDir)
+			assert.Nil(t, release)
+
+			_, err = s.readLockfile()
+			assert.ErrorIs(t, err, ErrRelativeDir, "reading the lockfile is refused too")
+			assert.NotErrorIs(t, err, ErrLockfileDamaged)
+		})
+	}
+
+	t.Run("an absolute dir is fine", func(t *testing.T) {
+		assert.NoError(t, (&Store{Dir: t.TempDir()}).CheckDir())
+	})
+}
+
+func TestReadRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) string {
+		path := filepath.Join(dir, name)
+
+		require.NoError(t, os.WriteFile(path, []byte(content), mode))
+		require.NoError(t, os.Chmod(path, mode))
+
+		return path
+	}
+
+	t.Run("a file within the limit", func(t *testing.T) {
+		data, err := readRegularFile(write("ok.json", "{}", 0o600), 10)
+
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(data))
+	})
+
+	t.Run("a missing file is an error of the system", func(t *testing.T) {
+		_, err := readRegularFile(filepath.Join(dir, "missing.json"), 10)
+
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("a file over the limit names the path", func(t *testing.T) {
+		path := write("big.json", "0123456789ab", 0o600)
+
+		_, err := readRegularFile(path, 10)
+
+		require.ErrorIs(t, err, plugins.ErrTooLarge)
+		assert.Contains(t, err.Error(), path)
+	})
+
+	t.Run("a directory is not a regular file", func(t *testing.T) {
+		_, err := readRegularFile(dir, 10)
+
+		assert.Error(t, err)
+	})
+
+	t.Run("a link is not a regular file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a link needs a privilege on Windows")
+		}
+
+		link := filepath.Join(dir, "link.json")
+		require.NoError(t, os.Symlink(write("target.json", "{}", 0o600), link))
+
+		_, err := readRegularFile(link, 10)
+
+		require.ErrorIs(t, err, errNotRegular)
+		assert.Contains(t, err.Error(), link+" is not a regular file")
+	})
+
+	t.Run("a file that other users can write to names the path", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows has no permission bits for other users")
+		}
+
+		path := write("open.json", "{}", 0o666)
+
+		_, err := readRegularFile(path, 10)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), path+" is writable by other users")
+	})
 }
 
 func TestBadFileName(t *testing.T) {

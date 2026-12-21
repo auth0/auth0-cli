@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,7 +124,14 @@ func (s *Store) lookup(id string) (*entry, error) {
 // maxManifestBytes whose hash is the one recorded at install time, that parses
 // and is for this plugin and this version.
 func (s *Store) readManifest(id string, e *entry, version string) (*plugins.Manifest, error) {
-	data, err := readRegularFile(filepath.Join(s.versionPath(id, version), manifestFileName), maxManifestBytes)
+	return s.readManifestIn(id, e, version, s.versionPath(id, version))
+}
+
+// readManifestIn is readManifest for a plugin.json in dir, which holds the files
+// of the version: the directory of the version, or the one that an install moved
+// aside.
+func (s *Store) readManifestIn(id string, e *entry, version, dir string) (*plugins.Manifest, error) {
+	data, err := readRegularFile(filepath.Join(dir, manifestFileName), maxManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -169,8 +177,13 @@ func (s *Store) Manifest(id string) (*plugins.Manifest, error) {
 // verifyVersion is Verify for one version of an entry that came out of a
 // validated lockfile.
 func (s *Store) verifyVersion(id string, e *entry, version string) (Verified, error) {
+	return s.verifyIn(id, e, version, s.versionPath(id, version))
+}
+
+// verifyIn is verifyVersion for the files of the version in dir, which is the
+// directory of the version or the one that an install moved aside, next to it.
+func (s *Store) verifyIn(id string, e *entry, version, dir string) (Verified, error) {
 	installed := e.Versions[version]
-	dir := s.versionPath(id, version)
 
 	fail := func(format string, args ...any) (Verified, error) {
 		return Verified{}, &VerificationError{ID: id, Reason: fmt.Sprintf(format, args...)}
@@ -212,7 +225,16 @@ func (s *Store) verifyVersion(id string, e *entry, version string) (Verified, er
 		return fail("the hash of %s changed", installed.Bin)
 	}
 
-	manifest, err := s.readManifest(id, e, version)
+	// The shared reader only counts the hard links of a file on Unix, so the count
+	// is also taken here, where it decides whether the plugin may run, for Windows.
+	manifestFile, err := openRegular(manifestPath)
+	if err != nil {
+		return fail("%v", err)
+	}
+
+	_ = manifestFile.Close()
+
+	manifest, err := s.readManifestIn(id, e, version, dir)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -308,18 +330,28 @@ func hashFile(path string) (string, error) {
 }
 
 // readRegularFile reads a regular file that is not a link, which is at most
-// limit bytes.
+// limit bytes, that other users cannot write to and, on Unix, that has no other
+// hard link. The errors name the path, as
+// plugins.ReadRegularFile leaves that to the caller.
 func readRegularFile(path string, limit int64) ([]byte, error) {
-	file, err := openRegular(path)
-	if err != nil {
+	data, err := plugins.ReadRegularFile(path, plugins.ReadOptions{MaxBytes: limit, RejectWritableByOthers: true, RejectHardLinks: true})
+
+	var pathErr *fs.PathError
+
+	switch {
+	case err == nil:
+		return data, nil
+	case errors.As(err, &pathErr):
+		// An error of the system names the path already, and a missing file is
+		// still found with errors.Is(err, fs.ErrNotExist).
 		return nil, err
-	}
-	defer file.Close()
-
-	data, err := plugins.ReadCapped(file, limit)
-	if err != nil {
+	case errors.Is(err, plugins.ErrNotRegular):
+		return nil, fmt.Errorf("%s %w", path, errNotRegular)
+	case errors.Is(err, plugins.ErrHardLinked):
+		return nil, fmt.Errorf("%s %w", path, err)
+	case errors.Is(err, plugins.ErrTooLarge):
 		return nil, fmt.Errorf("%s: %w", path, err)
+	default:
+		return nil, fmt.Errorf("%s is %w", path, err)
 	}
-
-	return data, nil
 }

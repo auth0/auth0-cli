@@ -21,6 +21,7 @@ type route struct {
 	found     bool
 	status    int
 	truncated bool
+	stalled   bool
 	redirect  string
 	requests  int
 }
@@ -122,6 +123,13 @@ func (s *Server) Truncate(path string) {
 	s.update(path, func(r *route) { r.truncated = true })
 }
 
+// Stall makes the request path announce its whole body but send only the first
+// half, and then keep the connection open without sending anything until the
+// client gives up.
+func (s *Server) Stall(path string) {
+	s.update(path, func(r *route) { r.stalled = true })
+}
+
 // Redirect makes the request path redirect to location.
 func (s *Server) Redirect(path, location string) {
 	s.update(path, func(r *route) { r.redirect = location })
@@ -192,6 +200,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(answer.body)))
 		_, _ = w.Write(answer.body[:len(answer.body)/2])
 		panic(http.ErrAbortHandler)
+	case answer.stalled:
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer.body)))
+		_, _ = w.Write(answer.body[:len(answer.body)/2])
+
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
+		<-r.Context().Done()
 	default:
 		_, _ = w.Write(answer.body)
 	}

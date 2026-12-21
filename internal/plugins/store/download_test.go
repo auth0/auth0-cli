@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,6 +132,73 @@ func TestDownload_FollowsRedirectsBetweenAllowedHosts(t *testing.T) {
 	f.install(index, "")
 
 	assert.Equal(t, 1, f.server.Requests("/release-asset/2"))
+}
+
+// slowTransport delivers the body of a response in small pieces, with a pause
+// before each.
+type slowTransport struct {
+	inner http.RoundTripper
+	pause time.Duration
+}
+
+func (s slowTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := s.inner.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+
+	response.Body = slowBody{ReadCloser: response.Body, pause: s.pause}
+
+	return response, nil
+}
+
+type slowBody struct {
+	io.ReadCloser
+	pause time.Duration
+}
+
+func (s slowBody) Read(p []byte) (int, error) {
+	time.Sleep(s.pause)
+
+	return s.ReadCloser.Read(p[:min(len(p), 64)])
+}
+
+func TestDownload_StalledBody(t *testing.T) {
+	t.Run("a body that stops arriving fails the download and frees the lock", func(t *testing.T) {
+		defer store.SetIdleTimeout(200 * time.Millisecond)()
+
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"), f.release("2.0.0"))
+		f.server.Stall(artifactPath("1.0.0"))
+
+		start := time.Now()
+		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+
+		require.ErrorIs(t, err, store.ErrDownloadFailed)
+		assert.Contains(t, err.Error(), "the server stopped sending data")
+		assert.Less(t, time.Since(start), 10*time.Second, "the download ended without waiting for the caller to cancel it")
+		f.assertNothingInstalled(t)
+
+		_, err = f.otherProcess().Install(t.Context(), index, testID, "2.0.0", store.Options{})
+		assert.NoError(t, err, "another process can take the lock")
+	})
+
+	t.Run("a body that keeps arriving slowly is not cut off", func(t *testing.T) {
+		defer store.SetIdleTimeout(400 * time.Millisecond)()
+
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+
+		client := f.server.AnyHostClient()
+		client.Transport = slowTransport{inner: client.Transport, pause: 150 * time.Millisecond}
+		f.store.HTTP = client
+
+		start := time.Now()
+		_, err := f.store.Install(t.Context(), index, testID, "", store.Options{})
+
+		require.NoError(t, err)
+		assert.Greater(t, time.Since(start), 400*time.Millisecond, "the download took longer than the idle timeout, in total")
+	})
 }
 
 func TestDownload_StopsReadingAtTheListedSize(t *testing.T) {

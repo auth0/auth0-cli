@@ -284,6 +284,85 @@ func TestInstall_RemovesDirectoriesAnInterruptedInstallMovedAside(t *testing.T) 
 	assert.Equal(t, []string{"1.0.0"}, f.installedVersions())
 }
 
+func TestInstall_RecoversWhenAnInstallEndedAfterMovingTheNewDirectoryIn(t *testing.T) {
+	// Crash simulates the process ending when the lockfile is replaced: with
+	// commit, it ends after the new lockfile is in place, and without, before.
+	crash := func(t *testing.T, f *fixture, index *registry.Index, commit bool) {
+		t.Helper()
+
+		restore := store.SetRenameFile(func(oldPath, newPath string) error {
+			if filepath.Base(newPath) != "plugins.lock.json" {
+				return os.Rename(oldPath, newPath)
+			}
+
+			if commit {
+				require.NoError(t, os.Rename(oldPath, newPath))
+			}
+
+			panic("the process ended")
+		})
+		defer restore()
+
+		require.PanicsWithValue(t, "the process ended", func() {
+			_, _ = f.store.Install(context.Background(), index, testID, "1.0.0", store.Options{})
+		})
+	}
+
+	aside := func(f *fixture) string {
+		return filepath.Join(filepath.Dir(f.versionDir("1.0.0")), ".aside-1.0.0")
+	}
+
+	t.Run("the lockfile was not written, so the copy that was set aside comes back", func(t *testing.T) {
+		f := newFixture(t)
+		original := f.index(f.release("1.0.0"))
+		f.install(original, "1.0.0")
+
+		oldBinary, err := os.ReadFile(filepath.Join(f.versionDir("1.0.0"), testBin))
+		require.NoError(t, err)
+
+		crash(t, f, f.index(f.release("1.0.0", otherBuild)), false)
+
+		require.DirExists(t, aside(f), "the copy that the lockfile lists is aside")
+		require.DirExists(t, f.versionDir("1.0.0"), "and the new directory that it does not list is in place")
+
+		result := f.install(original, "1.0.0")
+
+		assert.Equal(t, store.ActionUnchanged, result.Action)
+		assert.Equal(t, 2, f.requests("1.0.0"), "the copy that comes back is reused, nothing is downloaded")
+
+		verified, err := f.store.Verify(testID)
+		require.NoError(t, err)
+
+		binary, err := os.ReadFile(verified.Bin)
+		require.NoError(t, err)
+		assert.Equal(t, string(oldBinary), string(binary))
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+	})
+
+	t.Run("the lockfile was written, so the copy that was set aside is deleted", func(t *testing.T) {
+		f := newFixture(t)
+		f.install(f.index(f.release("1.0.0")), "1.0.0")
+
+		republished := f.index(f.release("1.0.0", otherBuild))
+		crash(t, f, republished, true)
+
+		require.DirExists(t, aside(f))
+
+		result := f.install(republished, "1.0.0")
+
+		assert.Equal(t, store.ActionUnchanged, result.Action)
+		assert.Equal(t, 2, f.requests("1.0.0"), "the new directory is reused, nothing is downloaded")
+
+		verified, err := f.store.Verify(testID)
+		require.NoError(t, err)
+
+		binary, err := os.ReadFile(verified.Bin)
+		require.NoError(t, err)
+		assert.Equal(t, string(otherBinary), string(binary))
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+	})
+}
+
 func TestInstall_PutsBackAVersionAnInterruptedInstallLeftOnlyAside(t *testing.T) {
 	aside := func(f *fixture, version string) string {
 		return filepath.Join(filepath.Dir(f.versionDir(version)), ".aside-"+version)
@@ -337,6 +416,100 @@ func TestInstall_PutsBackAVersionAnInterruptedInstallLeftOnlyAside(t *testing.T)
 		assert.True(t, os.SameFile(before, after), "the version directory was not replaced")
 		assert.Equal(t, 1, f.requests("1.0.0"), "the copy that was in place is reused")
 		assert.Equal(t, []string{"1.0.0"}, f.installedVersions())
+
+		_, err = f.store.Verify(testID)
+		require.NoError(t, err)
+	})
+}
+
+// copyVersionDir copies the files of a version directory to dst, with their modes.
+func copyVersionDir(t *testing.T, src, dst string) {
+	t.Helper()
+
+	require.NoError(t, os.Mkdir(dst, 0o700))
+
+	entries, err := os.ReadDir(src)
+	require.NoError(t, err)
+
+	for _, entry := range entries {
+		info, err := entry.Info()
+		require.NoError(t, err)
+
+		data, err := os.ReadFile(filepath.Join(src, entry.Name()))
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(dst, entry.Name()), data, info.Mode().Perm()))
+		require.NoError(t, os.Chmod(filepath.Join(dst, entry.Name()), info.Mode().Perm()))
+	}
+}
+
+// A version directory can fail verification for a reason that has nothing to do
+// with a crash, so the copy that was set aside only replaces it when that copy is
+// the one that verifies.
+func TestInstall_OnlySwapsAnAsideCopyThatVerifies(t *testing.T) {
+	skipOnWindows(t)
+
+	aside := func(f *fixture) string {
+		return filepath.Join(filepath.Dir(f.versionDir("1.0.0")), ".aside-1.0.0")
+	}
+
+	t.Run("neither copy verifies, so both are left alone", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+
+		// The directory is writable by its group in both places.
+		require.NoError(t, os.Chmod(f.versionDir("1.0.0"), 0o770))
+		require.NoError(t, os.Chmod(aside(f), 0o770))
+
+		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+		require.Error(t, err, "the problem is left to the install")
+
+		for _, dir := range []string{f.versionDir("1.0.0"), aside(f)} {
+			assert.DirExists(t, dir, "nothing is deleted")
+			assert.FileExists(t, filepath.Join(dir, testBin))
+			assert.FileExists(t, filepath.Join(dir, "plugin.json"))
+		}
+	})
+
+	t.Run("the copy in place fails and the aside copy does not verify either", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+
+		// A hard link makes the copy in place unsafe, and the aside copy has a changed binary.
+		require.NoError(t, os.Link(filepath.Join(f.versionDir("1.0.0"), testBin), filepath.Join(t.TempDir(), "linked")))
+		require.NoError(t, os.WriteFile(filepath.Join(aside(f), testBin), []byte("changed"), 0o755))
+
+		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+		require.Error(t, err)
+
+		changed, err := os.ReadFile(filepath.Join(aside(f), testBin))
+		require.NoError(t, err)
+		assert.Equal(t, "changed", string(changed), "the aside copy was not replaced or deleted")
+		assert.FileExists(t, filepath.Join(f.versionDir("1.0.0"), testBin), "the copy in place was not deleted")
+	})
+
+	t.Run("the copy in place fails and the aside copy verifies, so the aside copy comes back", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+		require.NoError(t, os.WriteFile(filepath.Join(f.versionDir("1.0.0"), testBin), []byte("changed"), 0o755))
+
+		_, err := f.store.Verify(testID)
+		require.Error(t, err)
+
+		result := f.install(index, "1.0.0")
+
+		assert.Equal(t, store.ActionUnchanged, result.Action)
+		assert.Equal(t, 1, f.requests("1.0.0"), "the copy that comes back is reused, nothing is downloaded")
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
 
 		_, err = f.store.Verify(testID)
 		require.NoError(t, err)

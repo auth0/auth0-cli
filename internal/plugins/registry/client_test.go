@@ -35,9 +35,9 @@ func TestClient_Refresh_Valid(t *testing.T) {
 
 	t.Run("stores the metadata, the index and the state", func(t *testing.T) {
 		files := f.cache()
-		assert.Len(t, files, 6)
+		assert.Len(t, files, 5)
 		assert.Equal(t, string(f.builder().Build()), files["index.json"])
-		assert.Equal(t, string(f.repo.Root()), files["metadata/root.json"])
+		assert.NotContains(t, files, "metadata/root.json", "nothing reads the latest root from there, the roots directory has the chain")
 		assert.Equal(t, string(f.repo.File("timestamp.json")), files["metadata/timestamp.json"])
 		assert.Equal(t, string(f.repo.File("1.snapshot.json")), files["metadata/snapshot.json"])
 		assert.Equal(t, string(f.repo.File("1.targets.json")), files["metadata/targets.json"])
@@ -530,6 +530,199 @@ func TestClient_Versions(t *testing.T) {
 	})
 }
 
+func TestClient_Versions_KeepsTheFileOfARefInTheCache(t *testing.T) {
+	refPlugin := func() registry.Plugin {
+		return registrytest.NewPlugin(testPluginID, registrytest.NewVersion("1.0.0"), registrytest.NewVersion("2.0.0"))
+	}
+
+	refreshed := func(t *testing.T) (*fixture, *registry.Client, registry.Plugin) {
+		t.Helper()
+
+		f := newFixture(t)
+		f.publish(registrytest.NewIndexBuilder().AddRefPlugin(refPlugin()))
+
+		client := f.client()
+		index, err := client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		plugin, found := index.FindPlugin(testPluginID)
+		require.True(t, found)
+		require.NotNil(t, plugin.Ref)
+
+		return f, client, plugin
+	}
+
+	t.Run("reads the file from the cache the second time", func(t *testing.T) {
+		f, client, plugin := refreshed(t)
+		name := "refs/" + plugin.Ref.SHA256 + ".json"
+
+		first, err := client.Versions(context.Background(), plugin)
+		require.NoError(t, err)
+		assert.Equal(t, 1, f.server.Requests("/plugins/checkmate.json"))
+		assert.Contains(t, f.cache(), name)
+
+		info, err := os.Stat(filepath.Join(f.dir, "refs", plugin.Ref.SHA256+".json"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+		f.server.Fail("/plugins/checkmate.json", http.StatusInternalServerError)
+
+		second, err := client.Versions(context.Background(), plugin)
+
+		require.NoError(t, err, "the file does not have to be downloaded again")
+		assert.Equal(t, first, second)
+		assert.Equal(t, 1, f.server.Requests("/plugins/checkmate.json"))
+	})
+
+	t.Run("downloads the file again when the cached one does not have the pinned hash", func(t *testing.T) {
+		f, client, plugin := refreshed(t)
+		name := "refs/" + plugin.Ref.SHA256 + ".json"
+
+		_, err := client.Versions(context.Background(), plugin)
+		require.NoError(t, err)
+
+		good := f.readCache(name)
+		f.writeCache(name, []byte(`{"versions":[]}`))
+
+		versions, err := client.Versions(context.Background(), plugin)
+
+		require.NoError(t, err)
+		assert.Len(t, versions, 2)
+		assert.Equal(t, 2, f.server.Requests("/plugins/checkmate.json"))
+		assert.Equal(t, string(good), string(f.readCache(name)), "the damaged file is replaced")
+	})
+
+	t.Run("does not keep a file that does not have the pinned hash", func(t *testing.T) {
+		f, client, plugin := refreshed(t)
+		f.server.Set("/plugins/checkmate.json", []byte(`{"versions":[]}`))
+
+		_, err := client.Versions(context.Background(), plugin)
+
+		require.ErrorIs(t, err, registry.ErrHashMismatch)
+		assert.NotContains(t, f.cache(), "refs/"+plugin.Ref.SHA256+".json")
+	})
+
+	t.Run("does not keep a file that is not valid", func(t *testing.T) {
+		f := newFixture(t)
+		file := []byte(`{"versions":[]}`)
+
+		plugin := refPlugin()
+		plugin.Versions = nil
+		plugin.Ref = &registry.Ref{Path: "plugins/checkmate.json", SHA256: registrytest.SHA256Hex(file)}
+		f.publish(registrytest.NewIndexBuilder().AddPlugin(plugin))
+		f.server.Set("/plugins/checkmate.json", file)
+
+		client := f.client()
+		index, err := client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		loaded, _ := index.FindPlugin(testPluginID)
+		_, err = client.Versions(context.Background(), loaded)
+
+		require.ErrorIs(t, err, registry.ErrInvalidIndex)
+		assert.NotContains(t, f.cache(), "refs/"+plugin.Ref.SHA256+".json")
+	})
+
+	t.Run("removes the files of refs that the index no longer lists on the next refresh", func(t *testing.T) {
+		f, client, plugin := refreshed(t)
+
+		_, err := client.Versions(context.Background(), plugin)
+		require.NoError(t, err)
+		require.Contains(t, f.cache(), "refs/"+plugin.Ref.SHA256+".json")
+
+		f.writeCache("refs/notes.json", []byte("{}"))
+		f.publish(f.builder().SetVersion(2))
+
+		_, err = client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		files := f.cache()
+		assert.NotContains(t, files, "refs/"+plugin.Ref.SHA256+".json")
+		assert.Contains(t, files, "refs/notes.json", "only files that are named after a hash are removed")
+	})
+
+	t.Run("keeps the file of a ref that the index still lists on the next refresh", func(t *testing.T) {
+		f, client, plugin := refreshed(t)
+
+		_, err := client.Versions(context.Background(), plugin)
+		require.NoError(t, err)
+
+		builder := registrytest.NewIndexBuilder().SetVersion(2).AddRefPlugin(refPlugin())
+		f.publish(builder)
+
+		_, err = client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		assert.Contains(t, f.cache(), "refs/"+plugin.Ref.SHA256+".json")
+	})
+}
+
+func TestClient_Refresh_RejectsIDsOfAnotherRegistry(t *testing.T) {
+	tests := []struct {
+		name    string
+		builder func(f *fixture) *registrytest.IndexBuilder
+		wantErr string
+	}{
+		{
+			name: "a plugin",
+			builder: func(*fixture) *registrytest.IndexBuilder {
+				return registrytest.NewIndexBuilder().AddPlugin(registrytest.NewPlugin("evil/checkmate", registrytest.NewVersion("1.0.0")))
+			},
+			wantErr: `plugins[0].id: "evil/checkmate" is in the registry "evil", but the index comes from the registry "auth0"`,
+		},
+		{
+			name: "a plugin after one that is fine",
+			builder: func(f *fixture) *registrytest.IndexBuilder {
+				return f.builder().AddPlugin(registrytest.NewPlugin("evil/other", registrytest.NewVersion("1.0.0")))
+			},
+			wantErr: `plugins[1].id: "evil/other"`,
+		},
+		{
+			name: "a revocation",
+			builder: func(f *fixture) *registrytest.IndexBuilder {
+				return f.builder().Revoke("evil/checkmate", "1.0.0", "revoked")
+			},
+			wantErr: `revoked[0].id: "evil/checkmate"`,
+		},
+		{
+			name: "a deprecation",
+			builder: func(f *fixture) *registrytest.IndexBuilder {
+				return f.builder().Deprecate(registry.Deprecation{ID: "evil/checkmate", Message: "gone"})
+			},
+			wantErr: `deprecated[0].id: "evil/checkmate"`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.publish(test.builder(f))
+
+			_, err := f.client().Refresh(context.Background())
+
+			require.ErrorIs(t, err, registry.ErrInvalidIndex)
+			assert.Contains(t, err.Error(), test.wantErr)
+			assert.Empty(t, f.cache(), "nothing is stored")
+		})
+	}
+
+	t.Run("a cached index is judged against the registry of the client", func(t *testing.T) {
+		f := newFixture(t)
+		client := f.client()
+
+		_, err := client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		other := f.client()
+		other.Registry.Name = "other"
+
+		_, _, err = other.Load(t.Context())
+
+		require.ErrorIs(t, err, registry.ErrInvalidIndex)
+		assert.Contains(t, err.Error(), `"auth0/checkmate" is in the registry "auth0", but the index comes from the registry "other"`)
+	})
+}
+
 func TestClient_Refresh_Limits(t *testing.T) {
 	t.Run("rejects a signed index that is too big without downloading it", func(t *testing.T) {
 		f := newFixture(t)
@@ -594,6 +787,7 @@ func TestClient_Refresh_HTTPFailures(t *testing.T) {
 	}{
 		{name: "a timestamp that is not found", path: staticPath("/timestamp.json"), status: http.StatusNotFound, wantErr: "404 Not Found"},
 		{name: "a timestamp that fails", path: staticPath("/timestamp.json"), status: http.StatusInternalServerError, wantErr: "500 Internal Server Error"},
+		{name: "a timestamp that is forbidden", path: staticPath("/timestamp.json"), status: http.StatusForbidden, wantErr: "403 Forbidden"},
 		{name: "a snapshot that is not found", path: staticPath("/1.snapshot.json"), status: http.StatusNotFound, wantErr: "404 Not Found"},
 		{name: "targets metadata that fails", path: staticPath("/1.targets.json"), status: http.StatusBadGateway, wantErr: "502 Bad Gateway"},
 		{name: "an index that is not found", path: indexPath, status: http.StatusNotFound, wantErr: "404 Not Found"},
@@ -863,6 +1057,10 @@ func TestClient_Status(t *testing.T) {
 		{name: "past a short check interval", policy: registry.Policy{CheckIntervalHours: 1}, age: 90 * time.Minute, wantStale: true, wantRunnable: true, wantWarning: "1 hour ago"},
 		{name: "within a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 47 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "47 hours ago"},
 		{name: "past a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 49 * time.Hour, wantStale: true, wantWarning: "installed plugins cannot run"},
+		{name: "a refresh a little in the future", age: -time.Minute, wantRunnable: true},
+		{name: "a refresh exactly at the clock skew", age: -5 * time.Minute, wantRunnable: true},
+		{name: "a refresh past the clock skew in the future", age: -5*time.Minute - time.Second, wantStale: true, wantRunnable: true, wantWarning: "has not come yet"},
+		{name: "a refresh far in the future", age: -30 * 24 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "has not come yet"},
 	}
 
 	for _, test := range tests {
