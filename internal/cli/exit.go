@@ -162,6 +162,39 @@ func (e pluginError) ErrorDetails() json.RawMessage {
 	return details
 }
 
+// pluginNotInstalledError is the failure of a command that is not a command of
+// the CLI but is the name of a plugin in the registry. It tells how to install the
+// plugin. It classifies as "not_found", with the reason "plugin_not_installed",
+// and carries the plugin and the install command in the envelope's "details".
+type pluginNotInstalledError struct {
+	// The ID of the plugin, such as auth0/checkmate, the part of it that is typed
+	// as a command, and the command that installs it.
+	id      string
+	name    string
+	command string
+}
+
+// installCommand is the command that installs the plugin.
+func (e pluginNotInstalledError) installCommand() string {
+	return e.command
+}
+
+func (e pluginNotInstalledError) Error() string {
+	return fmt.Sprintf("Plugin %q is available. Install it with: %s", e.name, e.installCommand())
+}
+
+func (e pluginNotInstalledError) ErrorDetails() json.RawMessage {
+	details, err := json.Marshal(struct {
+		PluginID       string `json:"pluginId"`
+		InstallCommand string `json:"installCommand"`
+	}{e.id, e.installCommand()})
+	if err != nil {
+		return nil
+	}
+
+	return details
+}
+
 // errorClass returns a stable, machine-readable classification for an error. It
 // is the single source of truth shared by exit-code mapping, the JSON error
 // envelope, and analytics tracking.
@@ -188,6 +221,11 @@ func errorClass(err error) string {
 	var pluginErr pluginError
 	if errors.As(err, &pluginErr) {
 		return "plugin"
+	}
+
+	var notInstalledErr pluginNotInstalledError
+	if errors.As(err, &notInstalledErr) {
+		return "not_found"
 	}
 
 	if errors.Is(err, config.ErrInvalidToken) ||
@@ -277,6 +315,11 @@ func errorReason(err error) string {
 	var pluginErr pluginError
 	if errors.As(err, &pluginErr) {
 		return pluginErr.reason
+	}
+
+	var notInstalledErr pluginNotInstalledError
+	if errors.As(err, &notInstalledErr) {
+		return "plugin_not_installed"
 	}
 
 	if status, ok := managementHTTPStatus(err); ok {
