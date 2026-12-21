@@ -361,6 +361,7 @@ func TestParseIndex_Invalid(t *testing.T) {
 			wantErrs: []string{"deprecated[0].replacement:", "device name on Windows"},
 		},
 		{name: "a version that is not semver", mutate: setValue("1.0", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
+		{name: "a core number of 20 digits", mutate: setValue("1.0.18446744073709551616", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a prerelease version in uppercase", mutate: setValue("1.0.0-BETA.1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a prerelease version with a leading zero identifier", mutate: setValue("1.0.0-beta.01", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},
 		{name: "a prerelease version with an empty identifier", mutate: setValue("1.0.0-beta..1", versionPath("version")...), wantErrs: []string{"plugins[0].versions[0].version:"}},

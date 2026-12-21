@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/auth0/auth0-cli/internal/plugins/devlink"
 	"github.com/auth0/auth0-cli/internal/plugins/registry"
 	"github.com/auth0/auth0-cli/internal/plugins/registry/registrytest"
 )
@@ -415,5 +416,47 @@ func TestPickers_NeedATerminal(t *testing.T) {
 				assert.Equal(t, before, p.installedIDs())
 			})
 		}
+	}
+}
+
+func TestWithLinkedChoices(t *testing.T) {
+	choices := []pluginChoice{
+		{label: "auth0/checkmate  1.0.0", id: "auth0/checkmate"},
+		{label: "auth0/other  2.0.0", id: "auth0/other"},
+	}
+
+	links := map[string]devlink.Link{
+		"auth0/checkmate": {},
+		"auth0/zeta":      {},
+		"auth0/alpha":     {},
+	}
+
+	got := withLinkedChoices(choices, links)
+
+	require.Len(t, got, 4)
+	assert.Equal(t, "auth0/checkmate  1.0.0  (linked)", got[0].label, "a listed plugin that is linked is marked")
+	assert.Equal(t, "auth0/other  2.0.0", got[1].label)
+	assert.Equal(t, "auth0/alpha  (linked)", got[2].label, "a linked plugin that the registry does not list is added, by ID")
+	assert.Equal(t, "auth0/alpha", got[2].id)
+	assert.Equal(t, "auth0/zeta", got[3].id)
+
+	assert.Empty(t, withLinkedChoices(nil, nil), "nothing linked adds nothing")
+	assert.Len(t, withLinkedChoices([]pluginChoice{{label: "a", id: "auth0/a"}}, nil), 1)
+}
+
+func TestPickers_ReportAServiceError(t *testing.T) {
+	for _, command := range []string{"install", "info", "update", "uninstall"} {
+		t.Run(command, func(t *testing.T) {
+			p := newPickerEnv(t)
+			p.Terminal = false
+
+			broken := errors.New("the plugin directory cannot be used")
+			p.cli.plugins = func() (*pluginService, error) { return nil, broken }
+
+			err := p.run("plugin", command)
+
+			require.ErrorIs(t, err, broken, "the error of the service is not hidden behind a missing name")
+			assert.Empty(t, p.offered)
+		})
 	}
 }
