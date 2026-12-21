@@ -1,0 +1,75 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"example.com/__PLUGIN_NAME__/plugin"
+)
+
+func TestRegisterRejectsADuplicate(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Register accepted a second command with the same name")
+		}
+	}()
+
+	Register(Command{Name: "__COMMAND__"})
+}
+
+func TestFindMatchesTheWordsOfAName(t *testing.T) {
+	saved := registered
+
+	t.Cleanup(func() { registered = saved })
+
+	// A command whose name starts the name of another must not take its place.
+	registered = append(slices.Clone(registered), Command{Name: "report"})
+
+	command, rest, err := find([]string{"report", "show", "--client-id", "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if command.Name != "report show" || !slices.Equal(rest, []string{"--client-id", "x"}) {
+		t.Errorf("find = %q with %q left, want \"report show\" with the flag left", command.Name, rest)
+	}
+
+	command, rest, err = find([]string{"report", "--now"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if command.Name != "report" || !slices.Equal(rest, []string{"--now"}) {
+		t.Errorf("find = %q with %q left, want \"report\" with the flag left", command.Name, rest)
+	}
+}
+
+func TestRun(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		wantOut  string
+	}{
+		{name: "version", args: []string{"--version"}, wantOut: plugin.Name + " " + plugin.Version + "\n"},
+		{name: "unknown command", args: []string{"no-such-command"}, wantCode: plugin.ExitUsage},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+
+			code := Run(context.Background(), tt.args, &plugin.Output{Stdout: &stdout, Stderr: &stderr})
+			if code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+
+			if !strings.Contains(stdout.String(), tt.wantOut) {
+				t.Errorf("stdout = %q, want it to contain %q", stdout.String(), tt.wantOut)
+			}
+		})
+	}
+}
