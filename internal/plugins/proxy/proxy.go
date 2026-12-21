@@ -53,13 +53,22 @@ const (
 	// The refreshes are how often the proxy asks the token source for a new
 	// token in one run.
 	maxRefreshes = 3
+
+	// The long run refresh interval is the least time between the start of one
+	// refresh and the start of the next in a long run, which has no cap on the
+	// count of refreshes.
+	longRunRefreshInterval = time.Minute
+
+	// The failed renewals are how many renewals in a row may fail in a long run
+	// before the plugin gets session_expired instead of a request to retry.
+	maxFailedRenewals = 5
 )
 
 // requestHeaders are the headers of a request that are forwarded. Every other
 // header is dropped, which removes method override headers, cookies, forwarded
 // addresses, the Authorization header of the plugin, and the stripped header,
 // which only goes from the proxy to the plugin.
-var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Auth0-Client"}
+var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Auth0-Client", "Idempotency-Key"}
 
 // droppedResponseHeaders are the headers of a response that are never passed on.
 // Content-Length and Content-Encoding are replaced because the body is rewritten.
@@ -114,6 +123,13 @@ type Config struct {
 	// Transport reaches the tenant. It is meant for tests. A nil Transport is a
 	// copy of the default transport that only speaks HTTP/1.1.
 	Transport http.RoundTripper
+
+	// LongRun is true for a command that may run with no time limit. The proxy
+	// then has no cap on how many times it refreshes the token in the run, and
+	// refreshes at most once in longRunRefreshInterval instead, so that a tenant
+	// that keeps answering 401 is still not hammered. Otherwise the proxy
+	// refreshes at most maxRefreshes times in the run.
+	LongRun bool
 }
 
 // Proxy is a running proxy. Stop it with Close.
@@ -152,6 +168,22 @@ type Proxy struct {
 	// It is never held while waiting for the token source.
 	refreshMu sync.Mutex
 	refreshes int
+
+	// The long run flag is set for a command with no time limit, and the last
+	// refresh is when the latest refresh started. They only matter in a long run.
+	longRun     bool
+	lastRefresh time.Time
+
+	// The relogin flag is set once the token source said that the session cannot
+	// be renewed without the user, and then every rejected call gets
+	// session_expired at once. The failed renewals count the renewals in a row that
+	// failed in a long run, so that a failure that never passes, such as a deleted
+	// client, ends in session_expired and not in retries for days.
+	reloginNeeded  bool
+	failedRenewals int
+
+	// The now function is the clock of the long run interval, which tests replace.
+	now func() time.Time
 
 	// The refresh in flight is the one call to Refresh that has not returned, or
 	// nil. The proxy keeps at most one, so that a source that hangs is not asked
@@ -221,6 +253,8 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		transport: cfg.Transport,
 		slots:     make(chan struct{}, maxInFlight),
 		timeout:   upstreamTimeout,
+		longRun:   cfg.LongRun,
+		now:       time.Now,
 		secret:    secret,
 		addr:      listener.Addr().String(),
 		dir:       dir,
@@ -561,6 +595,35 @@ func sessionExpired() *rejection {
 		"Your Auth0 session has expired or was rejected. Run `auth0 login` and try again.")
 }
 
+// renewalMayPass reports whether a failed renewal in a long run is worth trying
+// again: it is not one that needs the user, and fewer than maxFailedRenewals in
+// a row have failed.
+func (p *Proxy) renewalMayPass(err error) bool {
+	if errors.Is(err, ErrReloginRequired) {
+		return false
+	}
+
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+
+	return !p.reloginNeeded && p.failedRenewals < maxFailedRenewals
+}
+
+// renewalPending is what the plugin gets in a long run when the token was
+// rejected and could not be renewed right now: it was renewed too recently, or
+// the renewal failed in a way that may pass. The session may be fine, so the
+// answer is one that a plugin retries, with the wait in Retry-After rounded up to
+// whole seconds.
+func renewalPending(wait time.Duration) *rejection {
+	seconds := max(int((wait+time.Second-1)/time.Second), 1)
+
+	rej := reject(http.StatusServiceUnavailable, codeUpstreamFailed,
+		fmt.Sprintf("Your Auth0 session could not be renewed right now. Try again in %d seconds.", seconds))
+	rej.header = http.Header{"Retry-After": []string{strconv.Itoa(seconds)}}
+
+	return rej
+}
+
 // call sends the request with the token of the session. When the tenant answers
 // 401 it asks for a new token once and sends the request again once. A second 401
 // is not tried again.
@@ -576,6 +639,19 @@ func (p *Proxy) call(ctx context.Context, request outgoing) (upstreamResponse, *
 	}
 
 	renewed, err := p.refresh(ctx, token)
+
+	var throttled *refreshThrottledError
+
+	switch {
+	case errors.As(err, &throttled):
+		return upstreamResponse{}, renewalPending(throttled.wait)
+	case err != nil && p.longRun && p.renewalMayPass(err):
+		// A run with no time limit may be days long, so a renewal that failed for
+		// a reason other than needing the user, such as a network error, is worth
+		// trying again once the interval has passed.
+		return upstreamResponse{}, renewalPending(longRunRefreshInterval)
+	}
+
 	if err != nil || renewed == "" || renewed == token {
 		return upstreamResponse{}, sessionExpired()
 	}
@@ -601,8 +677,10 @@ type refreshCall struct {
 // with the same token share one call to the source: the first one starts it and
 // the others wait for the same answer, or find the token already replaced. The
 // source is asked at most maxRefreshes times in a run, so that a tenant that
-// keeps answering 401 cannot make the proxy hammer it. Every call stops waiting
-// after the upstream timeout.
+// keeps answering 401 cannot make the proxy hammer it. In a long run there is no
+// cap on the count, and the source is asked at most once in
+// longRunRefreshInterval instead. Every call stops waiting after the upstream
+// timeout.
 func (p *Proxy) refresh(ctx context.Context, failed string) (string, error) {
 	call, current, err := p.startRefresh(ctx, failed)
 	if call == nil {
@@ -639,11 +717,22 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 		return nil, current, nil
 	}
 
+	if p.reloginNeeded {
+		return nil, "", ErrReloginRequired
+	}
+
 	if p.inflight != nil {
 		return p.inflight, "", nil
 	}
 
-	if p.refreshes >= maxRefreshes {
+	if p.longRun {
+		started := p.now()
+		if elapsed := started.Sub(p.lastRefresh); !p.lastRefresh.IsZero() && elapsed < longRunRefreshInterval {
+			return nil, "", &refreshThrottledError{wait: longRunRefreshInterval - elapsed}
+		}
+
+		p.lastRefresh = started
+	} else if p.refreshes >= maxRefreshes {
 		return nil, "", errRefreshLimit
 	}
 
@@ -663,6 +752,15 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 		defer p.refreshMu.Unlock()
 
 		call.token, call.err = token, err
+
+		switch {
+		case err == nil:
+			p.failedRenewals = 0
+		case errors.Is(err, ErrReloginRequired):
+			p.reloginNeeded = true
+		default:
+			p.failedRenewals++
+		}
 		p.inflight = nil
 
 		close(call.done)

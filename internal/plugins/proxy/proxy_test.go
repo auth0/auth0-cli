@@ -806,6 +806,7 @@ func TestProxy_Forwards(t *testing.T) {
 		"Accept", "application/json",
 		"User-Agent", "checkmate/1.0",
 		"Auth0-Client", "eyJuYW1lIjoiY2hlY2ttYXRlIn0",
+		"Idempotency-Key", "0f6c7d52-3b1e-4a57-9d1b-2a9a6c1d8e77",
 		"Cookie", "session=abc",
 		"X-Forwarded-For", "10.0.0.1",
 		"X-HTTP-Method-Override", "DELETE",
@@ -833,6 +834,7 @@ func TestProxy_Forwards(t *testing.T) {
 	assert.Equal(t, "application/json", got.header.Get("Accept"))
 	assert.Equal(t, "checkmate/1.0", got.header.Get("User-Agent"))
 	assert.Equal(t, "eyJuYW1lIjoiY2hlY2ttYXRlIn0", got.header.Get("Auth0-Client"))
+	assert.Equal(t, "0f6c7d52-3b1e-4a57-9d1b-2a9a6c1d8e77", got.header.Get("Idempotency-Key"))
 
 	for _, dropped := range []string{"Cookie", "X-Forwarded-For", "X-Http-Method-Override", "X-Method-Override", "Proxy-Authorization", "X-Custom"} {
 		assert.Empty(t, got.header.Values(dropped), dropped)
@@ -1565,6 +1567,195 @@ func TestProxy_RefreshesAtMostThreeTimes(t *testing.T) {
 	requests := len(e.upstream.requests())
 	e.do(http.MethodGet, "/api/v2/clients", nil)
 	assert.Equal(t, requests+1, len(e.upstream.requests()), "after the limit a 401 is answered without a replay")
+}
+
+// fakeClock is a clock that tests move by hand.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.now = c.now.Add(d)
+}
+
+func TestProxy_LongRun_RefreshesOnceInTheInterval(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}, func(c *Config) { c.LongRun = true })
+
+	clock := &fakeClock{now: time.Date(2030, time.January, 1, 12, 0, 0, 0, time.UTC)}
+
+	e.proxy.refreshMu.Lock()
+	e.proxy.now = clock.Now
+	e.proxy.refreshMu.Unlock()
+
+	// Every refresh gives a token that the tenant rejects again.
+	call := func(n int) (*http.Response, []byte) {
+		e.tokens.mu.Lock()
+		e.tokens.refreshTo = fmt.Sprintf("token-%d", n)
+		e.tokens.mu.Unlock()
+
+		return e.do(http.MethodGet, "/api/v2/clients", nil)
+	}
+
+	expired := func(n int) {
+		resp, content := call(n)
+
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+	}
+
+	expired(0)
+	assert.Equal(t, 1, e.tokens.refreshCount())
+
+	// A second 401 in the same minute is answered without asking the source. The
+	// session may be fine, so the plugin gets an answer that it retries, with the
+	// seconds that are left.
+	clock.Advance(longRunRefreshInterval - time.Second)
+
+	resp, content := call(1)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
+	assert.Equal(t, 1, e.tokens.refreshCount(), "the interval has not passed")
+
+	// The interval is measured from the start of the previous refresh, so a refused
+	// call does not move it.
+	clock.Advance(time.Second)
+	expired(2)
+	assert.Equal(t, 2, e.tokens.refreshCount())
+
+	// There is no cap on the count: it goes well past maxRefreshes.
+	for n := range 3 * maxRefreshes {
+		clock.Advance(longRunRefreshInterval)
+		expired(10 + n)
+	}
+
+	assert.Equal(t, 2+3*maxRefreshes, e.tokens.refreshCount())
+}
+
+func TestProxy_LongRun_RenewalFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		longRun    bool
+		refreshErr error
+		wantStatus int
+		wantCode   string
+		wantRetry  string
+	}{
+		{"a network error is retryable in a long run", true, errors.New("dial tcp: i/o timeout"), http.StatusServiceUnavailable, "upstream_failed", "60"},
+		{"a session that needs the user is expired in a long run", true, ErrReloginRequired, http.StatusUnauthorized, "session_expired", ""},
+		{"a network error is an expired session when the run has a time limit", false, errors.New("dial tcp: i/o timeout"), http.StatusUnauthorized, "session_expired", ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}, func(c *Config) { c.LongRun = test.longRun })
+
+			e.tokens.mu.Lock()
+			e.tokens.refreshErr = test.refreshErr
+			e.tokens.mu.Unlock()
+
+			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+			assert.Equal(t, test.wantStatus, resp.StatusCode)
+			assert.Equal(t, test.wantCode, errorBody(t, content)["errorCode"])
+			assert.Equal(t, test.wantRetry, resp.Header.Get("Retry-After"))
+		})
+	}
+}
+
+func TestProxy_LongRun_ReloginIsRememberedAndFailuresAreCapped(t *testing.T) {
+	newEnv := func(t *testing.T, refreshErr error) (*testEnv, *fakeClock) {
+		t.Helper()
+
+		e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}, func(c *Config) { c.LongRun = true })
+
+		clock := &fakeClock{now: time.Date(2030, time.January, 1, 12, 0, 0, 0, time.UTC)}
+
+		e.proxy.refreshMu.Lock()
+		e.proxy.now = clock.Now
+		e.proxy.refreshMu.Unlock()
+
+		e.tokens.mu.Lock()
+		e.tokens.refreshErr = refreshErr
+		e.tokens.mu.Unlock()
+
+		return e, clock
+	}
+
+	t.Run("a session that needs the user is expired for every call, not retried", func(t *testing.T) {
+		e, _ := newEnv(t, ErrReloginRequired)
+
+		for range 3 {
+			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+		}
+
+		assert.Equal(t, 1, e.tokens.refreshCount(), "the source is not asked again once the user is needed")
+	})
+
+	t.Run("renewals that keep failing end in session_expired", func(t *testing.T) {
+		e, clock := newEnv(t, errors.New("invalid_client"))
+
+		// The failure that is the limit itself is already answered with session_expired.
+		for n := range maxFailedRenewals - 1 {
+			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+			assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "failure %d", n+1)
+			assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
+
+			clock.Advance(longRunRefreshInterval)
+		}
+
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+	})
+}
+
+func TestProxy_RefreshLimitIsTheCountWhenNotLongRun(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	assert.False(t, e.proxy.longRun)
+
+	clock := &fakeClock{now: time.Date(2030, time.January, 1, 12, 0, 0, 0, time.UTC)}
+
+	e.proxy.refreshMu.Lock()
+	e.proxy.now = clock.Now
+	e.proxy.refreshMu.Unlock()
+
+	// Time passing does not give a run that is not a long run more refreshes.
+	for n := range 2 * maxRefreshes {
+		e.tokens.mu.Lock()
+		e.tokens.refreshTo = fmt.Sprintf("token-%d", n)
+		e.tokens.mu.Unlock()
+
+		clock.Advance(10 * longRunRefreshInterval)
+		e.do(http.MethodGet, "/api/v2/clients", nil)
+	}
+
+	assert.Equal(t, maxRefreshes, e.tokens.refreshCount())
 }
 
 // idleClosingTransport is a transport that counts how often it is told to close

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -47,6 +48,18 @@ const (
 // errRefreshLimit is why the proxy stops asking the token source for a new
 // token. The plugin never sees it, because it gets session_expired instead.
 const errRefreshLimit = proxyError("The proxy refreshed the token too often in this run.")
+
+// refreshThrottledError is why the proxy did not renew the token yet in a long
+// run: the last renewal started less than longRunRefreshInterval ago. The wait is
+// how long it is until the next one may start. The plugin gets a 503 that asks it
+// to retry, because the session itself may well be fine.
+type refreshThrottledError struct {
+	wait time.Duration
+}
+
+func (e *refreshThrottledError) Error() string {
+	return "The proxy renewed the token too recently in this run."
+}
 
 // errorCode names why the proxy answered with an error. SDKs of the Management
 // API read it from the errorCode field of the error body.
