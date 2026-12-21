@@ -43,7 +43,7 @@ The registry is a signed index that lists each plugin, its versions, the platfor
 - The production root has 3 root keys, and 2 of them must sign a new root. The targets, snapshot and timestamp roles each have 1 key, and 1 signature is enough.
 - The signed files expire. The root is valid for 365 days, the targets and snapshot files for 90 days, and the timestamp for 7 days.
 - One `root.json` is built into the binary. It is the starting point of trust, and it must be signed by its own root keys. No environment variable or config file can add or replace it. A registry mirror serves files, but the CLI still checks them against this root.
-- The targets file lists `index.json` with its length and SHA-256 hash. The CLI downloads the index and refuses it unless it has that length and hash.
+- The targets file lists `index.json` with its length and SHA-256 hash. The CLI downloads the index and refuses it unless it has that length and hash. Every plugin, revocation and deprecation ID in the index must start with `auth0/`, the name of the registry, so an index cannot speak for another registry.
 - Metadata or an index that fails a signature, threshold, hash or length check is refused, and the CLI never falls back to an unverified copy.
 - The index has its own expiry date and version. An expired index is refused.
 - The CLI remembers the newest index version it accepted, and it refuses an older one. It also refuses metadata that is older than what it has already seen, so a copy of an old index cannot roll your machine back to a version that was since revoked.
@@ -73,13 +73,13 @@ Nothing is unpacked or made executable until its SHA-256 hash matches the signed
 - An archive must hold exactly two files: the executable, named after the plugin (`checkmate`, or `checkmate.exe` on Windows), and `plugin.json`. Directories, links, duplicate names and names with path separators or `..` are refused.
 - A plugin name that Windows keeps for a device, such as `con`, `nul`, `com1` or `lpt1`, is refused on every system, because the name is also a directory name in the plugin store.
 - `plugins.lock.json` records the hash of the executable, the hash of `plugin.json`, the hash of the archive, the permissions hash, the active version and the pin. It is written with mode `0600`.
-- Before every run the CLI hashes the executable and `plugin.json`. It also refuses a file that is a symlink, a file with more than one hard link, or a directory on the path that anyone else can write to. On Windows the CLI skips the mode and link checks, because Windows uses access control lists instead.
+- Before every run the CLI hashes the executable and `plugin.json`. The installed manifest is also refused when one of its keys differs from a known field name only in letter case. It also refuses a file that is a symlink, a file with more than one hard link, or a directory on the path that anyone else can write to. On Windows the CLI skips the mode and link checks, because Windows uses access control lists instead.
 
 If you see a message that the installed copy "no longer matches what was verified", the file changed after the install. Reinstall the plugin with `auth0 plugin install <name>`.
 
 ## Consent for each tenant
 
-Before a plugin first runs on a tenant, a person has to approve its permissions for that tenant. The approval is recorded in `approvals.json`, with mode `0600`.
+Before a plugin first runs on a tenant, a person has to approve its permissions for that tenant. The approval is recorded in `approvals.json`, with mode `0600`. The CLI refuses that file when a group or other users can write to it, or when another user owns it (Unix). A file owned by root is accepted too. `output.agentMode` is not part of the permissions hash. It only decides whether the plugin may run in agent mode, so changing it in an update does not ask for consent again. The scopes, hosts, files and secrets are in the hash, so an update cannot reach anything new without a new approval.
 
 - An approval is keyed to the tenant, the plugin and a hash of the permissions: the scopes with their reasons and whether each is optional, the hosts, files and environment variables, the secret paths with their reasons, and each command's name and whether it is interactive. The version is not part of the key. A new release with the same permissions does not ask again.
 - A release with different permissions asks again. The update screen shows only what changed, and the old version stays active until the person approves.
@@ -103,9 +103,10 @@ The scopes come from the command that runs, not from the whole plugin. The conse
 Other protections on the proxy:
 
 - Only `Accept`, `Content-Type`, `User-Agent`, `Auth0-Client` and `Idempotency-Key` are forwarded. The plugin's `Authorization` header and cookies are dropped.
-- A response must be JSON for the proxy to inspect it. Other responses return `unsupported_response`. A response larger than 32 MiB is refused.
+- The proxy adds `auth0-cli-plugin/<owner>.<name>` to the `User-Agent`, after the value of the plugin, so tenant logs show which plugin made a call. For `auth0/checkmate` it is `auth0-cli-plugin/auth0.checkmate`.
+- A response must be JSON for the proxy to inspect it. Other responses return `unsupported_response`, or the status of an error answer, with that code. A response larger than 32 MiB is refused.
 - The proxy does not follow redirects. A redirect from the tenant returns `upstream_redirect`.
-- The proxy refreshes an expired token at most three times in one run. A command with `timeout` set to `none` has no time limit, so it is refreshed at most once a minute instead. A call that needs another refresh sooner, or whose refresh failed, gets a `503` with a `Retry-After` header, so the plugin can wait and try again. After five failed refreshes in a row the plugin gets `session_expired` instead.
+- The proxy refreshes an expired token at most three times in one run. A command with `timeout` set to `none` has no time limit, so it is refreshed at most once a minute instead. A call that needs another refresh sooner gets a `503` with a `Retry-After` header, so the plugin can wait and try again. In a run with no time limit, a refresh that failed in a way that may pass gets the same answer. In a run with a time limit, a refresh that failed gets a `502` with the code `upstream_failed`. After five failed refreshes in a row in a run with no time limit, the plugin gets `session_expired` instead.
 - A user login cannot be renewed silently. The proxy returns `session_expired` and tells the plugin, and you, to run `auth0 login`.
 - A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. A 401, or a 403 with another code, is passed through and is reported as a refusal that is not a scope problem. Other 4xx answers, such as a 404 or a 429, are passed through and are not listed. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
 
@@ -136,6 +137,7 @@ A plugin that an author links with `auth0 plugin dev link` is a local build that
 - The approval of a linked build covers the exact bytes of the file as well as the permissions in `plugin.json`. A change to the file, including one that the plugin makes itself, stops the next run until a person approves it again. A valid edit gives `plugin_not_approved`, and an edit that makes the file unusable gives `plugin_dev_policy_invalid` first.
 - `auth0 plugin approve` prints every rule of the file before it asks, and warns about rules that match any resource and about rules that let read scopes make a write call. This is how the person who approves sees what the build can do.
 - The file is read only for a linked build. An installed plugin or a plugin from the registry never reads `dev-policy.json`, and it still needs the signed registry index.
+- The `dev-links.json` file and the plugins directory follow the same rules as `approvals.json`. `plugin dev link` does not change the permissions of a plugins directory that already exists. It creates a missing one with mode `0700`, and it refuses an existing directory that a group or other users can write to, or that another user owns (Unix). A directory owned by root is accepted too. Every ID in `dev-links.json` must be a valid plugin ID, `registry/name`.
 - A linked build can keep secret paths too, with `permissions.secrets`. The proxy removes the built-in names and those of the dev policy, so a path can only keep a field that one of them removes. `plugin dev validate` warns when a path is not removed by the secret fields of the dev policy next to the manifest, because keeping it then has no effect. The registry may remove other fields than the dev policy does, so the warning is advice.
 - A tenant has one approval for each plugin, so approving the linked build replaces the approval of an installed copy of the same plugin on that tenant.
 

@@ -37,10 +37,10 @@ The CLI is the only part that talks to the registry, the release hosts and your 
 ## Install and update
 
 1. You run `auth0 plugin install <name>`. Install needs no login. It needs a tenant only to record the approval, and it uses `--tenant` or your default tenant.
-2. The registry client updates the signed metadata from the registry URL, which is the base URL of the metadata directory. It follows any newer roots from the root built into the CLI, checks the signatures and expiry dates of the timestamp, snapshot and targets files, and downloads `index.json`. It then checks the index against the length and hash in the targets file, its own expiry date, and the newest index it accepted before.
+2. The registry client updates the signed metadata from the registry URL, which is the base URL of the metadata directory. It follows any newer roots from the root built into the CLI, checks the signatures and expiry dates of the timestamp, snapshot and targets files, and downloads `index.json`. It then checks the index against the length and hash in the targets file, its own expiry date, and the newest index it accepted before. Every plugin, revocation and deprecation ID in the index must start with `auth0/`, the name of the registry, and the CLI refuses an index that lists an ID of another registry.
 3. The CLI picks the newest version that is not revoked, has an archive for your operating system, CPU and C library, and accepts this CLI version.
 4. The consent screen shows the permissions of that version for your tenant, from the signed index, and a person at a terminal answers it. You can answer no, and nothing is downloaded. Agent mode, `--no-input` and a session without a terminal never get the prompt.
-5. The store downloads the archive from an allowed host into `tmp/`, stopping if it grows past the size cap. Then it checks the SHA-256 hash against the index.
+5. The store downloads the archive from an allowed host into `tmp/`, stopping if it grows past the size cap. A download that gets no data for 60 seconds fails, and there is no limit on its total time. Then it checks the SHA-256 hash against the index.
 6. The store unpacks the archive and compares the manifest inside with the index record. Only then are the files moved into `store/`.
 7. The lockfile is rewritten through a temporary file and a rename. The approval is recorded last, and only after the install succeeded.
 
@@ -56,7 +56,7 @@ An update follows the same steps. If the permissions hash is the same as the one
 6. The CLI opens the session for the approved tenant and checks the files a second time.
 7. The CLI starts the loopback proxy with the scopes of this command, and a new certificate and secret for the run.
 8. The CLI starts the plugin with a short environment that holds the proxy address and the secret. The plugin's output goes straight to your terminal.
-9. Each call from the plugin goes to the proxy, which checks the path, the method and the scope, forwards the call with the real token, and removes secret fields from the response. When it removed something, it names the removed fields in the `X-Auth0-CLI-Stripped` header of the answer to the plugin. An answer of Auth0 with a 4xx status goes back to the plugin as it is, and the proxy remembers the call for the summary only when the status is 401 or 403.
+9. Each call from the plugin goes to the proxy, which checks the path, the method and the scope, forwards the call with the real token, and removes secret fields from the response. When it removed something, it names the removed fields in the `X-Auth0-CLI-Stripped` header of the answer to the plugin. An answer of Auth0 with a 4xx status goes back to the plugin as it is, and the proxy remembers the call for the summary only when the status is 401 or 403. An answer that is not JSON is not passed on. An error answer keeps its status and its `Retry-After` and `X-RateLimit-*` headers, and gets a JSON error body with the code `unsupported_response`.
 10. When the plugin exits, the CLI stops the proxy and prints one line about any calls that were denied or refused. That line is not printed in agent mode, where the failed run lists them in `details.deniedCalls`. The CLI then exits with the result of the run. When the plugin exited by itself with a non-zero code, that is the exit code of the plugin.
 
 Ctrl-C asks the plugin to stop, and a second Ctrl-C kills the plugin and everything it started and exits at once.
@@ -74,10 +74,11 @@ Plugin state lives in a `plugins` folder next to `config.json`, in your CLI conf
     ├── plugins.lock.json          installed plugins, hashes, active and pinned versions (0600)
     ├── approvals.json             approvals per tenant, keyed by permissions hash (0600)
     ├── dev-links.json             local builds from plugin dev link
-    ├── hint.json                  when the update hint was last shown
+    ├── hint.json                  when the update hint was last shown, for each plugin
     ├── registries/auth0/
-    │   ├── metadata/              latest root, timestamp, snapshot and targets files
+    │   ├── metadata/              latest timestamp, snapshot and targets files
     │   ├── roots/                 roots after the first one, as 2.root.json, 3.root.json
+    │   ├── refs/                  version lists of plugins, as <sha256>.json, so they work offline once cached
     │   ├── index.json             last verified index
     │   ├── state.json             newest index version accepted, last refresh
     │   └── .lock                  held while the registry is refreshed

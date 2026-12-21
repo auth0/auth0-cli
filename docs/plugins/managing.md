@@ -87,7 +87,7 @@ Install an exact version with `name@version`:
 auth0 plugin install checkmate@1.0.0
 ```
 
-An exact version is pinned. `auth0 plugin update --all` skips pinned plugins and tells you which newer version it left out. The install also tells you how to move on:
+An exact version is pinned. `auth0 plugin update --all` skips pinned plugins and tells you which newer version it left out. `auth0 plugin update` also moves off an active version that the registry has revoked, even when the version that replaces it is older. The install also tells you how to move on:
 
 ```text
  ▸    auth0/checkmate 1.0.0 is already installed.
@@ -246,11 +246,12 @@ plugins/
   .approvals.lock                  the lock for approvals.json
   .dev-links.lock                  the lock for dev-links.json
   approvals.json                   approvals for each tenant, keyed by the permissions hash
-  hint.json                        when the update hint was last shown
+  hint.json                        when the update hint was last shown, for each plugin
   dev-links.json                   plugins linked in dev mode, only if you link one
-  registries/auth0/metadata/       the latest signed root, timestamp, snapshot and targets files
+  registries/auth0/metadata/       the latest signed timestamp, snapshot and targets files
   registries/auth0/roots/          the roots after the first one, such as 2.root.json, only after a key rotation
   registries/auth0/index.json      the last verified registry index
+  registries/auth0/refs/           the version lists of plugins, so they can be read offline
   registries/auth0/state.json      the newest index version accepted, and when the index was last refreshed
   registries/auth0/.lock           the lock for refreshing the index
   store/auth0/checkmate/1.1.0/     the plugin: the executable checkmate (checkmate.exe on Windows) and plugin.json
@@ -287,7 +288,7 @@ targets/<sha256>.index.json
 plugins/<name>.json
 ```
 
-`<N>` is a version number, and `<sha256>` is the hash of the index. The default URL is `https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/`. The URL must use `https`. In `AUTH0_CLI_AUTH_MODE=env` the CLI does not read `config.json`, so the mirror does not apply there.
+`<N>` is a version number, and `<sha256>` is the hash of the index. After the last root, a 403 for the next root file means that there is no newer root, so mirrors on S3 or CloudFront, which answer 403 for a missing file, work too. The default URL is `https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/`. The URL must use `https`. In `AUTH0_CLI_AUTH_MODE=env` the CLI does not read `config.json`, so the mirror does not apply there.
 
 The `auth0` registry is the only one. Every install comes from the signed index, so the CLI does not install from a local file.
 

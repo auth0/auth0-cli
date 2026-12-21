@@ -99,6 +99,8 @@ In all of these cases the time of the last refresh does not change, so the saved
  ▸    checkmate 1.0.0 was not run, because the registry index cannot be trusted: The registry index was last refreshed 44 days ago, so installed plugins cannot run until it is refreshed. Reconnect and run: auth0 plugin search.
 ```
 
+If the last refresh is more than 5 minutes in the future, the CLI shows this warning: `The registry index was refreshed at a time that has not come yet, so the clock may be wrong.` Check the clock of your machine.
+
 If you are behind a proxy, set `HTTPS_PROXY`. If the registry address is blocked, point the `auth0` registry at a mirror, as described in [Managing plugins](managing.md).
 
 ## Install and update
@@ -137,6 +139,7 @@ Other errors from these commands have no reason, so the JSON shows `unclassified
 | `Downloaded file does not have the size the registry lists.` or `The download is larger than allowed.` | The file is not the one the registry lists, for the same reason. | Try again. If it repeats, report it. |
 | `The plugin could not be downloaded. The registry lists it, but the file is unavailable.` | The release file is missing, or the server refused it. | Try again later. If it persists, tell the plugin's owner. |
 | `Plugins can only be downloaded over https from GitHub release hosts.` | The registry points at a host that plugins cannot come from. | Report it. This is a registry problem. |
+| `the server stopped sending data`, with a time such as `for 1m0s` | The download got no data for 60 seconds, so the CLI stopped it. | Try again. If it persists, check your network, and any proxy between you and the registry. |
 | `The plugin archive is not a valid plugin archive.` or `The artifact does not match the registry record.` | The file is not what the registry describes. Nothing was installed. | Report it to the plugin's owner. |
 | `The auth0 registry index failed signature verification.` | The signed registry metadata does not have enough valid signatures from the keys the CLI trusts, or the index does not have the length and hash that the signed metadata gives. The same message appears when a saved root does not verify. The CLI never falls back to an unverified index, and it does not use the saved copy after this error. | Check for a proxy or mirror that changes the files. If there is none, report it. If the message names a saved file and a folder to remove, remove that folder to start over. |
 | `The registry index expired` | The root, the snapshot or targets file, or the index itself is past its expiry date. The message names the file. An expired timestamp alone does not cause this error when a saved copy is usable, because the CLI shows the "has not been re-signed" warning instead. | Reconnect and refresh with `auth0 plugin search`. If it persists, the registry has not been re-signed, so report it. |
@@ -159,6 +162,10 @@ Some messages come from the approvals and the lockfile. They have no reason, so 
 An invalid `AUTH0_CLI_PLUGIN_APPROVALS` value is also an error. Its reason is `local_validation`. The message is `The value of AUTH0_CLI_PLUGIN_APPROVALS is not valid.` followed by the entry that is wrong, and the form it must have. Each entry is `registry/name@sha256:<hash>`, separated by commas. See [Agent mode and automation](automation.md).
 
 If the pin is valid, but the run still says the plugin is not approved, the plugin asks for different permissions than the ones you pinned. Read the current hash with `auth0 plugin info <name>`, and compare it with the pin.
+
+### Files that look damaged after sudo
+
+If you run the CLI with `sudo` while `HOME` still points at your own home folder, the CLI runs as root. It then refuses `approvals.json` and `dev-links.json`, because you own them and not root, so they look damaged. Run the CLI as yourself, without `sudo`. The files are fine, so do not remove them.
 
 ## The plugin ran and failed
 
@@ -194,6 +201,12 @@ A call can also fail because Auth0 answered it with an error, and a scope does n
 ```
 
 The proxy tells two kinds of 403 apart. A 403 with the error code `insufficient_scope` is about scopes. Either the proxy denied the call because the command did not declare the scope, or Auth0 refused it because your login does not have the scope. Any other 403, and a 401, reaches the plugin as it is and is listed in the summary as refused by Auth0, with the message of Auth0 that says what is wrong. Any other 4xx answer of Auth0, such as a 404 for something the tenant does not have or a 429 for too many requests, also reaches the plugin as it is, but it is a normal answer that the plugin handles and is not listed. Wait and run again for a 429. For a refusal, the plugin's owner can help.
+
+The summary can also have a third part for calls that the proxy rejected for another reason, such as a `Host` header that is not the proxy's own, a path that is not in its canonical form, a method that is not allowed, an ambiguous path or a forbidden path. It reads `N API calls were rejected by the proxy, not a scope problem:`, and the failed run lists these calls with the `kind` `rejected`. Declaring a scope does not fix them.
+
+### A session that ends during a run
+
+A user login cannot be renewed while the plugin runs. When the session ends in the middle of a run, the plugin gets `session_expired`. Run `auth0 login` and start the command again. The CLI also warns before a run when the session ends before the command's timeout. In agent mode that warning is added to the error of a run that fails. See [Session limits](contract.md#session-limits) for what a plugin should do.
 
 ## Author commands
 
