@@ -181,6 +181,9 @@ func startProxy(t *testing.T, scopes []string, handler http.HandlerFunc, change 
 		Scopes:    scopes,
 		Dir:       t.TempDir(),
 		Transport: u.transport(),
+
+		// The tests do not depend on the CA variables of the machine they run on.
+		Getenv: func(string) string { return "" },
 	}
 	for _, apply := range change {
 		apply(&cfg)
@@ -589,7 +592,7 @@ func TestProxy_DeniesAnAmbiguousCall(t *testing.T) {
 	assert.Equal(t, "bad_request", errorBody(t, content)["errorCode"])
 	assert.Contains(t, errorBody(t, content)["message"], "ambiguous")
 	assert.Empty(t, e.upstream.requests())
-	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was denied:\n  GET /api/v2/organizations/NAME/members\nReview permissions.scopes in plugin.json.",
+	assert.Equal(t, "Plugin auth0/checkmate: 1 API call was rejected by the proxy, not a scope problem:\n  GET /api/v2/organizations/NAME/members: bad_request",
 		e.proxy.Summary())
 
 	resp, _ = e.do(http.MethodGet, "/api/v2/organizations/org_ABC/members", nil)
@@ -832,7 +835,7 @@ func TestProxy_Forwards(t *testing.T) {
 	assert.NotContains(t, strings.Join(got.header.Values("Authorization"), " "), e.proxy.secret)
 	assert.Equal(t, "application/json", got.header.Get("Content-Type"))
 	assert.Equal(t, "application/json", got.header.Get("Accept"))
-	assert.Equal(t, "checkmate/1.0", got.header.Get("User-Agent"))
+	assert.Equal(t, "checkmate/1.0 auth0-cli-plugin/auth0.checkmate", got.header.Get("User-Agent"), "the user agent of the plugin stays first")
 	assert.Equal(t, "eyJuYW1lIjoiY2hlY2ttYXRlIn0", got.header.Get("Auth0-Client"))
 	assert.Equal(t, "0f6c7d52-3b1e-4a57-9d1b-2a9a6c1d8e77", got.header.Get("Idempotency-Key"))
 
@@ -905,11 +908,12 @@ func TestProxy_Summary(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "Auth0 refused and the proxy passes that on")
 
 	assert.Equal(t, lines(
-		"Plugin auth0/checkmate: 3 API calls were denied:",
+		"Plugin auth0/checkmate: 2 API calls were denied:",
 		"  read:users for GET /api/v2/users",
-		"  GET /oauth/token",
 		"Auth0 also refused 1 call because your session lacks a scope.",
-		"Review permissions.scopes in plugin.json."),
+		"Review permissions.scopes in plugin.json.",
+		"1 API call was rejected by the proxy, not a scope problem:",
+		"  GET /oauth/token: forbidden_path"),
 		e.proxy.Summary())
 }
 
@@ -931,8 +935,8 @@ func TestProxy_DeniedCalls(t *testing.T) {
 
 	want := []DeniedCall{
 		{Kind: KindScope, Method: "GET", Path: "/api/v2/users", Scope: "read:users", Count: 2},
-		{Kind: KindScope, Method: "GET", Path: "/oauth/token", Count: 1},
 		{Kind: KindScope, Method: "GET", Path: "/api/v2/clients", Status: 403, ErrorCode: "insufficient_scope", Message: "Insufficient scope", Count: 1},
+		{Kind: KindRejected, Method: "GET", Path: "/oauth/token", ErrorCode: "forbidden_path", Count: 1},
 	}
 
 	assert.Equal(t, want, e.proxy.DeniedCalls())
@@ -940,6 +944,75 @@ func TestProxy_DeniedCalls(t *testing.T) {
 	// It is still there after the proxy is closed.
 	require.NoError(t, e.proxy.Close())
 	assert.Equal(t, want, e.proxy.DeniedCalls())
+}
+
+func TestProxy_OnlyAMissingScopeIsAScopeDenial(t *testing.T) {
+	tests := []struct {
+		name     string
+		send     func(e *testEnv)
+		wantCode string
+	}{
+		{
+			name:     "a path that is not canonical",
+			send:     func(e *testEnv) { e.do(http.MethodGet, "/api/v2/clients/..%2fusers", nil) },
+			wantCode: "bad_request",
+		},
+		{
+			name:     "a method that is not allowed",
+			send:     func(e *testEnv) { e.do(http.MethodTrace, "/api/v2/clients", nil) },
+			wantCode: "method_not_allowed",
+		},
+		{
+			name: "a Host header that is not the proxy",
+			send: func(e *testEnv) {
+				e.raw("GET /api/v2/clients HTTP/1.1", "Host: evil.test", "Authorization: Bearer "+e.proxy.secret)
+			},
+			wantCode: "bad_request",
+		},
+		{
+			name:     "a path outside the API",
+			send:     func(e *testEnv) { e.do(http.MethodGet, "/oauth/token", nil) },
+			wantCode: "forbidden_path",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := startProxy(t, []string{"read:clients"}, okJSON)
+
+			test.send(e)
+
+			summary := e.proxy.Summary()
+			assert.Contains(t, summary, "1 API call was rejected by the proxy, not a scope problem:")
+			assert.Contains(t, summary, ": "+test.wantCode)
+			assert.NotContains(t, summary, "denied")
+			assert.NotContains(t, summary, "permissions.scopes", "the user is not told to change the scopes")
+
+			calls := e.proxy.DeniedCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, KindRejected, calls[0].Kind)
+			assert.Equal(t, test.wantCode, calls[0].ErrorCode)
+			assert.Empty(t, calls[0].Scope)
+		})
+	}
+
+	t.Run("a missing scope and a rule that does not exist still are scope denials", func(t *testing.T) {
+		e := startProxy(t, []string{"read:clients"}, okJSON)
+
+		e.do(http.MethodGet, "/api/v2/users", nil)
+		e.do(http.MethodDelete, "/api/v2/not-a-resource", nil)
+
+		assert.Equal(t, lines(
+			"Plugin auth0/checkmate: 2 API calls were denied:",
+			"  read:users for GET /api/v2/users",
+			"  DELETE /api/v2/not-a-resource",
+			"Review permissions.scopes in plugin.json."),
+			e.proxy.Summary())
+
+		for _, call := range e.proxy.DeniedCalls() {
+			assert.Equal(t, KindScope, call.Kind)
+		}
+	})
 }
 
 func TestProxy_SummarySuggestsTheAlternativeNotTheFieldScope(t *testing.T) {
@@ -1067,6 +1140,35 @@ func TestProxy_ResponseHandling(t *testing.T) {
 				_, _ = io.WriteString(w, `<html>client_secret=abc</html>`)
 			},
 			wantStatus: 502,
+			wantCode:   "unsupported_response",
+		},
+		{
+			name: "an error page that is not JSON keeps its status and the headers that say when to retry",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("Retry-After", "7")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "1700000000")
+				w.Header().Set("Set-Cookie", "session=abc")
+				w.Header().Set("X-Other", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `<html>client_secret=abc</html>`)
+			},
+			wantStatus: 429,
+			wantCode:   "unsupported_response",
+			wantHeaders: map[string]string{
+				"Retry-After": "7", "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": "1700000000",
+				"Set-Cookie": "", "X-Other": "", "Content-Type": "application/json",
+			},
+		},
+		{
+			name: "an error with a body that cannot be checked keeps its status",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte{0x00, 0x01, 0xff})
+			},
+			wantStatus: 503,
 			wantCode:   "unsupported_response",
 		},
 		{
@@ -1234,25 +1336,39 @@ func TestProxy_RefreshesTheTokenOnce(t *testing.T) {
 	})
 
 	tests := []struct {
-		name   string
-		change func(f *fakeTokens)
+		name       string
+		change     func(f *fakeTokens)
+		wantStatus int
+		wantCode   string
 	}{
-		{name: "a session that cannot be renewed", change: func(f *fakeTokens) { f.refreshErr = ErrReloginRequired }},
-		{name: "a refresh that fails", change: func(f *fakeTokens) { f.refreshErr = errors.New("the tenant is down") }},
-		{name: "a refresh that gives the same token", change: func(f *fakeTokens) { f.refreshTo = "real-token" }},
+		{
+			name:       "a session that cannot be renewed gives session_expired",
+			change:     func(f *fakeTokens) { f.refreshErr = ErrReloginRequired },
+			wantStatus: http.StatusUnauthorized, wantCode: "session_expired",
+		},
+		{
+			name:       "a refresh that fails gives upstream_failed",
+			change:     func(f *fakeTokens) { f.refreshErr = errors.New("the tenant is down") },
+			wantStatus: http.StatusBadGateway, wantCode: "upstream_failed",
+		},
+		{
+			name:       "a refresh that gives the same token gives session_expired",
+			change:     func(f *fakeTokens) { f.refreshTo = "real-token" },
+			wantStatus: http.StatusUnauthorized, wantCode: "session_expired",
+		},
 	}
 
 	for _, test := range tests {
-		t.Run(test.name+" gives session_expired without a replay", func(t *testing.T) {
+		t.Run(test.name+" without a replay", func(t *testing.T) {
 			e := startProxy(t, []string{"read:clients"}, rejectEverything)
 			test.change(e.tokens)
 
 			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
 
-			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			assert.Equal(t, test.wantStatus, resp.StatusCode)
 
 			body := errorBody(t, content)
-			assert.Equal(t, "session_expired", body["errorCode"])
+			assert.Equal(t, test.wantCode, body["errorCode"])
 			assert.Contains(t, body["message"], "auth0 login")
 			assert.NotContains(t, string(content), "real-token")
 			assert.Len(t, e.upstream.requests(), 1)
@@ -1656,7 +1772,8 @@ func TestProxy_LongRun_RenewalFailure(t *testing.T) {
 	}{
 		{"a network error is retryable in a long run", true, errors.New("dial tcp: i/o timeout"), http.StatusServiceUnavailable, "upstream_failed", "60"},
 		{"a session that needs the user is expired in a long run", true, ErrReloginRequired, http.StatusUnauthorized, "session_expired", ""},
-		{"a network error is an expired session when the run has a time limit", false, errors.New("dial tcp: i/o timeout"), http.StatusUnauthorized, "session_expired", ""},
+		{"a network error is a failed renewal, not an expired session, when the run has a time limit", false, errors.New("dial tcp: i/o timeout"), http.StatusBadGateway, "upstream_failed", ""},
+		{"a session that needs the user is expired when the run has a time limit", false, ErrReloginRequired, http.StatusUnauthorized, "session_expired", ""},
 	}
 
 	for _, test := range tests {
@@ -1854,10 +1971,13 @@ func TestProxy_StopsWaitingForATokenSourceThatHangs(t *testing.T) {
 		name         string
 		tokens       *funcTokens
 		wantRequests int
+		wantStatus   int
+		wantCode     string
 	}{
 		{
-			name:   "when it is asked for the token",
-			tokens: &funcTokens{token: untilDone},
+			name:       "when it is asked for the token",
+			tokens:     &funcTokens{token: untilDone},
+			wantStatus: http.StatusUnauthorized, wantCode: "session_expired",
 		},
 		{
 			name: "when it is asked for the token again during a refresh",
@@ -1869,11 +1989,13 @@ func TestProxy_StopsWaitingForATokenSourceThatHangs(t *testing.T) {
 				return untilDone(ctx)
 			}},
 			wantRequests: 1,
+			wantStatus:   http.StatusBadGateway, wantCode: "upstream_failed",
 		},
 		{
 			name:         "when it is asked to refresh",
 			tokens:       &funcTokens{token: func(context.Context) (string, error) { return "real-token", nil }, refresh: untilDone},
 			wantRequests: 1,
+			wantStatus:   http.StatusBadGateway, wantCode: "upstream_failed",
 		},
 	}
 
@@ -1885,8 +2007,8 @@ func TestProxy_StopsWaitingForATokenSourceThatHangs(t *testing.T) {
 
 			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
 
-			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-			assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+			assert.Equal(t, test.wantStatus, resp.StatusCode)
+			assert.Equal(t, test.wantCode, errorBody(t, content)["errorCode"])
 			assert.Len(t, e.upstream.requests(), test.wantRequests)
 
 			require.True(t, e.proxy.refreshMu.TryLock(), "the refresh mutex was given back")
@@ -1936,14 +2058,16 @@ func TestProxy_token(t *testing.T) {
 	e := startProxy(t, []string{"read:clients"}, okJSON)
 	e.proxy.timeout = 50 * time.Millisecond
 
-	t.Run("a source that answers is not changed", func(t *testing.T) {
+	t.Run("a source that answers is called directly and gets the upstream timeout", func(t *testing.T) {
 		var deadline time.Time
 
-		token, err := e.proxy.token(t.Context(), func(ctx context.Context) (string, error) {
+		e.proxy.tokens = &funcTokens{token: func(ctx context.Context) (string, error) {
 			deadline, _ = ctx.Deadline()
 
 			return "real-token", nil
-		})
+		}}
+
+		token, err := e.proxy.token(t.Context())
 
 		require.NoError(t, err)
 		assert.Equal(t, "real-token", token)
@@ -1953,48 +2077,33 @@ func TestProxy_token(t *testing.T) {
 	t.Run("the error of a source is returned as it is", func(t *testing.T) {
 		failure := errors.New("the keyring is locked")
 
-		token, err := e.proxy.token(t.Context(), func(context.Context) (string, error) { return "", failure })
+		e.proxy.tokens = &funcTokens{token: func(context.Context) (string, error) { return "", failure }}
+
+		token, err := e.proxy.token(t.Context())
 
 		assert.Empty(t, token)
 		assert.ErrorIs(t, err, failure)
 	})
 
-	t.Run("a source that ignores its context is not waited for", func(t *testing.T) {
-		source, _ := blockedSource(t, "late-token")
+	t.Run("a source that waits for its context gets back when the timeout passes", func(t *testing.T) {
+		e.proxy.tokens = &funcTokens{token: untilDone}
 
-		type answer struct {
-			token string
-			err   error
-		}
+		token, err := e.proxy.token(t.Context())
 
-		answered := make(chan answer, 1)
-
-		go func() {
-			token, err := e.proxy.token(t.Context(), source)
-			answered <- answer{token: token, err: err}
-		}()
-
-		select {
-		case a := <-answered:
-			assert.Empty(t, a.token)
-			assert.ErrorIs(t, a.err, context.DeadlineExceeded)
-		case <-time.After(2 * time.Second):
-			t.Fatal("the proxy kept waiting for a source that ignores its context")
-		}
+		assert.Empty(t, token)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
 
 func TestProxy_StopsWaitingForATokenSourceThatIgnoresItsContext(t *testing.T) {
-	t.Run("hung Token calls do not hold the slots", func(t *testing.T) {
-		blocked, _ := blockedSource(t, "late-token")
-
+	t.Run("Token calls that wait for their context do not hold the slots", func(t *testing.T) {
 		var hung atomic.Bool
 
 		hung.Store(true)
 
 		tokens := &funcTokens{token: func(ctx context.Context) (string, error) {
 			if hung.Load() {
-				return blocked(ctx)
+				return untilDone(ctx)
 			}
 
 			return "real-token", nil
@@ -2077,7 +2186,7 @@ func TestProxy_StopsWaitingForATokenSourceThatIgnoresItsContext(t *testing.T) {
 		close(statuses)
 
 		for status := range statuses {
-			assert.Equal(t, http.StatusUnauthorized, status, "the calls waited for the one refresh in flight and gave up with it")
+			assert.Equal(t, http.StatusBadGateway, status, "the calls waited for the one refresh in flight and gave up with it")
 		}
 
 		assert.Equal(t, int32(1), refreshes.Load(), "the source was not asked again while the hung refresh was in flight")
@@ -2169,8 +2278,8 @@ func TestProxy_KeepsAtMostOneRefreshInFlight(t *testing.T) {
 	for range 3 {
 		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
 
-		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-		assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
 	}
 
 	_, err := e.proxy.refresh(t.Context(), "real-token")
@@ -2195,25 +2304,6 @@ func TestProxy_DiscardsWhatAnAbandonedTokenSourceReturnsLate(t *testing.T) {
 		// The build gives the source whose first call hangs, and what frees it.
 		build func(t *testing.T) (*funcTokens, func())
 	}{
-		{
-			name: "Token",
-			build: func(t *testing.T) (*funcTokens, func()) {
-				blocked, release := blockedSource(t, "late-token")
-
-				var asked atomic.Int32
-
-				return &funcTokens{
-					token: func(ctx context.Context) (string, error) {
-						if asked.Add(1) == 1 {
-							return blocked(ctx)
-						}
-
-						return "real-token", nil
-					},
-					refresh: func(context.Context) (string, error) { return "new-token", nil },
-				}, release
-			},
-		},
 		{
 			name: "Refresh",
 			build: func(t *testing.T) (*funcTokens, func()) {
@@ -2254,8 +2344,8 @@ func TestProxy_DiscardsWhatAnAbandonedTokenSourceReturnsLate(t *testing.T) {
 
 			resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
 
-			require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-			assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+			require.Equal(t, http.StatusBadGateway, resp.StatusCode)
+			assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
 
 			// The source answers now, after the proxy gave up.
 			release()
@@ -2281,8 +2371,8 @@ func TestProxy_RejectsARefreshThatReturnsATokenWithAnError(t *testing.T) {
 
 	resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
 
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
 	assert.Len(t, e.upstream.requests(), 1, "the request was not sent again with the token that came with the error")
 }
 
@@ -2474,12 +2564,15 @@ func TestProxy_ClassifiesWhatAuth0Refuses(t *testing.T) {
 			resp, content := e.do(http.MethodGet, test.target+"?per_page=1", nil)
 
 			// The plugin gets what Auth0 answered, except for a body that the proxy
-			// cannot check, which it never passed on.
+			// cannot check, which it never passed on. The status is still the one
+			// of Auth0.
+			assert.Equal(t, test.status, resp.StatusCode)
+
 			if test.contentType == "application/json" {
-				assert.Equal(t, test.status, resp.StatusCode)
 				assert.Equal(t, test.body, string(content), "the body is passed on as it is")
 			} else {
-				assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+				assert.Equal(t, "unsupported_response", errorBody(t, content)["errorCode"])
+				assert.NotContains(t, string(content), test.body)
 			}
 
 			summary := e.proxy.Summary()
@@ -2781,4 +2874,123 @@ func TestProxy_KeepsWhatTheCommandAsksToKeep(t *testing.T) {
 		assert.NotContains(t, fmt.Sprintf("%+v", calls), "kept-value")
 		assert.NotContains(t, fmt.Sprintf("%+v", calls), "encryption_key")
 	})
+}
+
+func TestProxy_forward_ReadsTheBodyAfterWaitingForASlot(t *testing.T) {
+	e := startProxy(t, []string{"create:clients"}, okJSON, func(c *Config) { c.readTimeout = 500 * time.Millisecond })
+
+	// Every slot is taken, so the call waits.
+	for range maxInFlight {
+		e.proxy.slots <- struct{}{}
+	}
+
+	conn, err := tls.Dial("tcp", e.proxy.addr, &tls.Config{RootCAs: e.pool})
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetDeadline(time.Now().Add(20*time.Second)))
+
+	_, err = io.WriteString(conn, strings.Join([]string{
+		"POST /api/v2/clients HTTP/1.1",
+		"Host: " + e.proxy.addr,
+		"Authorization: Bearer " + e.proxy.secret,
+		"Content-Type: application/json",
+		"Content-Length: 2",
+		"Connection: close",
+		"", "",
+	}, "\r\n"))
+	require.NoError(t, err)
+
+	// The wait outlasts the read timeout of the server, which started with the
+	// headers.
+	time.Sleep(900 * time.Millisecond)
+
+	for range maxInFlight {
+		<-e.proxy.slots
+	}
+
+	_, err = io.WriteString(conn, "{}")
+	require.NoError(t, err)
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	content, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode, string(content))
+	require.Len(t, e.upstream.requests(), 1)
+	assert.Equal(t, "{}", string(e.upstream.requests()[0].body), "the body was read in full")
+}
+
+func TestProxy_ATransientRenewalFailureIsNotAnExpiredSession(t *testing.T) {
+	e := startProxy(t, []string{"read:clients"}, rejectEverything)
+
+	e.tokens.mu.Lock()
+	e.tokens.refreshErr = errors.New("dial tcp: i/o timeout")
+	e.tokens.mu.Unlock()
+
+	// Each failed renewal is an ask of the source, so it counts against the
+	// refreshes of the run, which is what keeps a tenant that is down from being
+	// asked again and again.
+	for range maxRefreshes {
+		resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		assert.Equal(t, "upstream_failed", errorBody(t, content)["errorCode"])
+	}
+
+	assert.Equal(t, maxRefreshes, e.tokens.refreshCount())
+
+	// Once the limit is reached the session is given up, and the source is not
+	// asked again.
+	resp, content := e.do(http.MethodGet, "/api/v2/clients", nil)
+
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	assert.Equal(t, "session_expired", errorBody(t, content)["errorCode"])
+	assert.Equal(t, maxRefreshes, e.tokens.refreshCount())
+}
+
+func TestProxy_AddsItsProductToTheUserAgent(t *testing.T) {
+	tests := []struct {
+		name   string
+		header []string
+		want   string
+	}{
+		{name: "the user agent of the plugin stays first", header: []string{"User-Agent", "checkmate/1.0"}, want: "checkmate/1.0 auth0-cli-plugin/auth0.checkmate"},
+		{name: "a plugin with no user agent gets the product alone", header: []string{"User-Agent", ""}, want: "auth0-cli-plugin/auth0.checkmate"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := startProxy(t, []string{"read:clients"}, okJSON)
+
+			resp, _ := e.do(http.MethodGet, "/api/v2/clients", nil, test.header...)
+
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Len(t, e.upstream.requests(), 1)
+			assert.Equal(t, []string{test.want}, e.upstream.requests()[0].header.Values("User-Agent"))
+		})
+	}
+}
+
+func TestProductVersion(t *testing.T) {
+	tests := []struct {
+		id   string
+		want string
+	}{
+		{"auth0/checkmate", "auth0.checkmate"},
+		{"acme/my-plugin", "acme.my-plugin"},
+		{"we ird/x\ty", "we_ird.x_y"},
+		{"a;b/c(d)", "a_b.c_d_"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.id, func(t *testing.T) {
+			assert.Equal(t, test.want, productVersion(test.id))
+		})
+	}
 }

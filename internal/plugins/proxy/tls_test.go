@@ -38,7 +38,7 @@ func TestNewCertificate(t *testing.T) {
 	require.Len(t, parsed.IPAddresses, 1)
 	assert.True(t, parsed.IPAddresses[0].Equal(net.IPv4(127, 0, 0, 1)))
 	assert.Equal(t, now.Add(-5*time.Minute), parsed.NotBefore)
-	assert.Equal(t, now.Add(24*time.Hour), parsed.NotAfter)
+	assert.Equal(t, now.Add(365*24*time.Hour), parsed.NotAfter)
 
 	pool := x509.NewCertPool()
 	pool.AddCert(parsed)
@@ -52,6 +52,7 @@ func TestNewCertificate(t *testing.T) {
 	assert.NoError(t, verify("127.0.0.1", now))
 	assert.Error(t, verify("localhost", now), "only the loopback address is covered")
 	assert.Error(t, verify("example.com", now))
-	assert.Error(t, verify("127.0.0.1", now.Add(25*time.Hour)), "it expires")
+	assert.NoError(t, verify("127.0.0.1", now.Add(30*24*time.Hour)), "it outlives a run of days")
+	assert.Error(t, verify("127.0.0.1", now.Add(366*24*time.Hour)), "it expires")
 	assert.Error(t, verify("127.0.0.1", now.Add(-6*time.Minute)), "it is not valid before the allowed clock skew")
 }

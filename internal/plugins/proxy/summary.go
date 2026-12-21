@@ -31,9 +31,14 @@ const (
 // Auth0 is a refusal, which the user cannot fix by declaring a scope. The other
 // 4xx answers are normal answers that the plugin handles itself, so they are not
 // recorded.
+//
+// A call that the proxy rejected for another reason, such as one with the wrong
+// Host header or a path that is not canonical, is neither. The user cannot fix it
+// by declaring a scope either, so it has a kind of its own.
 const (
-	KindScope   = "scope"
-	KindRefused = "refused"
+	KindScope    = "scope"
+	KindRefused  = "refused"
+	KindRejected = "rejected"
 )
 
 // denial is a call that was denied, with how often.
@@ -59,7 +64,7 @@ type denial struct {
 
 	count int
 
-	// Kind is KindScope or KindRefused.
+	// Kind is KindScope, KindRefused or KindRejected.
 	Kind string
 
 	// Status is the HTTP status that Auth0 answered with, or zero when the proxy
@@ -96,8 +101,14 @@ type denialLog struct {
 	// than a scope, in the order they first happened.
 	refusals []denial
 
-	// The total is how many calls the proxy denied.
+	// The total is how many calls the proxy denied for a scope problem.
 	total int
+
+	// The rejected are the different calls that the proxy rejected for a reason
+	// other than a scope, such as a Host header that is not its own, in the order
+	// they first happened, and the rejected total counts all of them.
+	rejected      []denial
+	rejectedTotal int
 
 	// The scope refusals are the calls that Auth0 refused because the session
 	// lacks a scope that the plugin declared.
@@ -248,6 +259,38 @@ func (l *denialLog) listed() []denial {
 	return scoped[:min(len(scoped), maxListedDenials)]
 }
 
+// rejectRequest records a call that the proxy rejected without it being a scope
+// problem, with the error code that the plugin got. Its request was not valid, as
+// with a wrong Host header, a path that is not canonical, a method that is not
+// allowed or a path that is ambiguous, or it was for a path outside the API.
+func (l *denialLog) rejectRequest(method, path string, code errorCode) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.rejectedTotal++
+
+	entry := denial{
+		what:      safeText(method) + " " + safeText(path),
+		method:    safeText(method),
+		path:      safeText(path),
+		count:     1,
+		Kind:      KindRejected,
+		ErrorCode: string(code),
+	}
+
+	for n := range l.rejected {
+		if l.rejected[n].same(entry) {
+			l.rejected[n].count++
+
+			return
+		}
+	}
+
+	if len(l.rejected) < maxRememberedDenials {
+		l.rejected = append(l.rejected, entry)
+	}
+}
+
 // refuse records a call that Auth0 refused with the status 401 or 403. The error
 // code and the message are those of the JSON body of the answer, or empty. The
 // call is a scope problem only when Auth0 said so with the code insufficient_scope.
@@ -296,7 +339,7 @@ func (l *denialLog) refuse(method, path string, status int, errorCode, message s
 // DeniedCall is one kind of call that was denied or refused, for the error
 // envelope of agent mode.
 type DeniedCall struct {
-	// Kind is KindScope or KindRefused.
+	// Kind is KindScope, KindRefused or KindRejected.
 	Kind   string `json:"kind"`
 	Method string `json:"method"`
 	Path   string `json:"path"`
@@ -323,9 +366,9 @@ func (l *denialLog) deniedCalls() []DeniedCall {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	calls := make([]DeniedCall, 0, len(l.kept)+len(l.refusals))
+	calls := make([]DeniedCall, 0, len(l.kept)+len(l.refusals)+len(l.rejected))
 
-	for _, list := range [][]denial{l.kept, l.refusals} {
+	for _, list := range [][]denial{l.kept, l.refusals, l.rejected} {
 		for _, d := range list {
 			calls = append(calls, DeniedCall{
 				Kind:      d.Kind,
@@ -341,6 +384,12 @@ func (l *denialLog) deniedCalls() []DeniedCall {
 	}
 
 	return calls
+}
+
+// listedRejected returns the rejected calls that the summary names, at most
+// maxListedDenials, in the order they first happened.
+func (l *denialLog) listedRejected() []denial {
+	return l.rejected[:min(len(l.rejected), maxListedDenials)]
 }
 
 // listedRefusals returns the refusals that the summary names, at most
@@ -398,12 +447,6 @@ func cleanText(s string, limit int) string {
 	}
 
 	return plugins.SafeText(s)
-}
-
-// summary returns what was denied, or an empty string when nothing was, with no
-// line wrapped. See summaryAt.
-func (l *denialLog) summary(pluginID string) string {
-	return l.summaryAt(pluginID, 0)
 }
 
 // summaryAt returns what was denied, or an empty string when nothing was. It is a
@@ -475,6 +518,23 @@ func (l *denialLog) summaryAt(pluginID string, width int) string {
 		}
 
 		if other := l.otherRefused - covered; other > 0 {
+			call(fmt.Sprintf("%d other", other))
+		}
+	}
+
+	if l.rejectedTotal > 0 {
+		line(plural(l.rejectedTotal, "API call was", "API calls were") + " rejected by the proxy, not a scope problem:")
+
+		listed := l.listedRejected()
+		covered := 0
+
+		for _, d := range listed {
+			call(d.what + ": " + d.ErrorCode)
+
+			covered += d.count
+		}
+
+		if other := l.rejectedTotal - covered; other > 0 {
 			call(fmt.Sprintf("%d other", other))
 		}
 	}

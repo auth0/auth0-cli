@@ -14,10 +14,11 @@ import (
 	"time"
 )
 
-// The lifetime of the certificate of a run.
+// The lifetime of the certificate of a run. The key is ephemeral, so a long
+// lifetime costs nothing, and a run that has no time limit may last for days.
 const (
 	certBackdate = 5 * time.Minute
-	certLifetime = 24 * time.Hour
+	certLifetime = 365 * 24 * time.Hour
 )
 
 // newCertificate makes the certificate that the proxy serves with. It is
