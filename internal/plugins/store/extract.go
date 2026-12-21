@@ -12,10 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/auth0/auth0-cli/internal/plugins"
 	"github.com/auth0/auth0-cli/internal/plugins/registry"
 )
 
@@ -213,14 +213,6 @@ func writeEntry(entry archiveEntry, path string, limit int64) (sum string, size 
 	return hex.EncodeToString(hasher.Sum(nil)), size, content.Bytes(), nil
 }
 
-// windowsDeviceNames are the names that Windows reserves for devices, with or
-// without an extension, in any case.
-var windowsDeviceNames = []string{
-	"con", "prn", "aux", "nul",
-	"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
-	"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-}
-
 // badFileName says why name is not a plain file name, or returns an empty string
 // when it is one. A plain file name has no directory part in either style, no
 // drive letter, no control characters, no dot or space at its end, and is not
@@ -228,14 +220,12 @@ var windowsDeviceNames = []string{
 // depend on the system, so that a plugin that installs here can be installed
 // everywhere.
 func badFileName(name string) string {
-	stem, _, _ := strings.Cut(name, ".")
-
 	switch {
 	case name == "" || name == "." || name == "..":
 		return "it names no file"
 	case strings.HasSuffix(name, ".") || strings.HasSuffix(name, " "):
 		return "it ends with a dot or a space"
-	case slices.Contains(windowsDeviceNames, strings.ToLower(strings.TrimRight(stem, " "))):
+	case plugins.IsWindowsDeviceName(name):
 		return "it is a device name on Windows"
 	case strings.ContainsAny(name, `/\`):
 		return "it has a directory part"

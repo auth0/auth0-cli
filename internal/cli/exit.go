@@ -13,6 +13,7 @@ import (
 
 	"github.com/auth0/auth0-cli/internal/config"
 	"github.com/auth0/auth0-cli/internal/display"
+	"github.com/auth0/auth0-cli/internal/plugins/proxy"
 )
 
 // The machine-readable failure class (usage, auth, not_found, ...) Is carried by
@@ -107,6 +108,93 @@ func (e validationError) Unwrap() error { return e.err }
 
 func (e validationError) ErrorDetails() json.RawMessage { return e.details }
 
+// pluginError is a failure of a plugin run: the plugin exited with a non-zero
+// code, ran out of time, was interrupted, or could not be started. It classifies
+// as "plugin" in the JSON error envelope and carries which plugin it was and the
+// exit code of the process in the envelope's "details" (the plugin's own code when
+// it exited by itself, otherwise the code the CLI exits with), so a script can tell
+// the failure of a plugin from a failure of the CLI. A plugin that exited by itself
+// ends the process with its own exit code, see exitCodeForError.
+type pluginError struct {
+	err      error
+	reason   string
+	pluginID string
+	version  string
+
+	// ExitCode is the code the plugin exited with, or zero when it did not exit by
+	// itself.
+	exitCode int
+
+	// DeniedCalls are the calls that the proxy denied or Auth0 refused during the
+	// run. It is nil when no proxy ran, and then the details have no list of
+	// denied calls. It is not nil, though maybe empty, for a run that was started.
+	deniedCalls []proxy.DeniedCall
+}
+
+func (e pluginError) Error() string { return e.err.Error() }
+
+func (e pluginError) Unwrap() error { return e.err }
+
+func (e pluginError) ErrorDetails() json.RawMessage {
+	var denied *[]proxy.DeniedCall
+	if e.deniedCalls != nil {
+		denied = &e.deniedCalls
+	}
+
+	// The exit code of the plugin is its own. For any other failure of a run that
+	// was started it is the code the process exits with, so a script reading the
+	// envelope sees the same code the shell does.
+	code := e.exitCode
+	if e.reason != "plugin_exit" {
+		code = exitCodeForError(e)
+	}
+
+	details, err := json.Marshal(struct {
+		PluginID    string              `json:"pluginId"`
+		Version     string              `json:"version"`
+		ExitCode    int                 `json:"exitCode,omitempty"`
+		DeniedCalls *[]proxy.DeniedCall `json:"deniedCalls,omitempty"`
+	}{e.pluginID, e.version, code, denied})
+	if err != nil {
+		return nil
+	}
+
+	return details
+}
+
+// pluginNotInstalledError is the failure of a command that is not a command of
+// the CLI but is the name of a plugin in the registry. It tells how to install the
+// plugin. It classifies as "not_found", with the reason "plugin_not_installed",
+// and carries the plugin and the install command in the envelope's "details".
+type pluginNotInstalledError struct {
+	// The ID of the plugin, such as auth0/checkmate, the part of it that is typed
+	// as a command, and the command that installs it.
+	id      string
+	name    string
+	command string
+}
+
+// installCommand is the command that installs the plugin.
+func (e pluginNotInstalledError) installCommand() string {
+	return e.command
+}
+
+func (e pluginNotInstalledError) Error() string {
+	return fmt.Sprintf("Plugin %q is available. Install it with: %s", e.name, e.installCommand())
+}
+
+func (e pluginNotInstalledError) ErrorDetails() json.RawMessage {
+	details, err := json.Marshal(struct {
+		PluginID       string `json:"pluginId"`
+		InstallCommand string `json:"installCommand"`
+	}{e.id, e.installCommand()})
+	if err != nil {
+		return nil
+	}
+
+	return details
+}
+
 // errorClass returns a stable, machine-readable classification for an error. It
 // is the single source of truth shared by exit-code mapping, the JSON error
 // envelope, and analytics tracking.
@@ -128,6 +216,16 @@ func errorClass(err error) string {
 	var validationErr validationError
 	if errors.As(err, &validationErr) {
 		return "validation"
+	}
+
+	var pluginErr pluginError
+	if errors.As(err, &pluginErr) {
+		return "plugin"
+	}
+
+	var notInstalledErr pluginNotInstalledError
+	if errors.As(err, &notInstalledErr) {
+		return "not_found"
 	}
 
 	if errors.Is(err, config.ErrInvalidToken) ||
@@ -214,6 +312,16 @@ func errorReason(err error) string {
 		return "local_validation"
 	}
 
+	var pluginErr pluginError
+	if errors.As(err, &pluginErr) {
+		return pluginErr.reason
+	}
+
+	var notInstalledErr pluginNotInstalledError
+	if errors.As(err, &notInstalledErr) {
+		return "plugin_not_installed"
+	}
+
 	if status, ok := managementHTTPStatus(err); ok {
 		return reasonForHTTPStatus(status)
 	}
@@ -248,12 +356,45 @@ func isNetworkError(err error) bool {
 // scripts that treat any non-zero exit as failure; the granular failure class is
 // still available to agents via the JSON error envelope (see buildErrorEnvelope).
 // Interruption (Ctrl-C) exits 130 and is handled separately in the signal path.
+//
+// The one exception is a plugin that exited with a non-zero code by itself (reason
+// "plugin_exit"): the process exits with that code, see pluginExitCode. A plugin
+// that timed out, was interrupted or could not be started is a failure of the CLI
+// and keeps the generic code.
 func exitCodeForError(err error) int {
 	if err == nil {
 		return exitOK
 	}
 
+	if code, ok := pluginExitCode(err); ok {
+		return code
+	}
+
 	return exitGeneric
+}
+
+// pluginExitCode returns the process exit code for an error that wraps the
+// non-zero exit of a plugin, and false for any other error. The code of the plugin
+// is passed on unchanged when it is in 1..255, which includes 128 plus the signal
+// number that the runner reports for a plugin that a signal ended. A code outside
+// that range (above 255, or negative as Windows can report it) would be cut to its
+// low byte by the operating system and could become 0, so it is mapped into 1..255
+// with ((code-1) mod 255)+1, and a failure never turns into success. A code that
+// the runner could not tell (0 or -1) exits with the generic code.
+func pluginExitCode(err error) (int, bool) {
+	var failed pluginError
+	if !errors.As(err, &failed) || failed.reason != "plugin_exit" {
+		return 0, false
+	}
+
+	switch code := failed.exitCode; {
+	case code >= 1 && code <= 255:
+		return code, true
+	case code == 0 || code == -1:
+		return exitGeneric, true
+	default:
+		return ((code-1)%255+255)%255 + 1, true
+	}
 }
 
 // errorDetailer lets an error contribute structured details (e.g. field-level

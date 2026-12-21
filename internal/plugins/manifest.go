@@ -151,8 +151,9 @@ const (
 // reservedFlagNames lists the flags owned by the CLI itself. A plugin command
 // cannot declare a flag with one of these names.
 //
-// TODO: Read this list from the root command's persistent flags once the
-// dynamic plugin commands land (DXCDT-2605).
+// The list is static because the manifest validator cannot see the commands of
+// the CLI. A test in internal/cli fails when a persistent flag of the root
+// command, an output flag or help is missing from it.
 var reservedFlagNames = []string{
 	"tenant",
 	"json",
@@ -168,19 +169,19 @@ var reservedFlagNames = []string{
 // reservedFlagShorthands lists the single letter flags owned by the CLI
 // itself. A plugin command cannot declare a flag with one of these shorthands.
 // The CLI's persistent flags have no shorthand, so the only reserved one comes
-// from cobra's built-in help flag.
-//
-// TODO: Read this list from the root command's persistent flags once the
-// dynamic plugin commands land (DXCDT-2605).
+// from cobra's built-in help flag. A test in internal/cli fails when a flag of
+// the CLI gets another shorthand.
 var reservedFlagShorthands = []string{
 	"h",
 }
 
 // reservedEnvPrefixes lists the environment variable prefixes that the CLI
-// owns, so a plugin cannot ask for variables that start with them.
+// owns, so a plugin cannot ask for variables that start with them. AUTH0_ covers
+// the credentials of the CLI (AUTH0_DOMAIN, AUTH0_CLIENT_ID, AUTH0_CLIENT_SECRET,
+// AUTH0_API_TOKEN), the settings it reads (AUTH0_CLI_) and the variables it sets
+// for plugins (AUTH0_PLUGIN_). The comparison ignores case.
 var reservedEnvPrefixes = []string{
-	"AUTH0_PLUGIN_",
-	"AUTH0_CLI_",
+	"AUTH0_",
 }
 
 // Manifest is the parsed content of a plugin.json file.
@@ -396,6 +397,52 @@ func NameOf(id string) string {
 	return name
 }
 
+// idPattern is the form of a plugin ID, registry/name. It is the pattern that
+// the manifest and index schemas use, and what makes an ID safe to use as a path.
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$`)
+
+// windowsDeviceNames are the names that Windows reserves for devices, with or
+// without an extension, in any case.
+var windowsDeviceNames = []string{
+	"con", "prn", "aux", "nul",
+	"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+	"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+}
+
+// IsWindowsDeviceName reports whether name is one that Windows reserves for a
+// device: con, prn, aux, nul, com1 to com9 and lpt1 to lpt9, in any case, with or
+// without an extension (such as con.txt), and with spaces before the extension
+// or the end. Windows does not allow such a name for a file or a directory, so
+// the rule applies on every system, which lets what installs on one system
+// install on all of them.
+func IsWindowsDeviceName(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+
+	return slices.Contains(windowsDeviceNames, strings.ToLower(strings.TrimRight(stem, " ")))
+}
+
+// ValidateID returns an error when id is not a plugin ID that can be used on
+// every system. A plugin ID is registry/name: both parts use lowercase letters,
+// digits and hyphens and start with a letter or a digit, which leaves no dot, no
+// space and no separator to trip over. Both parts also become directory names,
+// so neither may be a name that Windows reserves for a device, even on a system
+// where that would work. Every place that accepts a plugin ID, from a manifest, a
+// registry index, a lock file, an approval or the command line, uses this one
+// check.
+func ValidateID(id string) error {
+	if !idPattern.MatchString(id) {
+		return fmt.Errorf("%q is not a plugin ID in the form registry/name", id)
+	}
+
+	for part := range strings.SplitSeq(id, "/") {
+		if IsWindowsDeviceName(part) {
+			return fmt.Errorf("%q is not a plugin ID in the form registry/name: %q cannot be a directory name because it is a device name on Windows", id, part)
+		}
+	}
+
+	return nil
+}
+
 // Name returns the plugin name, which is the part of the ID after the registry.
 func (m *Manifest) Name() string {
 	return NameOf(m.ID)
@@ -404,6 +451,12 @@ func (m *Manifest) Name() string {
 // semanticErrors runs the checks that JSON Schema cannot express.
 func (m *Manifest) semanticErrors() []string {
 	var found ProblemList
+
+	// The schema checks the form of the ID. The names that Windows reserves
+	// are refused here, because the pattern cannot say it.
+	if err := ValidateID(m.ID); err != nil {
+		found.Addf("id: %v", err)
+	}
 
 	commandNames := make(map[string]string, len(m.Commands))
 
@@ -471,7 +524,7 @@ func (m *Manifest) semanticErrors() []string {
 
 		for j, env := range command.Permissions.Env {
 			reserved := slices.ContainsFunc(reservedEnvPrefixes, func(prefix string) bool {
-				return strings.HasPrefix(env.Name, prefix)
+				return strings.HasPrefix(strings.ToUpper(env.Name), prefix)
 			})
 			if reserved {
 				found.Addf("%s.name: %q uses a prefix reserved by the CLI (%s)",
