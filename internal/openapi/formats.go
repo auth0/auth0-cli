@@ -13,10 +13,28 @@ import (
 // ipv4 or cidr), and the oneOf would reject each value as matching more than one.
 // The rules match what the API accepts: netip parsing, with one IP family per format.
 var ipStringFormats = map[string]openapi3.StringFormatValidator{
-	"ipv4":      openapi3.NewIPValidator(true),
-	"ipv6":      openapi3.NewIPValidator(false),
+	"ipv4":      newIPValidator(true),
+	"ipv6":      newIPValidator(false),
 	"cidr":      newCIDRValidator(true),
 	"ipv6_cidr": newCIDRValidator(false),
+}
+
+// newIPValidator accepts an IP address of one IP family. IPv6 zones (fe80::1%eth0)
+// are allowed, because the API accepts them.
+func newIPValidator(isIPv4 bool) openapi3.StringFormatValidator {
+	return openapi3.NewCallbackValidator(func(value string) error {
+		addr, err := netip.ParseAddr(value)
+		if err != nil {
+			return errors.New("not an IP address")
+		}
+		if isIPv4 && !addr.Is4() {
+			return errors.New("not an IPv4 address (it's IPv6)")
+		}
+		if !isIPv4 && !addr.Is6() {
+			return errors.New("not an IPv6 address (it's IPv4)")
+		}
+		return nil
+	})
 }
 
 // newCIDRValidator accepts a CIDR block of one IP family. Host bits may be set

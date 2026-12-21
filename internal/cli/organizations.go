@@ -1036,13 +1036,14 @@ func listMembersRolesOrganizationCmd(cli *cli) *cobra.Command {
 				if err := organizationID.Pick(cmd, &inputs.OrgID, cli.organizationPickerOptions); err != nil {
 					return err
 				}
-				if inputs.RoleID == "" {
-					if err := roleID.Pick(cmd, &inputs.RoleID, cli.rolePickerOptions); err != nil {
-						return err
-					}
-				}
 			} else {
 				inputs.OrgID = args[0]
+			}
+
+			if inputs.RoleID == "" {
+				if err := roleID.Pick(cmd, &inputs.RoleID, cli.rolePickerOptions); err != nil {
+					return err
+				}
 			}
 
 			members, err := cli.getOrgMembersWithSpinner(cmd.Context(), inputs.OrgID, inputs.Number)
