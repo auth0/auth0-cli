@@ -66,6 +66,33 @@ type cli struct {
 	// The transport of the Management API clients, so a command can see or keep their requests.
 	transport *switchableTransport
 
+	// The access token and tenant domain of the session that
+	// setupWithAuthentication opened, kept in memory only, so that a plugin run
+	// can hand the token to its proxy without reading the keyring again. They are
+	// empty until a session was set up. The token must never be printed.
+	accessToken   string
+	sessionDomain string
+
+	// The names of the installed plugins that a core command shadows, with the
+	// plugin ID, see registerPluginCommands.
+	shadowedPlugins map[string]string
+
+	// DoubleDashGuarded is set when guardDoubleDash added a second bare "--" that
+	// the pre-run hook of a plugin command has to take out again.
+	doubleDashGuarded bool
+
+	// The names of the linked plugins that a core command shadows, with the plugin
+	// ID, and the file of the links with the error that made it unusable, when
+	// dev mode is on and the file could not be read. See registerPluginCommands.
+	shadowedLinks map[string]string
+	devLinksPath  string
+	devLinksErr   error
+
+	// The plugin command that is running, which its pre-run hook sets, and the
+	// version of the plugin once its files were verified. It is what the telemetry
+	// of a plugin run reads, see trackPluginRun. It is nil for every other command.
+	pluginRun *pluginRunIdentity
+
 	Config config.Config
 }
 
@@ -247,6 +274,10 @@ func (c *cli) initManagementClients(domain, accessToken string) error {
 	c.api = auth0.NewAPI(api)
 	c.apiv3 = auth0.NewAPIV3(apiv3)
 
+	// Kept in memory only, so a plugin run can hand the session to its proxy.
+	c.accessToken = accessToken
+	c.sessionDomain = domain
+
 	return nil
 }
 
@@ -299,6 +330,13 @@ func noLocalFlagSet(cmd *cobra.Command) bool {
 }
 
 func prepareInteractivity(cmd *cobra.Command) {
+	// Completion runs on the flags of the command that is completed, which it
+	// shares. Marking them would make cobra offer the global flags as required
+	// flags when a value is completed.
+	if cmd.Name() == cobra.ShellCompRequestCmd || cmd.Name() == cobra.ShellCompNoDescRequestCmd {
+		return
+	}
+
 	// A bypass flag carries the payload itself, so skip per-flag required validation.
 	if canPrompt(cmd) || !iostream.IsInputTerminal() || hasRequiredBypassFlag(cmd) {
 		cmd.Flags().VisitAll(func(flag *pflag.Flag) {

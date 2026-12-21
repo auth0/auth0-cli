@@ -445,6 +445,7 @@ func (i *Index) semanticErrors() plugins.ProblemList {
 		path := fmt.Sprintf("plugins[%d]", n)
 
 		found.CheckUnique(pluginPaths, plugin.ID, path, "id", "plugin id")
+		found.CheckID(plugin.ID, path+".id")
 
 		// The versions of a plugin with a ref are checked once they are fetched.
 		if plugin.Ref != nil {
@@ -455,6 +456,20 @@ func (i *Index) semanticErrors() plugins.ProblemList {
 
 		if _, ok := plugin.Version(plugin.Latest); !ok {
 			found.Addf("%s.latest: version %q is not listed in versions", path, plugin.Latest)
+		}
+	}
+
+	for n, revocation := range i.Revocations {
+		found.CheckID(revocation.ID, fmt.Sprintf("revoked[%d].id", n))
+	}
+
+	for n, deprecation := range i.Deprecations {
+		path := fmt.Sprintf("deprecated[%d]", n)
+
+		found.CheckID(deprecation.ID, path+".id")
+
+		if deprecation.Replacement != "" {
+			found.CheckID(deprecation.Replacement, path+".replacement")
 		}
 	}
 
@@ -917,8 +932,9 @@ func checkRecordSecrets(permissionsPath string, secrets []plugins.SecretPermissi
 }
 
 // checkArtifacts checks that every artifact of a version record is for a
-// supported platform that the record lists, and that no platform has two
-// artifacts. The record is at recordPath.
+// supported platform that the record lists, that no platform has two artifacts,
+// and that the executable of a Windows artifact is an .exe file. The record is
+// at recordPath.
 func checkArtifacts(recordPath string, record VersionRecord) plugins.ProblemList {
 	var found plugins.ProblemList
 
@@ -936,6 +952,13 @@ func checkArtifacts(recordPath string, record VersionRecord) plugins.ProblemList
 			found.Addf("%s: platform %q is not listed in platforms", artifactPath, platform)
 		case duplicate:
 			found.Addf("%s: duplicate artifact for platform %q, already used by %s", artifactPath, platform, first)
+		}
+
+		// A script cannot be a plugin: Windows runs .bat and .cmd files through the
+		// command interpreter, which does not read the arguments the way a program
+		// does.
+		if ok && platform.OS() == "windows" && !strings.HasSuffix(strings.ToLower(artifact.Bin), ".exe") {
+			found.Addf("%s.bin: %q must end in .exe, because a plugin on Windows is a program and not a .bat or .cmd script", artifactPath, artifact.Bin)
 		}
 
 		artifactPaths[platform] = artifactPath
