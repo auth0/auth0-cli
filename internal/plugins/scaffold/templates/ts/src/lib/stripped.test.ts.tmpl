@@ -1,0 +1,40 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseStripped, recordStripped, Stripped, strippedHeader } from "./stripped";
+
+describe("parseStripped", () => {
+  const cases: { header: string | null | undefined; want: string[] }[] = [
+    { header: null, want: [] },
+    { header: "", want: [] },
+    { header: "client_secret", want: ["client_secret"] },
+    { header: "client_secret,signing_keys", want: ["client_secret", "signing_keys"] },
+    { header: " client_secret , ,signing_keys,", want: ["client_secret", "signing_keys"] },
+  ];
+
+  test.each(cases)("reads $header", ({ header, want }) => {
+    expect(parseStripped(header)).toEqual(want);
+  });
+});
+
+describe("recordStripped", () => {
+  test("records the header of every response", async () => {
+    const stripped = new Stripped();
+    const base = Object.assign(
+      async (input: string | URL | Request) => {
+        const headers: Record<string, string> = String(input).includes("strip") ? { [strippedHeader]: "signing_keys,client_secret" } : {};
+        return new Response("{}", { headers });
+      },
+      { preconnect: () => {} },
+    );
+    const wrapped = recordStripped(base, stripped);
+
+    await wrapped("https://127.0.0.1:1/plain");
+    expect(stripped.list()).toEqual([]);
+    expect(stripped.has("client_secret")).toBe(false);
+
+    await wrapped("https://127.0.0.1:1/strip");
+    expect(stripped.has("client_secret")).toBe(true);
+    expect(stripped.has("name")).toBe(false);
+    expect(stripped.list()).toEqual(["client_secret", "signing_keys"]);
+  });
+});
