@@ -164,16 +164,16 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
 				}, inputs.Query)
 			}
 
-			var list *management.ActionList
+			var list []*management.Action
 
 			if err := ansi.Waiting(func() (err error) {
-				list, err = cli.api.Action.List(cmd.Context(), management.PerPage(defaultPageSize))
+				list, err = cli.listActions(cmd.Context())
 				return err
 			}); err != nil {
 				return fmt.Errorf("failed to list actions: %w", err)
 			}
 
-			cli.renderer.ActionList(list.Actions)
+			cli.renderer.ActionList(list)
 
 			return nil
 		},
@@ -842,14 +842,37 @@ func diffActionCmd(cli *cli) *cobra.Command {
 	return cmd
 }
 
+// listActions fetches every page of actions matching the given options.
+func (c *cli) listActions(ctx context.Context, opts ...management.RequestOption) ([]*management.Action, error) {
+	var actions []*management.Action
+
+	for page := 0; ; page++ {
+		pageOpts := append([]management.RequestOption{
+			management.PerPage(defaultPageSize),
+			management.Page(page),
+		}, opts...)
+
+		list, err := c.api.Action.List(ctx, pageOpts...)
+		if err != nil {
+			return nil, err
+		}
+
+		actions = append(actions, list.Actions...)
+
+		if len(list.Actions) == 0 || len(actions) >= list.Total {
+			return actions, nil
+		}
+	}
+}
+
 func (c *cli) actionPickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.Action.List(ctx)
+	list, err := c.listActions(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-	for _, r := range list.Actions {
+	for _, r := range list {
 		label := fmt.Sprintf("%s %s", r.GetName(), ansi.Faint("("+r.GetID()+")"))
 
 		opts = append(opts, pickerOption{value: r.GetID(), label: label})
@@ -863,13 +886,13 @@ func (c *cli) actionPickerOptions(ctx context.Context) (pickerOptions, error) {
 }
 
 func (c *cli) unDeployedActionPickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.Action.List(ctx, management.Parameter("deployed", "false"))
+	list, err := c.listActions(ctx, management.Parameter("deployed", "false"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list actions: %w", err)
 	}
 
 	var opts pickerOptions
-	for _, r := range list.Actions {
+	for _, r := range list {
 		label := fmt.Sprintf("%s %s", r.GetName(), ansi.Faint("("+r.GetID()+")"))
 
 		opts = append(opts, pickerOption{value: r.GetID(), label: label})

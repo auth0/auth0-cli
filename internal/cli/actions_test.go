@@ -52,6 +52,43 @@ func TestActionsListCmd(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("it lists actions from every page", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		actionAPI := mock.NewMockActionAPI(ctrl)
+		gomock.InOrder(
+			actionAPI.EXPECT().
+				List(context.Background(), gomock.Any()).
+				Return(&management.ActionList{
+					List:    management.List{Total: 2},
+					Actions: []*management.Action{{ID: auth0.String("action-1"), Name: auth0.String("first-action")}},
+				}, nil),
+			actionAPI.EXPECT().
+				List(context.Background(), gomock.Any()).
+				Return(&management.ActionList{
+					List:    management.List{Total: 2},
+					Actions: []*management.Action{{ID: auth0.String("action-2"), Name: auth0.String("second-action")}},
+				}, nil),
+		)
+
+		stdout := &bytes.Buffer{}
+		cli := &cli{
+			renderer: &display.Renderer{
+				MessageWriter: io.Discard,
+				ResultWriter:  stdout,
+			},
+			api: &auth0.API{Action: actionAPI},
+		}
+
+		cmd := listActionsCmd(cli)
+		err := cmd.Execute()
+
+		assert.NoError(t, err)
+		assert.Contains(t, stdout.String(), "first-action")
+		assert.Contains(t, stdout.String(), "second-action")
+	})
+
 	t.Run("it returns error when API fails", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -409,7 +446,7 @@ func TestActionsPickerOptions(t *testing.T) {
 
 			actionAPI := mock.NewMockActionAPI(ctrl)
 			actionAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any()).
 				Return(&management.ActionList{
 					Actions: test.actions}, test.apiError)
 
@@ -621,4 +658,40 @@ func TestActionsInputModulesToActionModules(t *testing.T) {
 		_, err := inputModulesToActionModules([]string{"module_id=mod_123,foo=bar"})
 		assert.ErrorContains(t, err, "unknown key")
 	})
+}
+
+func TestActionPickerOptionsPagination(t *testing.T) {
+	pickers := map[string]func(*cli, context.Context) (pickerOptions, error){
+		"all actions":                   (*cli).actionPickerOptions,
+		"undeployed actions":            (*cli).unDeployedActionPickerOptions,
+		"custom token exchange actions": (*cli).customTokenExchangeActionPickerOptions,
+	}
+
+	for name, picker := range pickers {
+		t.Run("it offers "+name+" from every page", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			actionAPI := mock.NewMockActionAPI(ctrl)
+			var page int
+			actionAPI.EXPECT().
+				List(context.Background(), gomock.Any()).
+				DoAndReturn(func(context.Context, ...management.RequestOption) (*management.ActionList, error) {
+					page++
+					id := fmt.Sprintf("action-%d", page)
+					return &management.ActionList{
+						List:    management.List{Total: 2},
+						Actions: []*management.Action{{ID: auth0.String(id), Name: auth0.String(id)}},
+					}, nil
+				}).
+				MinTimes(1)
+
+			cli := &cli{api: &auth0.API{Action: actionAPI}}
+
+			options, err := picker(cli, context.Background())
+
+			assert.NoError(t, err)
+			assert.Len(t, options, 2)
+		})
+	}
 }
