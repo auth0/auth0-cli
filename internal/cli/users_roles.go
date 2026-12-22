@@ -304,18 +304,17 @@ func userRolesToAddPickerOptions(ctx context.Context, cli *cli, userID string) (
 		return nil, fmt.Errorf("failed to read the current roles for user with ID %q: %w", userID, err)
 	}
 
-	var roleList *management.RoleList
-	roleList, err = cli.api.Role.List(ctx)
+	roles, err := cli.listAllRoles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list all roles: %w", err)
 	}
 
-	if len(roleList.Roles) == len(currentUserRoleList.Roles) {
+	if len(roles) == len(currentUserRoleList.Roles) {
 		return nil, fmt.Errorf("the user with ID %q has all roles assigned already", userID)
 	}
 
 	var options []string
-	for _, role := range roleList.Roles {
+	for _, role := range roles {
 		if !containsRole(currentUserRoleList.Roles, role.GetID()) {
 			options = append(options, fmt.Sprintf("%s (Name: %s)", role.GetID(), role.GetName()))
 		}

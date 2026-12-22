@@ -82,7 +82,7 @@ func TestOrganizationsPickerOptions(t *testing.T) {
 
 			organizationAPI := mock.NewMockOrganizationAPI(ctrl)
 			organizationAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any()).
 				Return(&management.OrganizationList{
 					Organizations: test.organizations}, test.apiError)
 
@@ -99,6 +99,42 @@ func TestOrganizationsPickerOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOrganizationsPickerOptionsPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	organizationAPI := mock.NewMockOrganizationAPI(ctrl)
+	gomock.InOrder(
+		organizationAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.OrganizationList{
+				List: management.List{Start: 0, Limit: 1, Total: 2},
+				Organizations: []*management.Organization{
+					{ID: auth0.String("org-1"), Name: auth0.String("first-org")},
+				},
+			}, nil),
+		organizationAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.OrganizationList{
+				List: management.List{Start: 1, Limit: 1, Total: 2},
+				Organizations: []*management.Organization{
+					{ID: auth0.String("org-2"), Name: auth0.String("second-org")},
+				},
+			}, nil),
+	)
+
+	cli := &cli{
+		api: &auth0.API{Organization: organizationAPI},
+	}
+
+	options, err := cli.organizationPickerOptions(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, pickerOptions{
+		{value: "org-1", label: "first-org (org-1)"},
+		{value: "org-2", label: "second-org (org-2)"},
+	}, options)
 }
 
 func TestInvitationsPickerOptions(t *testing.T) {
