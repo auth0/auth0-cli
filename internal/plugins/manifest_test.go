@@ -284,7 +284,7 @@ func TestParseManifest_Valid(t *testing.T) {
 		manifest, err := ParseManifest(readValidManifest(t))
 		require.NoError(t, err)
 
-		assert.Equal(t, "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/plugin.v1.schema.json", manifest.Schema)
+		assert.Equal(t, "https://raw.githubusercontent.com/auth0/cli-plugins-registry/main/schema/plugin.v1.schema.json", manifest.Schema)
 		assert.Equal(t, "auth0/checkmate", manifest.ID)
 		assert.Equal(t, "checkmate", manifest.Name())
 		assert.Equal(t, "1.0.0", manifest.Version)

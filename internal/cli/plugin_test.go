@@ -285,7 +285,7 @@ func (e *pluginEnv) releaseAs(id string, platform plugins.Platform, version stri
 
 // pluginArtifactPath is where the archive of a version of a plugin is served.
 func pluginArtifactPath(name, version string) string {
-	return "/auth0/auth0-cli-plugins/releases/download/v" + version + "/" + name + ".tar.gz"
+	return "/auth0/cli-plugins-registry/releases/download/v" + version + "/" + name + ".tar.gz"
 }
 
 // index returns a builder for an index with the test plugin, whose latest

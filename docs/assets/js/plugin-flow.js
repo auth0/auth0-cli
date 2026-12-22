@@ -242,8 +242,8 @@
               text: 'The CLI downloads the registry index and the signature from the registry. It trusts neither yet. Plugin records can sit in files that the index pins by hash, and those are checked against that hash as well.',
               data: [{
                 label: 'Requests (default registry URL)', lines: [
-                  'GET https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/index.json',
-                  'GET https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/index.json.sig',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/index.json',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/index.json.sig',
                   note(FETCH_NOTE)]
               }]
             },

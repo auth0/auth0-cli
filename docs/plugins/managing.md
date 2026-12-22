@@ -288,7 +288,7 @@ targets/<sha256>.index.json
 plugins/<name>.json
 ```
 
-`<N>` is a version number, and `<sha256>` is the hash of the index. After the last root, a 403 for the next root file means that there is no newer root, so mirrors on S3 or CloudFront, which answer 403 for a missing file, work too. The default URL is `https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/`. The URL must use `https`. In `AUTH0_CLI_AUTH_MODE=env` the CLI does not read `config.json`, so the mirror does not apply there.
+`<N>` is a version number, and `<sha256>` is the hash of the index. After the last root, a 403 for the next root file means that there is no newer root, so mirrors on S3 or CloudFront, which answer 403 for a missing file, work too. The default URL is `https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/`. The URL must use `https`. In `AUTH0_CLI_AUTH_MODE=env` the CLI does not read `config.json`, so the mirror does not apply there.
 
 The `auth0` registry is the only one. Every install comes from the signed index, so the CLI does not install from a local file.
 
