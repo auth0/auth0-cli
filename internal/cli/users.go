@@ -92,7 +92,7 @@ var (
 		Name:       "Query",
 		LongForm:   "query",
 		ShortForm:  "q",
-		Help:       "Search query in Lucene query syntax.\n\nFor example: `email:\"user123@*.com\" OR (user_id:\"user-id-123\" AND name:\"Bob\")`\n\n For more info: https://auth0.com/docs/users/user-search/user-search-query-syntax.",
+		Help:       "Search query in Lucene query syntax.\n\nFor example: `email:user123@*.com OR (user_id:\"user-id-123\" AND name:\"Bob\")`\n\n For more info: https://auth0.com/docs/manage-users/user-search/user-search-query-syntax.",
 		IsRequired: true,
 	}
 
@@ -203,6 +203,8 @@ Use '--schema' to see available query parameters.`,
   auth0 users search -q name:"Bob" -s "name:1" --number 200
   auth0 users search -q name:"Bob" -s "name:1" -n 200 -p --json
   auth0 users search -q name:"Bob" -s "name:1" -n 200 --csv
+
+  # Discover the query schema
   auth0 users search --schema
   auth0 users search --schema --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {

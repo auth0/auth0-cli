@@ -11,9 +11,12 @@ import (
 
 	"github.com/auth0/go-auth0"
 	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
+	"github.com/auth0/go-auth0/v3/management/core"
 	"github.com/spf13/cobra"
 
 	"github.com/auth0/auth0-cli/internal/ansi"
+	"github.com/auth0/auth0-cli/internal/display"
 	"github.com/auth0/auth0-cli/internal/prompt"
 )
 
@@ -88,7 +91,21 @@ var (
 		LongForm: "token-dialect",
 		Help:     "Dialect of access tokens for this API. Can be one of access_token, access_token_authz, rfc9068_profile, or rfc9068_profile_authz.",
 	}
+	apiSearchFilter = searchFilterFlag(
+		[]string{"id", "identifier", "name", "updated_at"},
+		`name:"My API"`,
+		`name co "billing" and updated_at gt "2026-01-01"`,
+	)
+	apiSearchSort   = searchSortFlag(resourceServerSortFields...)
+	apiSearchFields = searchFieldsFlag("id", "name", "identifier")
 )
+
+// resourceServerSortFields are the fields `apis search` can sort by.
+var resourceServerSortFields = []string{
+	string(managementv3.ResourceServerSortFieldEnumName),
+	string(managementv3.ResourceServerSortFieldEnumIdentifier),
+	string(managementv3.ResourceServerSortFieldEnumUpdatedAt),
+}
 
 var (
 	apiTokenDialectNone    = "<NONE>"
@@ -113,6 +130,7 @@ func apisCmd(cli *cli) *cobra.Command {
 
 	cmd.SetUsageTemplate(resourceUsageTemplate())
 	cmd.AddCommand(listApisCmd(cli))
+	cmd.AddCommand(searchApisCmd(cli))
 	cmd.AddCommand(createAPICmd(cli))
 	cmd.AddCommand(showAPICmd(cli))
 	cmd.AddCommand(updateAPICmd(cli))
@@ -158,8 +176,12 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
   auth0 apis ls -n 100 --json
   auth0 apis ls -n 100 --json-compact
   auth0 apis ls --csv
+
+  # Discover the query schema
   auth0 apis list --schema
   auth0 apis list --schema --json
+
+  # JSON query (for agents and automation)
   auth0 apis list --query '{"identifiers":["https://my-api"]}'
   auth0 apis list --query '{"identifiers":["https://my-api"]}' --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -218,6 +240,126 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
 	listQueryFlag.RegisterString(cmd, &inputs.Query, "")
 
 	return cmd
+}
+
+func searchApisCmd(cli *cli) *cobra.Command {
+	var inputs struct {
+		searchInputs
+		Query  string
+		Schema bool
+	}
+
+	cmd := &cobra.Command{
+		Use:   "search",
+		Args:  cobra.NoArgs,
+		Short: "Search your APIs (Early Access)",
+		Long: `[Early Access] Search your APIs using Lucene or SCIM filter syntax.
+Results are eventually consistent; use ` + "`auth0 apis list`" + ` for up-to-date data.
+'updated_at' can be filtered and sorted on, but is never returned.
+The search API does not support 'signing_secret'.
+
+Use '--schema' to see available query parameters.
+Use '--query' to filter results via a JSON object (any API-supported parameter works immediately).`,
+		Example: `  auth0 apis search
+  auth0 apis search --filter 'name:"My API"'
+  auth0 apis search --parser scim --filter 'identifier sw "https://internal"' --sort identifier
+  auth0 apis search --parser scim --filter 'name co "billing"' -s name:1
+  auth0 apis search --parser scim --filter 'updated_at gt "2026-01-01"' -n 200 --csv
+  auth0 apis search --filter 'name:"My API"' --fields id,name,identifier --json
+
+  # Discover the query schema
+  auth0 apis search --schema
+  auth0 apis search --schema --json
+
+  # JSON query (for agents and automation)
+  auth0 apis search --query '{"q":"name co \"billing\"","parser":"scim","sort":"name"}'`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if handled, err := runSearchSchemaOrQuery(cli, cmd, jsonQuerySpec{
+				Path:      "resource-servers/search",
+				SchemaCmd: "auth0 apis search",
+			}, "APIs", inputs.Schema, inputs.Query); handled {
+				return err
+			}
+
+			if err := validateSearchNumber(inputs.Number); err != nil {
+				return err
+			}
+
+			request, err := buildResourceServerSearchRequest(inputs.searchInputs)
+			if err != nil {
+				return err
+			}
+
+			fields := parseSearchFields(inputs.Fields)
+			if err := validateSearchCSV(cli, display.APITableColumns, fields, inputs.ExcludeFields); err != nil {
+				return err
+			}
+
+			results, err := collectV3Pages(cmd.Context(), inputs.Number,
+				func(ctx context.Context) (*core.Page[*string, *managementv3.ResourceServerSearchResponse, *managementv3.SearchResourceServersResponseContent], error) {
+					return cli.apiv3.ResourceServerV3.Search(ctx, request)
+				})
+			if err != nil {
+				return searchError("APIs", err)
+			}
+
+			warnSearchLimit(cli, len(results), inputs.Number)
+
+			cli.renderer.APISearchList(results, fields, inputs.ExcludeFields)
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
+	cmd.Flags().BoolVar(&cli.csv, "csv", false, "Output in csv format.")
+	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
+	cmd.MarkFlagsMutuallyExclusive("json", "json-compact", "csv")
+
+	apiSearchFilter.RegisterString(cmd, &inputs.Filter, "")
+	searchParser.RegisterString(cmd, &inputs.Parser, "lucene")
+	apiSearchSort.RegisterString(cmd, &inputs.Sort, "")
+	apiSearchFields.RegisterString(cmd, &inputs.Fields, "")
+	searchExcludeFields.RegisterBool(cmd, &inputs.ExcludeFields, false)
+	apiNumber.RegisterInt(cmd, &inputs.Number, defaultPageSize)
+	schemaFlag.RegisterBool(cmd, &inputs.Schema, false)
+	searchQueryFlag.RegisterString(cmd, &inputs.Query, "")
+	markQueryExclusive(cmd)
+
+	return cmd
+}
+
+// buildResourceServerSearchRequest validates the flag values and maps them onto the SDK request.
+func buildResourceServerSearchRequest(inputs searchInputs) (*managementv3.SearchResourceServersRequestParameters, error) {
+	params, err := parseSearchInputs(inputs)
+	if err != nil {
+		return nil, err
+	}
+
+	request := &managementv3.SearchResourceServersRequestParameters{
+		Q:             params.Q,
+		Parser:        params.Parser,
+		Fields:        params.Fields,
+		IncludeFields: params.IncludeFields,
+		Take:          params.Take,
+	}
+
+	if inputs.Sort != "" {
+		field, err := resourceServerSortField(inputs.Sort)
+		if err != nil {
+			return nil, err
+		}
+		request.Sort = field.Ptr()
+	}
+
+	return request, nil
+}
+
+// resourceServerSortField maps 'field' or 'field:1' onto the SDK enum.
+func resourceServerSortField(s string) (managementv3.ResourceServerSortFieldEnum, error) {
+	field, err := parseSearchSort(s, resourceServerSortFields...)
+
+	return managementv3.ResourceServerSortFieldEnum(field), err
 }
 
 func showAPICmd(cli *cli) *cobra.Command {

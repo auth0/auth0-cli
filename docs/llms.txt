@@ -1,0 +1,20 @@
+---
+permalink: /llms.txt
+sitemap: false
+---
+# Auth0 CLI
+
+> Build, manage and test your Auth0 integrations from the command line.
+
+The Auth0 CLI is the official command line tool for Auth0. Install it with `brew install auth0` (Linux and macOS) or `scoop install auth0` (Windows), then run `auth0 login` to authenticate to a tenant. Run `auth0 commands` to list every command, and add `--json` to any `--help` call for machine-readable help. Each page below is plain markdown, with the command's usage, examples and flags.
+
+## Docs
+
+- [Installation and getting started](https://raw.githubusercontent.com/auth0/auth0-cli/main/docs/index.md): Install the CLI, authenticate to a tenant and discover commands.
+- [Documentation site]({{ site.url }}{{ site.baseurl }}/): The same content as a browsable site with search.
+- [Source code and README](https://github.com/auth0/auth0-cli): Repository, releases and contribution guide.
+
+## Command reference
+{% assign commands = site.pages | where_exp: "p", "p.name contains 'auth0_'" | sort: "name" %}
+{% for p in commands %}- [{{ p.name | remove: '.md' | replace: '_', ' ' }}](https://raw.githubusercontent.com/auth0/auth0-cli/main/docs/{{ p.name }})
+{% endfor %}

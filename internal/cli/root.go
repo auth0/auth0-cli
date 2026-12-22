@@ -267,9 +267,9 @@ func buildRootCmd(cli *cli) *cobra.Command {
 				return nil
 			}
 
-			// --schema prints a public OpenAPI schema and returns before any
-			// API call, so it needs no session — skip auth for offline discovery.
-			if f := cmd.Flags().Lookup("schema"); f != nil && f.Changed {
+			// --schema prints a public OpenAPI schema and `mcp init --sample` writes a
+			// local file; both return before any API call, so they need no session.
+			if schemaRequested(cmd) || mcpSampleRequested(cmd) {
 				return nil
 			}
 
@@ -490,6 +490,7 @@ func commandRequiresAuthentication(invokedCommandName string) bool {
 		"auth0 logout",
 		"auth0 tenants use",
 		"auth0 tenants list",
+		"auth0 skills install",
 		"auth0 agent skills install",
 	}
 
@@ -597,6 +598,7 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(logoutCmd(cli))
 	rootCmd.AddCommand(tenantsCmd(cli))
 	rootCmd.AddCommand(appsCmd(cli))
+	rootCmd.AddCommand(agentsCmd(cli))
 	rootCmd.AddCommand(aculCmd(cli))
 	rootCmd.AddCommand(usersCmd(cli))
 	rootCmd.AddCommand(rulesCmd(cli))
@@ -625,10 +627,13 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(sessionsCmd(cli))
 	rootCmd.AddCommand(refreshTokensCmd(cli))
 	rootCmd.AddCommand(guardianCmd(cli))
+	rootCmd.AddCommand(experimentationCmd(cli))
+	rootCmd.AddCommand(mcpCmd(cli))
 
 	rootCmd.AddCommand(docsCmd(cli))
 	rootCmd.AddCommand(commandsCmd(cli))
-	rootCmd.AddCommand(agentCmd(cli))
+	rootCmd.AddCommand(skillsCmd(cli))
+	rootCmd.AddCommand(agentCmd(cli)) // Deprecated: use skillsCmd.
 
 	// Keep completion at the bottom.
 	rootCmd.AddCommand(completionCmd(cli))

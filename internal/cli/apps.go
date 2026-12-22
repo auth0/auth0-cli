@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
 	"github.com/spf13/cobra"
 
 	"github.com/auth0/auth0-cli/internal/ansi"
@@ -145,6 +146,16 @@ var (
 		ShortForm: "n",
 		Help:      "Number of apps to retrieve. Minimum 1, maximum 1000.",
 	}
+	appSearchFilter = searchFilterFlag(
+		[]string{
+			"client_id", "external_client_id", "name", "app_type", "is_first_party", "updated_at", "metadata.{key}",
+			"client_grant.organization_id", "client_grant.allow_any_organization",
+		},
+		`app_type:spa`,
+		`name co "billing" and is_first_party eq true`,
+	)
+	appSearchSort       = searchSortFlag(clientSortFields...)
+	appSearchFields     = searchFieldsFlag("client_id", "name", "app_type")
 	appSTCanCreateToken = Flag{
 		Name:         "Can Create Token",
 		LongForm:     "can-create-token",
@@ -227,6 +238,21 @@ var (
 		LongForm: "organization-discovery-methods",
 		Help:     "Comma-separated list of methods for discovering organizations during the 'pre_login_prompt'. Possible values: 'email', 'organization_name'. Requires --organization-require-behavior=pre_login_prompt.",
 	}
+	appAgentID = Flag{
+		Name:     "Agent ID",
+		LongForm: "agent-id",
+		Help:     "ID of the agent (agt_...) to link the application to (Early Access). An application can be linked to at most one agent; linking to another agent moves the link.",
+	}
+	appUnlinkAgent = Flag{
+		Name:     "Unlink Agent",
+		LongForm: "unlink-agent",
+		Help:     "Remove the application's link to its agent (Early Access).",
+	}
+	appListAgentID = Flag{
+		Name:     "Agent ID",
+		LongForm: "agent-id",
+		Help:     "Only list applications linked to this agent ID (Early Access).",
+	}
 )
 
 // validateAppOrganizationFlags mirrors the one cross-field dependency the
@@ -279,6 +305,7 @@ func appsCmd(cli *cli) *cobra.Command {
 	cmd.SetUsageTemplate(resourceUsageTemplate())
 	cmd.AddCommand(useAppCmd(cli))
 	cmd.AddCommand(listAppsCmd(cli))
+	cmd.AddCommand(searchAppsCmd(cli))
 	cmd.AddCommand(createAppCmd(cli))
 	cmd.AddCommand(showAppCmd(cli))
 	cmd.AddCommand(updateAppCmd(cli))
@@ -357,6 +384,7 @@ func listAppsCmd(cli *cli) *cobra.Command {
 		Number        int
 		Schema        bool
 		Query         string
+		AgentID       string
 	}
 
 	cmd := &cobra.Command{
@@ -375,8 +403,13 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
   auth0 apps ls -r -n 100 --json
   auth0 apps ls -r -n 100 --json-compact
   auth0 apps ls --csv
+  auth0 apps list --agent-id <agent-id>
+
+  # Discover the query schema
   auth0 apps list --schema
   auth0 apps list --schema --json
+
+  # JSON query (for agents and automation)
   auth0 apps list --query '{"app_type":"spa"}'
   auth0 apps list --query '{"app_type":"spa"}' --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -398,7 +431,12 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
 			list, err := getWithPagination(
 				inputs.Number,
 				func(opts ...management.RequestOption) (result []interface{}, hasNext bool, err error) {
-					opts = append(opts, management.Parameter("is_global", "false"))
+					// The agent_id filter can't be combined with other filters, so it replaces is_global.
+					if inputs.AgentID != "" {
+						opts = append(opts, management.Parameter("agent_id", inputs.AgentID))
+					} else {
+						opts = append(opts, management.Parameter("is_global", "false"))
+					}
 					res, apiErr := cli.api.Client.List(cmd.Context(), opts...)
 					if apiErr != nil {
 						return nil, false, apiErr
@@ -431,10 +469,137 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
 
 	revealSecrets.RegisterBool(cmd, &inputs.RevealSecrets, false)
 	appNumber.RegisterInt(cmd, &inputs.Number, defaultPageSize)
+	appListAgentID.RegisterString(cmd, &inputs.AgentID, "")
 	schemaFlag.RegisterBool(cmd, &inputs.Schema, false)
 	listQueryFlag.RegisterString(cmd, &inputs.Query, "")
+	markQueryFilterExclusive(cmd, appListAgentID.LongForm)
 
 	return cmd
+}
+
+func searchAppsCmd(cli *cli) *cobra.Command {
+	var inputs struct {
+		searchInputs
+		Query  string
+		Schema bool
+	}
+
+	cmd := &cobra.Command{
+		Use:   "search",
+		Args:  cobra.NoArgs,
+		Short: "Search your applications (Early Access)",
+		Long: `[Early Access] Search your applications using Lucene or SCIM filter syntax.
+Results are eventually consistent; use ` + "`auth0 apps list`" + ` for up-to-date data.
+The search API never returns 'client_secret', 'encryption_key', 'signing_keys', 'owners', or 'addons'.
+
+Use '--schema' to see available query parameters.
+Use '--query' to filter results via a JSON object (any API-supported parameter works immediately).`,
+		Example: `  auth0 apps search
+  auth0 apps search --filter 'name:"My App"'
+  auth0 apps search --filter 'app_type:spa' --sort name
+  auth0 apps search --parser scim --filter 'name co "billing"' -s name:1
+  auth0 apps search --parser scim --filter 'updated_at gt "2026-01-01"' -n 200 --csv
+  auth0 apps search --filter 'client_grant.organization_id:<org-id>' --fields client_id,name --json
+
+  # Discover the query schema
+  auth0 apps search --schema
+  auth0 apps search --schema --json
+
+  # JSON query (for agents and automation)
+  auth0 apps search --query '{"q":"name co \"billing\"","parser":"scim","sort":"name"}'`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if handled, err := runSearchSchemaOrQuery(cli, cmd, jsonQuerySpec{
+				Path:      "clients/search",
+				SchemaCmd: "auth0 apps search",
+			}, "applications", inputs.Schema, inputs.Query); handled {
+				return err
+			}
+
+			if err := validateSearchNumber(inputs.Number); err != nil {
+				return err
+			}
+
+			request, err := buildClientSearchRequest(inputs.searchInputs)
+			if err != nil {
+				return err
+			}
+
+			fields := parseSearchFields(inputs.Fields)
+			if err := validateSearchCSV(cli, display.ApplicationSearchColumns, fields, inputs.ExcludeFields); err != nil {
+				return err
+			}
+
+			results, err := collectV3Pages(cmd.Context(), inputs.Number,
+				func(ctx context.Context) (*auth0.ClientSearchPage, error) {
+					return cli.apiv3.ClientV3.Search(ctx, request)
+				})
+			if err != nil {
+				return searchError("applications", err)
+			}
+
+			warnSearchLimit(cli, len(results), inputs.Number)
+
+			cli.renderer.ApplicationSearchList(results, fields, inputs.ExcludeFields)
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&cli.jsonCompact, "json-compact", false, "Output in compact json format.")
+	cmd.Flags().BoolVar(&cli.csv, "csv", false, "Output in csv format.")
+	cmd.Flags().BoolVar(&cli.json, "json", false, "Output in json format.")
+	cmd.MarkFlagsMutuallyExclusive("json", "json-compact", "csv")
+
+	appSearchFilter.RegisterString(cmd, &inputs.Filter, "")
+	searchParser.RegisterString(cmd, &inputs.Parser, "lucene")
+	appSearchSort.RegisterString(cmd, &inputs.Sort, "")
+	appSearchFields.RegisterString(cmd, &inputs.Fields, "")
+	searchExcludeFields.RegisterBool(cmd, &inputs.ExcludeFields, false)
+	appNumber.RegisterInt(cmd, &inputs.Number, defaultPageSize)
+	schemaFlag.RegisterBool(cmd, &inputs.Schema, false)
+	searchQueryFlag.RegisterString(cmd, &inputs.Query, "")
+	markQueryExclusive(cmd)
+
+	return cmd
+}
+
+// buildClientSearchRequest validates the flag values and maps them onto the SDK request.
+func buildClientSearchRequest(inputs searchInputs) (*managementv3.SearchClientsRequestParameters, error) {
+	params, err := parseSearchInputs(inputs)
+	if err != nil {
+		return nil, err
+	}
+
+	request := &managementv3.SearchClientsRequestParameters{
+		Q:             params.Q,
+		Parser:        params.Parser,
+		Fields:        params.Fields,
+		IncludeFields: params.IncludeFields,
+		Take:          params.Take,
+	}
+
+	if inputs.Sort != "" {
+		field, err := clientSortField(inputs.Sort)
+		if err != nil {
+			return nil, err
+		}
+		request.Sort = field.Ptr()
+	}
+
+	return request, nil
+}
+
+// clientSortFields are the fields `apps search` can sort by.
+var clientSortFields = []string{
+	string(managementv3.ClientSortFieldEnumName),
+	string(managementv3.ClientSortFieldEnumUpdatedAt),
+}
+
+// clientSortField maps 'field' or 'field:1' onto the SDK enum.
+func clientSortField(s string) (managementv3.ClientSortFieldEnum, error) {
+	field, err := parseSearchSort(s, clientSortFields...)
+
+	return managementv3.ClientSortFieldEnum(field), err
 }
 
 func showAppCmd(cli *cli) *cobra.Command {
@@ -568,6 +733,7 @@ func createAppCmd(cli *cli) *cobra.Command {
 		OrganizationUsage        string
 		OrganizationRequire      string
 		OrganizationDiscovery    []string
+		AgentID                  string
 		Data                     string
 		Schema                   bool
 	}
@@ -598,6 +764,7 @@ func createAppCmd(cli *cli) *cobra.Command {
   auth0 apps create --name myapp --type resource_server --allow-any-profile-of-type custom_authentication,on_behalf_of_token_exchange
   auth0 apps create --name "My 3P App" --type regular --is-first-party=false --third-party-security-mode strict --redirection-policy open_redirect_protection
   auth0 apps create --name myapp --type regular --organization-usage require --organization-require-behavior pre_login_prompt --organization-discovery-methods email,organization_name
+  auth0 apps create --name my-agent-app --type m2m --agent-id <agent-id>
 
   # Discover the payload schema
   auth0 apps create --schema
@@ -787,6 +954,10 @@ func createAppCmd(cli *cli) *cobra.Command {
 				a.OrganizationDiscoveryMethods = &discoveryMethods
 			}
 
+			if appAgentID.IsSet(cmd) {
+				a.AgentID = &inputs.AgentID
+			}
+
 			// Set grants.
 			if len(inputs.Grants) > 0 {
 				a.GrantTypes = apiGrantsFor(inputs.Grants)
@@ -831,6 +1002,7 @@ func createAppCmd(cli *cli) *cobra.Command {
 	appOrganizationUsage.RegisterString(cmd, &inputs.OrganizationUsage, "")
 	appOrganizationRequireBehavior.RegisterString(cmd, &inputs.OrganizationRequire, "")
 	appOrganizationDiscoveryMethods.RegisterStringSlice(cmd, &inputs.OrganizationDiscovery, nil)
+	appAgentID.RegisterString(cmd, &inputs.AgentID, "")
 	dataFlag.RegisterString(cmd, &inputs.Data, "")
 	schemaFlag.RegisterBool(cmd, &inputs.Schema, false)
 	markDataExclusive(cmd)
@@ -860,6 +1032,8 @@ func updateAppCmd(cli *cli) *cobra.Command {
 		OrganizationUsage      string
 		OrganizationRequire    string
 		OrganizationDiscovery  []string
+		AgentID                string
+		UnlinkAgent            bool
 		Data                   string
 		Schema                 bool
 	}
@@ -887,6 +1061,8 @@ func updateAppCmd(cli *cli) *cobra.Command {
   auth0 apps update <app-id> --allow-any-profile-of-type custom_authentication,on_behalf_of_token_exchange
   auth0 apps update <app-id> --redirection-policy allow_always
   auth0 apps update <app-id> --organization-usage require --organization-require-behavior pre_login_prompt
+  auth0 apps update <app-id> --agent-id <agent-id>
+  auth0 apps update <app-id> --unlink-agent
 
   # Discover the payload schema
   auth0 apps update --schema
@@ -1114,10 +1290,31 @@ func updateAppCmd(cli *cli) *cobra.Command {
 				a.OrganizationDiscoveryMethods = &discoveryMethods
 			}
 
+			if appAgentID.IsSet(cmd) {
+				a.AgentID = &inputs.AgentID
+			}
+
 			if err := ansi.Waiting(func() error {
-				return cli.api.Client.Update(cmd.Context(), inputs.ID, a)
+				if !inputs.UnlinkAgent {
+					return cli.api.Client.Update(cmd.Context(), inputs.ID, a)
+				}
+
+				// The v1 SDK omits a nil agent_id, so send the update with an explicit null in one PATCH.
+				// The client must be nil when overriding the body, and the response is read back for display.
+				body, err := unlinkAgentPatchBody(a)
+				if err != nil {
+					return err
+				}
+				return cli.api.Client.Update(cmd.Context(), inputs.ID, nil, management.Body(body))
 			}); err != nil {
 				return fmt.Errorf("failed to update application with ID %q: %w", inputs.ID, err)
+			}
+
+			if inputs.UnlinkAgent {
+				var err error
+				if a, err = cli.api.Client.Read(cmd.Context(), inputs.ID); err != nil {
+					return fmt.Errorf("application with ID %q was updated, but reading it back failed: %w", inputs.ID, err)
+				}
 			}
 
 			cli.renderer.ApplicationUpdate(a, inputs.RevealSecrets)
@@ -1147,6 +1344,9 @@ func updateAppCmd(cli *cli) *cobra.Command {
 	appOrganizationUsage.RegisterStringU(cmd, &inputs.OrganizationUsage, "")
 	appOrganizationRequireBehavior.RegisterStringU(cmd, &inputs.OrganizationRequire, "")
 	appOrganizationDiscoveryMethods.RegisterStringSliceU(cmd, &inputs.OrganizationDiscovery, nil)
+	appAgentID.RegisterStringU(cmd, &inputs.AgentID, "")
+	appUnlinkAgent.RegisterBool(cmd, &inputs.UnlinkAgent, false)
+	cmd.MarkFlagsMutuallyExclusive(appAgentID.LongForm, appUnlinkAgent.LongForm)
 	dataFlag.RegisterString(cmd, &inputs.Data, "")
 	schemaFlag.RegisterBool(cmd, &inputs.Schema, false)
 	markDataExclusive(cmd)
@@ -1373,6 +1573,21 @@ func excludeEmptyEntries(s []string) []string {
 	}
 
 	return result
+}
+
+// unlinkAgentPatchBody encodes the client update with an explicit "agent_id": null.
+func unlinkAgentPatchBody(a *management.Client) ([]byte, error) {
+	a.CleanForPatch()
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]interface{}{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	body["agent_id"] = nil
+	return json.Marshal(body)
 }
 
 func (c *cli) appPickerOptions(requestOpts ...management.RequestOption) pickerOptionsFunc {

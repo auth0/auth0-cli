@@ -8,6 +8,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+# [v1.42.0](https://github.com/auth0/auth0-cli/tree/v1.42.0) (December 22, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.41.0...v1.42.0)
+
+### Added
+- Add `auth0 mcp init` and `auth0 mcp verify` commands to configure an Auth0 tenant for MCP servers and check that the tenant matches an MCP config [#1825]
+- Add `node26` to the supported runtimes in `auth0 actions create` and `auth0 actions update` help [#1820]
+
+### Changed
+- Widen the Auth0 Terraform provider version constraint in `auth0 terraform generate` output to `>= 1.0.0, < 2.0.0` [#1820]
+
+### Fixed
+- Fix `auth0 orgs roles members list` not requiring a role when the organization ID is passed as an argument and `--role-id` is omitted [#1803]
+- Fix `auth0 logs tail` skipping the first new log when it starts with no matching logs [#1802]
+- Fix the `auth0 users search` `--query` example and docs link [#1806]
+- Fix interactive prompts launching an editor when stdin or stdout is not a terminal; the command now returns an error instead [#1816]
+
+# [v1.41.0](https://github.com/auth0/auth0-cli/tree/v1.41.0) (December 9, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.40.0...v1.41.0)
+
+### Added
+- Add `auth0 apps search`, `auth0 client-grants search`, and `auth0 orgs search` commands with filtering and sorting options (EA only) [#1784]
+
+### Fixed
+- Fix duplicate and skipped results in paginated list commands (`auth0 apps list`, `auth0 apis list`, `auth0 orgs list`, `auth0 roles list`, `auth0 users list`, and their sub-lists) when `--number` is above 100 and not a multiple of 100 [#1794]
+- Fix `auth0 logs list` and `auth0 logs tail` returning repeated and missing log events when `--number` is above 100 and not a multiple of 100 [#1774]
+- Fix `auth0 terraform generate` leaving out flows and flow vault connections beyond the first 50 [#1804]
+- Fix `auth0 acul dev --connected` not restoring the full original rendering settings (rendering mode, head tags, and other settings) on exit [#1799]
+
+# [v1.40.0](https://github.com/auth0/auth0-cli/tree/v1.40.0) (November 19, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.39.0...v1.40.0)
+
+### Added
+- Add `auth0 agents` commands to manage agents (EA only) [#1760]
+- Add `--agent-id` and `--unlink-agent` flags to `auth0 apps` to link apps to agents (EA only) [#1760]
+- Add `auth0 skills install` command, replacing `auth0 agent skills install` [#1778]
+- Add `--schema`, `--data`, and `--query` flags to `auth0 flows`, `auth0 flows vault connections`, `auth0 event-streams`, and `auth0 logs streams` commands [#1761]
+- Add `--schema`, `--data`, and `--query` flags to `auth0 orgs`, `auth0 orgs members`, `auth0 orgs invitations`, and `auth0 token-exchange` commands [#1775]
+- Add `--schema`, `--data`, and `--query` flags to `auth0 protection`, `auth0 network-acl`, `auth0 rules`, and `auth0 tenant-settings update set` commands [#1777]
+
+### Deprecated
+- Deprecate `auth0 agent skills install` in favor of `auth0 skills install`; the old command still works [#1778]
+
+### Notes
+- `auth0 rules create` and `auth0 rules update` now warn when piped JSON has unsupported fields or is combined with input flags. Previously these were silently dropped or ignored; they will become errors in an upcoming release [#1777]
+
+# [v1.39.0](https://github.com/auth0/auth0-cli/tree/v1.39.0) (October 28, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.38.0...v1.39.0)
+
+### Added
+- Add `auth0 experimentation` commands to manage Experiments, Feature Flags, Variants and Segments (EA only) [#1720]
+- Add `auth0 apis search` command with filtering and sorting options (EA) [#1704]
+
+### Fixed
+- Fix `auth0 logs tail --filter` dropping the log ID cursor, which caused repeated full-page polling [#1723]
+
+# [v1.38.0](https://github.com/auth0/auth0-cli/tree/v1.38.0) (October 19, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.37.0...v1.38.0)
+
+### Added
+- Add `--schema`, `--data`, and `--query` flags to `auth0 client-grants`, `auth0 actions modules`, `auth0 sessions update`, and `auth0 refresh-tokens update` commands [#1703]
+- Add `--schema`, `--data`, and `--query` flags to `auth0 email provider` and `auth0 phone provider` commands [#1705]
+- Add `--reveal-secrets` (`-r`) flag to `auth0 api`; `client_secret` and `signing_keys` are now masked in responses by default [#1701]
+
+### Changed
+- Suggest top-level commands (e.g. `auth0 client-grants create`) when an unknown subcommand is used under the wrong parent [#1700]
+- Point agents to typed commands and `auth0 client-grants` from help output instead of the raw `auth0 api` fallback [#1699]
+- Clarify `--origins` vs `--web-origins` in the `auth0 apps create` and `auth0 apps update` flag help [#1698]
+
+### Fixed
+- Fix piped stdin on create/update commands to always be treated as the JSON payload; `@file` and `-` forms are now rejected with a `malformed_json` error pointing to `--data @file` [#1697]
+- Fix `auth0 api` to reject endpoint paths that resolve outside `/api/v2`, including percent-encoded dot segments, and cap `AUTH0_CLI_CLIENT` values at 64 characters [#1697]
+
 # [v1.37.0](https://github.com/auth0/auth0-cli/tree/v1.37.0) (September 30, 2026)
 
 [Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.36.0...v1.37.0)
@@ -302,7 +379,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add support for managing `Async Approval` email template [#1317]
-- Add support for Events: test triggers, redeliver, check failed deliveries and stats [#1288] 
+- Add support for Events: test triggers, redeliver, check failed deliveries and stats [#1288]
 
 ### Fixed
 - Handle 402 Payment error for specific resources during terraform generate [#1313]
@@ -363,7 +440,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.14.0...v1.14.1)
 
 ### Fixed:
-- Remove unreleased screens for ACUL [#1231] 
+- Remove unreleased screens for ACUL [#1231]
 
 
 # [v.1.14.0](https://github.com/auth0/auth0-cli/tree/v1.14.0) (May 22, 2025)
@@ -856,7 +933,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `auth0 tenants add` command in favor of `auth0 login` [#546]
 - Updating of action triggers which inevitably results in error [#597]
 
-[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.37.0...HEAD
+[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.42.0...HEAD
+[#1825]: https://github.com/auth0/auth0-cli/pull/1825
+[#1820]: https://github.com/auth0/auth0-cli/pull/1820
+[#1816]: https://github.com/auth0/auth0-cli/pull/1816
+[#1806]: https://github.com/auth0/auth0-cli/pull/1806
+[#1804]: https://github.com/auth0/auth0-cli/pull/1804
+[#1803]: https://github.com/auth0/auth0-cli/pull/1803
+[#1802]: https://github.com/auth0/auth0-cli/pull/1802
+[#1799]: https://github.com/auth0/auth0-cli/pull/1799
+[#1794]: https://github.com/auth0/auth0-cli/pull/1794
+[#1784]: https://github.com/auth0/auth0-cli/pull/1784
+[#1778]: https://github.com/auth0/auth0-cli/pull/1778
+[#1777]: https://github.com/auth0/auth0-cli/pull/1777
+[#1775]: https://github.com/auth0/auth0-cli/pull/1775
+[#1774]: https://github.com/auth0/auth0-cli/pull/1774
+[#1761]: https://github.com/auth0/auth0-cli/pull/1761
+[#1760]: https://github.com/auth0/auth0-cli/pull/1760
+[#1724]: https://github.com/auth0/auth0-cli/pull/1724
+[#1723]: https://github.com/auth0/auth0-cli/pull/1723
+[#1720]: https://github.com/auth0/auth0-cli/pull/1720
+[#1704]: https://github.com/auth0/auth0-cli/pull/1704
+[#1717]: https://github.com/auth0/auth0-cli/pull/1717
+[#1705]: https://github.com/auth0/auth0-cli/pull/1705
+[#1703]: https://github.com/auth0/auth0-cli/pull/1703
+[#1701]: https://github.com/auth0/auth0-cli/pull/1701
+[#1700]: https://github.com/auth0/auth0-cli/pull/1700
+[#1699]: https://github.com/auth0/auth0-cli/pull/1699
+[#1698]: https://github.com/auth0/auth0-cli/pull/1698
+[#1697]: https://github.com/auth0/auth0-cli/pull/1697
 [#1692]: https://github.com/auth0/auth0-cli/pull/1692
 [#1691]: https://github.com/auth0/auth0-cli/pull/1691
 [#1690]: https://github.com/auth0/auth0-cli/pull/1690
@@ -948,6 +1053,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#1398]: https://github.com/auth0/auth0-cli/pull/1398
 [#1391]: https://github.com/auth0/auth0-cli/pull/1391
 [#1388]: https://github.com/auth0/auth0-cli/pull/1388
+[#1366]: https://github.com/auth0/auth0-cli/pull/1366
+[#1362]: https://github.com/auth0/auth0-cli/pull/1362
+[#1361]: https://github.com/auth0/auth0-cli/pull/1361
+[#1358]: https://github.com/auth0/auth0-cli/pull/1358
+[#1352]: https://github.com/auth0/auth0-cli/pull/1352
+[#1351]: https://github.com/auth0/auth0-cli/pull/1351
+[#1315]: https://github.com/auth0/auth0-cli/pull/1315
+[#1314]: https://github.com/auth0/auth0-cli/pull/1314
 [#1312]: https://github.com/auth0/auth0-cli/pull/1312
 [#1372]: https://github.com/auth0/auth0-cli/pull/1372
 [#1365]: https://github.com/auth0/auth0-cli/pull/1365
@@ -967,11 +1080,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#1258]: https://github.com/auth0/auth0-cli/issues/1258
 [#1254]: https://github.com/auth0/auth0-cli/issues/1254
 [1247]: https://github.com/auth0/auth0-cli/issues/1247
+[#1247]: https://github.com/auth0/auth0-cli/pull/1247
 [#1245]: https://github.com/auth0/auth0-cli/issues/1245
 [#1240]: https://github.com/auth0/auth0-cli/issues/1240
 [#1237]: https://github.com/auth0/auth0-cli/issues/1237
 [#1231]: https://github.com/auth0/auth0-cli/issues/1231
-[#1228]: https://github.com/auth0/auth0-cli/issues/1228   
+[#1228]: https://github.com/auth0/auth0-cli/issues/1228
 [#1225]: https://github.com/auth0/auth0-cli/issues/1225
 [#1218]: https://github.com/auth0/auth0-cli/issues/1218
 [#1209]: https://github.com/auth0/auth0-cli/issues/1209

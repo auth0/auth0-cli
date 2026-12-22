@@ -85,8 +85,12 @@ Use '--query' to filter results via a JSON object (any API-supported parameter w
   auth0 logs ls --json
   auth0 logs ls --json-compact
   auth0 logs ls --csv
+
+  # Discover the query schema
   auth0 logs list --schema
   auth0 logs list --schema --json
+
+  # JSON query (for agents and automation)
   auth0 logs list --query '{"per_page":5,"include_totals":true}'
   auth0 logs list --query '{"per_page":5}' --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -203,12 +207,8 @@ func tailLogsCmd(cli *cli) *cobra.Command {
 						management.Parameter("sort", "date:-1"),
 					}
 
-					if lastLogID != "" {
-						queryParams = append(queryParams, management.Query(fmt.Sprintf("log_id:[%s TO *]", lastLogID)))
-					}
-
-					if inputs.Filter != "" {
-						queryParams = append(queryParams, management.Query(inputs.Filter))
+					if query := tailLogsQuery(lastLogID, inputs.Filter); query != "" {
+						queryParams = append(queryParams, management.Query(query))
 					}
 
 					list, err := cli.api.Log.List(cmd.Context(), queryParams...)
@@ -217,7 +217,7 @@ func tailLogsCmd(cli *cli) *cobra.Command {
 						return
 					}
 
-					if len(list) > 1 {
+					if len(list) > 0 {
 						logsCh <- dedupeLogs(list, set)
 						lastLogID = list[0].GetLogID()
 					}
@@ -244,16 +244,27 @@ func tailLogsCmd(cli *cli) *cobra.Command {
 	return cmd
 }
 
+// tailLogsQuery builds the search query for a tail poll. Only one query can be
+// sent per request, so the cursor and the user's filter are combined into a single
+// expression instead of one replacing the other.
+func tailLogsQuery(lastLogID, filter string) string {
+	switch {
+	case lastLogID != "" && filter != "":
+		return fmt.Sprintf("log_id:[%s TO *] AND (%s)", lastLogID, filter)
+	case lastLogID != "":
+		return fmt.Sprintf("log_id:[%s TO *]", lastLogID)
+	default:
+		return filter
+	}
+}
+
 func getLatestLogs(ctx context.Context, cli *cli, numRequested int, filter string) ([]*management.Log, error) {
 	page := 0
 	logs := []*management.Log{}
+	perPage := min(numRequested, logsPerPageLimit)
 
+	// Page offsets depend on per_page, so keep it constant across requests.
 	for {
-		perPage := logsPerPageLimit
-		if numRequested < (page+1)*logsPerPageLimit {
-			perPage = numRequested % logsPerPageLimit
-		}
-
 		queryParams := []management.RequestOption{
 			management.Parameter("sort", "date:-1"),
 			management.Parameter("page", fmt.Sprintf("%d", page)),
@@ -273,6 +284,10 @@ func getLatestLogs(ctx context.Context, cli *cli, numRequested int, filter strin
 		if page == 10 || (page*logsPerPageLimit) >= numRequested {
 			break
 		}
+	}
+
+	if len(logs) > numRequested {
+		logs = logs[:numRequested]
 	}
 
 	return logs, nil

@@ -402,16 +402,25 @@ func (f *emailTemplateResourceFetcher) FetchData(ctx context.Context) (importDat
 func (f *flowResourceFetcher) FetchData(ctx context.Context) (importDataList, error) {
 	var data importDataList
 
-	flowList, err := f.api.Flow.List(ctx)
-	if err != nil {
-		return data, err
-	}
+	var page int
+	for {
+		flowList, err := f.api.Flow.List(ctx, management.Page(page))
+		if err != nil {
+			return data, err
+		}
 
-	for _, flow := range flowList.Flows {
-		data = append(data, importDataItem{
-			ResourceName: "auth0_flow." + sanitizeResourceName(flow.GetName()),
-			ImportID:     flow.GetID(),
-		})
+		for _, flow := range flowList.Flows {
+			data = append(data, importDataItem{
+				ResourceName: "auth0_flow." + sanitizeResourceName(flow.GetName()),
+				ImportID:     flow.GetID(),
+			})
+		}
+
+		if !flowList.HasNext() {
+			break
+		}
+
+		page++
 	}
 
 	return data, nil
@@ -420,16 +429,25 @@ func (f *flowResourceFetcher) FetchData(ctx context.Context) (importDataList, er
 func (f *flowVaultConnectionResourceFetcher) FetchData(ctx context.Context) (importDataList, error) {
 	var data importDataList
 
-	flowVaultConnectionList, err := f.api.FlowVaultConnection.GetConnectionList(ctx)
-	if err != nil {
-		return data, err
-	}
+	var page int
+	for {
+		flowVaultConnectionList, err := f.api.FlowVaultConnection.GetConnectionList(ctx, management.Page(page))
+		if err != nil {
+			return data, err
+		}
 
-	for _, flowVaultConnection := range flowVaultConnectionList.Connections {
-		data = append(data, importDataItem{
-			ResourceName: "auth0_flow_vault_connection." + sanitizeResourceName(flowVaultConnection.GetName()),
-			ImportID:     flowVaultConnection.GetID(),
-		})
+		for _, flowVaultConnection := range flowVaultConnectionList.Connections {
+			data = append(data, importDataItem{
+				ResourceName: "auth0_flow_vault_connection." + sanitizeResourceName(flowVaultConnection.GetName()),
+				ImportID:     flowVaultConnection.GetID(),
+			})
+		}
+
+		if !flowVaultConnectionList.HasNext() {
+			break
+		}
+
+		page++
 	}
 
 	return data, nil

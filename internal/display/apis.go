@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/auth0/go-auth0/management"
+	managementv3 "github.com/auth0/go-auth0/v3/management"
 	"golang.org/x/term"
 
 	"github.com/auth0/auth0-cli/internal/ansi"
@@ -67,21 +68,36 @@ func (v *apiView) Object() interface{} {
 	return v.raw
 }
 
+// APITableColumns are the `apis list` and `apis search` table columns, keyed by their API field name.
+var APITableColumns = TableColumns{
+	{Field: "id", Header: "ID"},
+	{Field: "name", Header: "Name"},
+	{Field: "identifier", Header: "Identifier"},
+	{Field: "scopes", Header: "Scopes"},
+}
+
 type apiTableView struct {
 	ID         string
 	Name       string
 	Identifier string
 	Scopes     int
 
-	raw interface{}
+	// Fields limits the columns to these API fields; empty shows every column.
+	fields []string
+	raw    interface{}
 }
 
 func (v *apiTableView) AsTableHeader() []string {
-	return []string{"ID", "Name", "Identifier", "Scopes"}
+	return APITableColumns.headers(v.fields)
 }
 
 func (v *apiTableView) AsTableRow() []string {
-	return []string{ansi.Faint(v.ID), v.Name, v.Identifier, fmt.Sprint(v.Scopes)}
+	return APITableColumns.row(v.fields, map[string]string{
+		"id":         ansi.Faint(v.ID),
+		"name":       v.Name,
+		"identifier": v.Identifier,
+		"scopes":     fmt.Sprint(v.Scopes),
+	})
 }
 
 func (v *apiTableView) Object() interface{} {
@@ -89,22 +105,35 @@ func (v *apiTableView) Object() interface{} {
 }
 
 func (r *Renderer) APIList(apis []*management.ResourceServer) {
-	resource := "apis"
+	views := make([]View, 0, len(apis))
+	for _, api := range apis {
+		views = append(views, makeAPITableView(api))
+	}
 
-	r.Heading(fmt.Sprintf("%s (%d)", resource, len(apis)))
+	r.tableResults("apis", "Use 'auth0 apis create' to add one", views)
+}
 
-	if len(apis) == 0 {
-		r.EmptyState(resource, "Use 'auth0 apis create' to add one")
+// APISearchList renders search results, limiting the table to the columns left by fields.
+func (r *Renderer) APISearchList(apis []*managementv3.ResourceServerSearchResponse, fields []string, exclude bool) {
+	columns := APITableColumns.Left(fields, exclude)
+	if r.searchJSONFallback(APITableColumns, columns, len(apis), apis) {
 		return
 	}
 
-	results := []View{}
-
+	views := make([]View, 0, len(apis))
 	for _, api := range apis {
-		results = append(results, makeAPITableView(api))
+		views = append(views, &apiTableView{
+			ID:         api.GetID(),
+			Name:       api.GetName(),
+			Identifier: api.GetIdentifier(),
+			Scopes:     len(api.GetScopes()),
+
+			fields: columns,
+			raw:    api,
+		})
 	}
 
-	r.Results(results)
+	r.tableResults("apis", searchEmptyHint, views)
 }
 
 func (r *Renderer) APIShow(api *management.ResourceServer, jsonFlag bool) {

@@ -37,7 +37,9 @@ auth0 actions update [flags]
   auth0 actions update <action-id> --module "module_id=mod_123,module_version_id=ver_456" --json
   auth0 actions update <action-id> -n myaction -c "$(cat path/to/code.js)" -d "lodash=4.0.0" --json-compact
 
-  # Discover the payload schema (add --json for machine-readable output)
+  # JSON input mode (for agents and automation)
+
+  # Discover the payload schema
   auth0 actions update --schema
   auth0 actions update --schema --json
 
@@ -59,7 +61,7 @@ auth0 actions update [flags]
       --json-compact                Output in compact json format.
   -m, --module stringArray          Action module to associate with the action, as comma-separated key=value pairs matching the API fields: module_id and module_version_id (both required, UUIDs). Can be passed multiple times to associate several modules.
   -n, --name string                 Name of the action.
-  -r, --runtime string              Runtime to be used in the action.  Possible values are: node22(recommended), node18, node16, node12
+  -r, --runtime string              Runtime to be used in the action.  Possible values are: node26, node22(recommended), node18, node16, node12
       --schema                      Print the request payload schema for this command and exit. Use with --json or --json-compact for machine-readable output.
   -s, --secret stringToString       Secrets to be used in the action. (default [])
 ```
