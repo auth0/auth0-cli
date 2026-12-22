@@ -225,7 +225,7 @@ func TestPluginDevCmds_NeedDevMode(t *testing.T) {
 
 				require.Error(t, err, args)
 				assertValidationError(t, err, "plugin_dev_mode_required")
-				assert.Contains(t, err.Error(), pluginDevModeEnv+"=true")
+				assert.Contains(t, err.Error(), pluginDevModeEnv)
 				assert.Empty(t, e.stdout.String())
 			}
 
@@ -1940,7 +1940,7 @@ func TestCreatePluginCmd(t *testing.T) {
 		build   string
 		release string
 	}{
-		{"go", "go mod tidy && go build -o demo .", "make release BUMP=minor"},
+		{"go", "go mod tidy && go build -o " + executableName("demo", runtime.GOOS) + " .", "make release BUMP=minor"},
 		{"ts", "bun install && bun run build", "bun run release minor"},
 	}
 
@@ -1957,7 +1957,7 @@ func TestCreatePluginCmd(t *testing.T) {
 			assert.Contains(t, out, "Created auth0/demo in "+dir)
 			assert.Contains(t, out, "cd "+shellWord(dir))
 			assert.Contains(t, out, test.build)
-			assert.Contains(t, out, "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link")
+			assert.Contains(t, out, devModeCommand("auth0 plugin dev link", runtime.GOOS == "windows"))
 			assert.Contains(t, out, "auth0 plugin approve demo")
 			assert.Contains(t, out, "\n  auth0 demo\n")
 			assert.Contains(t, out, "the first push to main releases version 0.1.0. Release again with: "+test.release)

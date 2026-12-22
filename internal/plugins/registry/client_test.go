@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -563,7 +564,9 @@ func TestClient_Versions_KeepsTheFileOfARefInTheCache(t *testing.T) {
 
 		info, err := os.Stat(filepath.Join(f.dir, "refs", plugin.Ref.SHA256+".json"))
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		if runtime.GOOS != "windows" {
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
 
 		f.server.Fail("/plugins/checkmate.json", http.StatusInternalServerError)
 

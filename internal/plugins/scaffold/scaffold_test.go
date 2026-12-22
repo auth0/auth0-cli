@@ -1084,7 +1084,7 @@ func TestTemplates_Ignore(t *testing.T) {
 		data, err := fs.ReadFile(Embedded(), "ts/.gitignore.tmpl")
 		require.NoError(t, err)
 
-		assert.Contains(t, strings.Split(string(data), "\n"), ".*.bun-build")
+		assert.Contains(t, strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), ".*.bun-build")
 	})
 
 	t.Run("the Go executable is built with the extension of the platform", func(t *testing.T) {
