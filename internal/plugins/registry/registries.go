@@ -11,7 +11,7 @@ import (
 // The built-in registry that every CLI knows about.
 const (
 	DefaultRegistryName = "auth0"
-	DefaultRegistryURL  = "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/registry/"
+	DefaultRegistryURL  = "https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/"
 )
 
 // Registry is a plugin registry.

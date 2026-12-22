@@ -130,6 +130,8 @@ func TestTUF_KeyTypes(t *testing.T) {
 		keyType registrytest.KeyType
 	}{
 		{name: "ML-DSA-44, the keys of the production registry", keyType: registrytest.KeyMLDSA44},
+		{name: "ML-DSA-65", keyType: registrytest.KeyMLDSA65},
+		{name: "ML-DSA-87", keyType: registrytest.KeyMLDSA87},
 		{name: "Ed25519, because the client trusts the types that the root declares", keyType: registrytest.KeyEd25519},
 	}
 
@@ -152,6 +154,58 @@ func TestTUF_KeyTypes(t *testing.T) {
 			require.NoError(t, err, "the cache verifies through the chain of roots")
 		})
 	}
+}
+
+func TestTUF_MixedKeyTypes(t *testing.T) {
+	tests := []struct {
+		name  string
+		root  registrytest.KeyType
+		other registrytest.KeyType
+	}{
+		{name: "ML-DSA-65 root with ML-DSA-87 signing keys", root: registrytest.KeyMLDSA65, other: registrytest.KeyMLDSA87},
+		{name: "ML-DSA-87 root with ML-DSA-65 signing keys", root: registrytest.KeyMLDSA87, other: registrytest.KeyMLDSA65},
+		{name: "ML-DSA-87 root with ML-DSA-44 signing keys", root: registrytest.KeyMLDSA87, other: registrytest.KeyMLDSA44},
+		{name: "ML-DSA-44 root with Ed25519 signing keys", root: registrytest.KeyMLDSA44, other: registrytest.KeyEd25519},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixtureWithRoleKeys(t, test.root, test.other)
+			client := refreshedAt(t, f, tufBase)
+
+			f.repo.RotateKey(registrytest.RoleRoot)
+			f.repo.RotateKey(registrytest.RoleTimestamp)
+			f.publish(f.builder().SetVersion(2))
+
+			index, err := client.Refresh(context.Background())
+			require.NoError(t, err, "the client follows a rotation that keeps the type of every role")
+			assert.Equal(t, 2, index.Version)
+		})
+	}
+}
+
+func TestTUF_KeyTypeChangeOnRotation(t *testing.T) {
+	f := newFixtureWithKeys(t, registrytest.KeyMLDSA44)
+	client := refreshedAt(t, f, tufBase)
+
+	// The root moves from ML-DSA-44 to ML-DSA-87 one key at a time, so the old
+	// root keys sign the new root and the two types are in one root.
+	f.repo.SetKeyType(registrytest.RoleRoot, registrytest.KeyMLDSA87)
+	f.repo.SetKeyType(registrytest.RoleTargets, registrytest.KeyMLDSA65)
+	f.repo.SetKeyType(registrytest.RoleSnapshot, registrytest.KeyMLDSA65)
+	f.repo.SetKeyType(registrytest.RoleTimestamp, registrytest.KeyMLDSA65)
+	f.repo.RotateKey(registrytest.RoleRoot)
+	f.repo.RotateKey(registrytest.RoleTargets)
+	f.repo.RotateKey(registrytest.RoleSnapshot)
+	f.repo.RotateKey(registrytest.RoleTimestamp)
+	f.publish(f.builder().SetVersion(2))
+
+	index, err := client.Refresh(context.Background())
+	require.NoError(t, err, "the client that only knew the ML-DSA-44 root follows the move to other types")
+	assert.Equal(t, 2, index.Version)
+
+	_, _, err = client.Load(t.Context())
+	require.NoError(t, err, "the cache verifies through the chain of roots")
 }
 
 func TestTUF_LargeRootRotation(t *testing.T) {

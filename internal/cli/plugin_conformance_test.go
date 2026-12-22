@@ -1080,7 +1080,7 @@ func (r *runEnv) releaseManifest(version string, manifest []byte, parsed plugins
 
 	bin := registrytest.BinName(r.platform, pluginTestBin)
 	archive := fixtureArchive(r.t, bin, manifest)
-	path := "/auth0/auth0-cli-plugins/releases/download/v" + version + "/" + pluginTestBin + ".zip"
+	path := "/auth0/cli-plugins-registry/releases/download/v" + version + "/" + pluginTestBin + ".zip"
 
 	record.Artifacts = []registry.Artifact{
 		registrytest.NewArtifact(r.platform, "https://github.com"+path, registry.ArtifactFormatZip, bin, archive),

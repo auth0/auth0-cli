@@ -17,7 +17,7 @@ import (
 
 // schemaURL identifies the embedded schema. The schema is only ever loaded
 // from IndexSchema and is never fetched from this address.
-const schemaURL = "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/index.v1.schema.json"
+const schemaURL = "https://raw.githubusercontent.com/auth0/cli-plugins-registry/main/schema/index.v1.schema.json"
 
 // indexSchema holds the embedded JSON Schema.
 //

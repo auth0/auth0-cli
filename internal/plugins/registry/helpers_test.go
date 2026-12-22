@@ -38,10 +38,18 @@ func newFixture(t *testing.T) *fixture {
 func newFixtureWithKeys(t *testing.T, keyType registrytest.KeyType) *fixture {
 	t.Helper()
 
+	return newFixtureWithRoleKeys(t, keyType, keyType)
+}
+
+// newFixtureWithRoleKeys is like newFixtureWithKeys, with keys of one type for
+// the root role and keys of another type for the other roles.
+func newFixtureWithRoleKeys(t *testing.T, rootKeys, otherKeys registrytest.KeyType) *fixture {
+	t.Helper()
+
 	f := &fixture{
 		t:      t,
 		server: registrytest.NewServer(t),
-		repo:   registrytest.NewRepoWithKeys(t, keyType),
+		repo:   registrytest.NewRepoWithRoleKeys(t, rootKeys, otherKeys),
 		dir:    filepath.Join(t.TempDir(), "registries", "auth0"),
 	}
 

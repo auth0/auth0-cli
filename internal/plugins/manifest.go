@@ -21,7 +21,7 @@ import (
 
 // schemaURL identifies the embedded schema. The schema is only ever loaded
 // from ManifestSchema and is never fetched from this address.
-const schemaURL = "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/plugin.v1.schema.json"
+const schemaURL = "https://raw.githubusercontent.com/auth0/cli-plugins-registry/main/schema/plugin.v1.schema.json"
 
 // manifestSchema holds the embedded JSON Schema.
 //

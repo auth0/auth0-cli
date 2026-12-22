@@ -48,6 +48,12 @@ const (
 	// KeyEd25519 is an Ed25519 key, to show that the client does not depend on
 	// the type.
 	KeyEd25519
+
+	// KeyMLDSA65 is an ML-DSA-65 key.
+	KeyMLDSA65
+
+	// KeyMLDSA87 is an ML-DSA-87 key.
+	KeyMLDSA87
 )
 
 // Repo is the publisher of a test registry. It keeps the keys of a TUF
@@ -64,7 +70,7 @@ type Repo struct {
 	// Keys are the private keys by name, and roleKeys the names of the keys that
 	// the root lists for each role. Retired holds the keys that were replaced.
 	keys     map[string]crypto.Signer
-	keyType  KeyType
+	keyTypes map[string]KeyType
 	roleKeys map[string][]string
 	retired  map[string][]string
 	nextKey  int
@@ -93,9 +99,24 @@ func NewRepo(t testing.TB) *Repo {
 func NewRepoWithKeys(t testing.TB, keyType KeyType) *Repo {
 	t.Helper()
 
+	return NewRepoWithRoleKeys(t, keyType, keyType)
+}
+
+// NewRepoWithRoleKeys is like NewRepo, with keys of one type for the root role
+// and keys of another type for the targets, snapshot and timestamp roles. A
+// root can declare a different type for every key, and SetKeyType changes the
+// type of the keys that are created afterwards.
+func NewRepoWithRoleKeys(t testing.TB, rootKeys, otherKeys KeyType) *Repo {
+	t.Helper()
+
 	r := &Repo{
-		t:           t,
-		keyType:     keyType,
+		t: t,
+		keyTypes: map[string]KeyType{
+			RoleRoot:      rootKeys,
+			RoleTargets:   otherKeys,
+			RoleSnapshot:  otherKeys,
+			RoleTimestamp: otherKeys,
+		},
 		keys:        make(map[string]crypto.Signer),
 		roleKeys:    make(map[string][]string),
 		retired:     make(map[string][]string),
@@ -123,6 +144,13 @@ func NewRepoWithKeys(t testing.TB, keyType KeyType) *Repo {
 	r.signRoot(r.roleKeys[RoleRoot])
 
 	return r
+}
+
+// SetKeyType sets the type of the keys that are created for a role from now on,
+// for example by RotateKey, so that a test can rotate from one type to another.
+// The keys that exist keep their type.
+func (r *Repo) SetKeyType(role string, keyType KeyType) {
+	r.keyTypes[role] = keyType
 }
 
 // Root returns the first root.json of the repository, which a client trusts as
@@ -271,7 +299,7 @@ func (r *Repo) addKey(role string) {
 
 	name := fmt.Sprintf("%s-%d", role, r.nextKey)
 
-	private := r.generateKey()
+	private := r.generateKey(role)
 
 	key, err := metadata.KeyFromPublicKey(private.Public())
 	if err != nil {
@@ -286,11 +314,12 @@ func (r *Repo) addKey(role string) {
 	r.roleKeys[role] = append(r.roleKeys[role], name)
 }
 
-// generateKey returns a fresh private key of the type of the repository.
-func (r *Repo) generateKey() crypto.Signer {
+// generateKey returns a fresh private key of the type that the repository uses
+// for the role.
+func (r *Repo) generateKey(role string) crypto.Signer {
 	r.t.Helper()
 
-	switch r.keyType {
+	switch r.keyTypes[role] {
 	case KeyEd25519:
 		_, private, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -299,17 +328,28 @@ func (r *Repo) generateKey() crypto.Signer {
 
 		return private
 	case KeyMLDSA44:
-		private, err := mldsa.GenerateKey(mldsa.MLDSA44())
-		if err != nil {
-			r.t.Fatalf("failed to generate a key: %v", err)
-		}
-
-		return private
+		return r.generateMLDSA(mldsa.MLDSA44())
+	case KeyMLDSA65:
+		return r.generateMLDSA(mldsa.MLDSA65())
+	case KeyMLDSA87:
+		return r.generateMLDSA(mldsa.MLDSA87())
 	default:
-		r.t.Fatalf("unknown key type %d", r.keyType)
+		r.t.Fatalf("unknown key type %d", r.keyTypes[role])
 
 		return nil
 	}
+}
+
+// generateMLDSA returns a fresh ML-DSA private key of the given parameter set.
+func (r *Repo) generateMLDSA(params mldsa.Parameters) crypto.Signer {
+	r.t.Helper()
+
+	private, err := mldsa.GenerateKey(params)
+	if err != nil {
+		r.t.Fatalf("failed to generate a key: %v", err)
+	}
+
+	return private
 }
 
 // revoke removes a key from the root for the role and retires it.

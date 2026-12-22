@@ -93,7 +93,7 @@ func (f *fixture) otherProcess() *store.Store {
 
 // artifactPath returns the path of the archive of a version on the test server.
 func artifactPath(version string) string {
-	return "/auth0/auth0-cli-plugins/releases/download/v" + version + "/checkmate.tar.gz"
+	return "/auth0/cli-plugins-registry/releases/download/v" + version + "/checkmate.tar.gz"
 }
 
 // release builds and serves a version of the test plugin for this machine, and
@@ -140,7 +140,7 @@ func (f *fixture) release(version string, mutate ...func(*release)) registry.Ver
 
 	path := artifactPath(version)
 	if r.format == registry.ArtifactFormatZip {
-		path = "/auth0/auth0-cli-plugins/releases/download/v" + version + "/checkmate.zip"
+		path = "/auth0/cli-plugins-registry/releases/download/v" + version + "/checkmate.zip"
 	}
 
 	r.record.Artifacts = []registry.Artifact{

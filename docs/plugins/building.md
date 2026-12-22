@@ -171,7 +171,7 @@ Both projects include tests. The Go project calls the Management API with [go-au
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/plugin.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/auth0/cli-plugins-registry/main/schema/plugin.v1.schema.json",
   "id": "auth0/checkmate",
   "version": "0.1.0",
   "apiVersion": 1,

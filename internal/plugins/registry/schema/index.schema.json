@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/auth0/auth0-cli-plugins/main/schema/index.v1.schema.json",
+  "$id": "https://raw.githubusercontent.com/auth0/cli-plugins-registry/main/schema/index.v1.schema.json",
   "title": "Auth0 CLI plugin registry index",
   "description": "The signed index.json that an Auth0 CLI plugin registry publishes. Unknown fields are ignored so that a registry can add fields without breaking older CLIs, except inside permissions, where an unknown field is never ignored.",
   "type": "object",
