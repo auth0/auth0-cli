@@ -1078,14 +1078,45 @@ func listMembersRolesOrganizationCmd(cli *cli) *cobra.Command {
 	return cmd
 }
 
+func (c *cli) listAllOrganizations(ctx context.Context) ([]*management.Organization, error) {
+	list, err := getWithPagination(
+		0,
+		func(opts ...management.RequestOption) (result []interface{}, hasNext bool, err error) {
+			res, err := c.api.Organization.List(ctx, opts...)
+			if err != nil {
+				return nil, false, err
+			}
+			if res == nil {
+				return result, false, nil
+			}
+
+			for _, org := range res.Organizations {
+				result = append(result, org)
+			}
+
+			return result, res.HasNext(), nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	orgs := make([]*management.Organization, 0, len(list))
+	for _, item := range list {
+		orgs = append(orgs, item.(*management.Organization))
+	}
+
+	return orgs, nil
+}
+
 func (c *cli) organizationPickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.Organization.List(ctx)
+	orgs, err := c.listAllOrganizations(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-	for _, r := range list.Organizations {
+	for _, r := range orgs {
 		label := fmt.Sprintf("%s %s", r.GetName(), ansi.Faint("("+r.GetID()+")"))
 
 		opts = append(opts, pickerOption{value: r.GetID(), label: label})

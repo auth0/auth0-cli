@@ -464,21 +464,47 @@ func updateRoleFromJSON(cli *cli, cmd *cobra.Command, id, dataStr string) error 
 	return nil
 }
 
+func (c *cli) listAllRoles(ctx context.Context) ([]*management.Role, error) {
+	list, err := getWithPagination(
+		0,
+		func(opts ...management.RequestOption) (result []interface{}, hasNext bool, err error) {
+			res, err := c.api.Role.List(ctx, opts...)
+			if err != nil {
+				return nil, false, err
+			}
+			if res == nil {
+				return result, false, nil
+			}
+
+			for _, role := range res.Roles {
+				result = append(result, role)
+			}
+
+			return result, res.HasNext(), nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	roles := make([]*management.Role, 0, len(list))
+	for _, item := range list {
+		roles = append(roles, item.(*management.Role))
+	}
+
+	return roles, nil
+}
+
 func (c *cli) rolePickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.Role.List(ctx)
+	roles, err := c.listAllRoles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-
-	if list == nil {
-		return nil, errors.New("there are currently no roles to choose from. Create one by running: `auth0 roles create`")
-	}
-
-	for _, c := range list.Roles {
-		value := c.GetID()
-		label := fmt.Sprintf("%s %s", c.GetName(), ansi.Faint("("+value+")"))
+	for _, r := range roles {
+		value := r.GetID()
+		label := fmt.Sprintf("%s %s", r.GetName(), ansi.Faint("("+value+")"))
 		opts = append(opts, pickerOption{value: value, label: label})
 	}
 

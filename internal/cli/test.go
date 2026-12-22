@@ -516,12 +516,12 @@ func (c *cli) pickOrganizationForGrantIfRequired(cmd *cobra.Command, client *man
 
 func (c *cli) organizationPickerOptionsForGrant(audience string) pickerOptionsFunc {
 	return func(ctx context.Context) (pickerOptions, error) {
-		orgList, err := c.api.Organization.List(ctx)
+		orgs, err := c.listAllOrganizations(ctx)
 		if err != nil {
 			return nil, err
 		}
 
-		if len(orgList.Organizations) == 0 {
+		if len(orgs) == 0 {
 			return nil, fmt.Errorf(
 				"the client grant for %s requires an organization, but no organizations exist on this tenant.\n\n"+
 					"Create one by running: 'auth0 orgs create'",
@@ -530,7 +530,7 @@ func (c *cli) organizationPickerOptionsForGrant(audience string) pickerOptionsFu
 		}
 
 		var opts pickerOptions
-		for _, org := range orgList.Organizations {
+		for _, org := range orgs {
 			label := fmt.Sprintf("%s %s", org.GetName(), ansi.Faint("("+org.GetID()+")"))
 			opts = append(opts, pickerOption{value: org.GetID(), label: label})
 		}

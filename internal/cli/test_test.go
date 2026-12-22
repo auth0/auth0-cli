@@ -74,3 +74,41 @@ func TestOrganizationPickerOptionsForGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestOrganizationPickerOptionsForGrantPagination(t *testing.T) {
+	const audience = "https://cli-demo.us.auth0.com/api/v2/"
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	orgAPI := mock.NewMockOrganizationAPI(ctrl)
+	gomock.InOrder(
+		orgAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.OrganizationList{
+				List: management.List{Start: 0, Limit: 1, Total: 2},
+				Organizations: []*management.Organization{
+					{ID: auth0.String("org-1"), Name: auth0.String("first-org")},
+				},
+			}, nil),
+		orgAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.OrganizationList{
+				List: management.List{Start: 1, Limit: 1, Total: 2},
+				Organizations: []*management.Organization{
+					{ID: auth0.String("org-2"), Name: auth0.String("second-org")},
+				},
+			}, nil),
+	)
+
+	cli := &cli{
+		api: &auth0.API{Organization: orgAPI},
+	}
+
+	opts, err := cli.organizationPickerOptionsForGrant(audience)(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, pickerOptions{
+		{value: "org-1", label: "first-org (org-1)"},
+		{value: "org-2", label: "second-org (org-2)"},
+	}, opts)
+}

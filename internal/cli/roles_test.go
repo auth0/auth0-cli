@@ -117,7 +117,7 @@ func TestRolesPickerOptions(t *testing.T) {
 
 			roleAPI := mock.NewMockRoleAPI(ctrl)
 			roleAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any()).
 				Return(&management.RoleList{
 					Roles: test.roles}, test.apiError)
 
@@ -134,4 +134,40 @@ func TestRolesPickerOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRolePickerOptionsPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	roleAPI := mock.NewMockRoleAPI(ctrl)
+	gomock.InOrder(
+		roleAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.RoleList{
+				List: management.List{Start: 0, Limit: 1, Total: 2},
+				Roles: []*management.Role{
+					{ID: auth0.String("role-1"), Name: auth0.String("first-role")},
+				},
+			}, nil),
+		roleAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.RoleList{
+				List: management.List{Start: 1, Limit: 1, Total: 2},
+				Roles: []*management.Role{
+					{ID: auth0.String("role-2"), Name: auth0.String("second-role")},
+				},
+			}, nil),
+	)
+
+	cli := &cli{
+		api: &auth0.API{Role: roleAPI},
+	}
+
+	options, err := cli.rolePickerOptions(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, pickerOptions{
+		{value: "role-1", label: "first-role (role-1)"},
+		{value: "role-2", label: "second-role (role-2)"},
+	}, options)
 }
