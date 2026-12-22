@@ -933,7 +933,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `auth0 tenants add` command in favor of `auth0 login` [#546]
 - Updating of action triggers which inevitably results in error [#597]
 
-[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.40.0...HEAD
+[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.42.0...HEAD
+[#1825]: https://github.com/auth0/auth0-cli/pull/1825
+[#1820]: https://github.com/auth0/auth0-cli/pull/1820
+[#1816]: https://github.com/auth0/auth0-cli/pull/1816
+[#1806]: https://github.com/auth0/auth0-cli/pull/1806
+[#1803]: https://github.com/auth0/auth0-cli/pull/1803
+[#1802]: https://github.com/auth0/auth0-cli/pull/1802
 [#1778]: https://github.com/auth0/auth0-cli/pull/1778
 [#1777]: https://github.com/auth0/auth0-cli/pull/1777
 [#1775]: https://github.com/auth0/auth0-cli/pull/1775
