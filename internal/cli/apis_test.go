@@ -123,7 +123,7 @@ func TestAPIsPickerOptions(t *testing.T) {
 
 			apiAPI := mock.NewMockResourceServerAPI(ctrl)
 			apiAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(&management.ResourceServerList{
 					ResourceServers: test.apis}, test.apiError)
 
@@ -140,6 +140,40 @@ func TestAPIsPickerOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPIPickerOptionsPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	apiAPI := mock.NewMockResourceServerAPI(ctrl)
+	expectResourceServerPages(apiAPI)
+
+	cli := &cli{api: &auth0.API{ResourceServer: apiAPI}}
+
+	options, err := cli.apiPickerOptions(context.Background())
+
+	assert.NoError(t, err)
+	assert.Len(t, options, 2)
+}
+
+// expectResourceServerPages mocks a tenant whose APIs span two pages.
+func expectResourceServerPages(apiAPI *mock.MockResourceServerAPI) {
+	page := func(start int, id string) *management.ResourceServerList {
+		return &management.ResourceServerList{
+			List: management.List{Start: start, Limit: 1, Total: 2},
+			ResourceServers: []*management.ResourceServer{
+				{ID: auth0.String(id), Identifier: auth0.String("https://" + id)},
+			},
+		}
+	}
+
+	gomock.InOrder(
+		apiAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(page(0, "api-1"), nil),
+		apiAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(page(1, "api-2"), nil),
+	)
 }
 
 // newResourceServerSearchPages chains pages of search results, ending with core.ErrNoPages.
