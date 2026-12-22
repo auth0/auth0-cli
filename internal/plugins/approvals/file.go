@@ -164,7 +164,8 @@ func validateApproval(id string, stored approval) error {
 
 // lock creates the plugins directory when it does not exist, or checks it when it
 // does (see plugins.CheckPrivateDir), takes the lock that writers share, and
-// returns the function that frees it.
+// returns the function that frees it. Approving needs it, because a consent is
+// only as safe as the directory that holds it.
 func (a *Approvals) lock(ctx context.Context) (release func(), err error) {
 	if err := a.checkDir(); err != nil {
 		return nil, err
@@ -174,6 +175,23 @@ func (a *Approvals) lock(ctx context.Context) (release func(), err error) {
 		return nil, err
 	}
 
+	return a.acquire(ctx)
+}
+
+// lockToRemove takes the lock that writers share, without checking who owns the
+// plugins directory or who can write to it. Removing consent can only shrink it,
+// and logging out or removing a plugin must still work when the CLI runs as
+// another user, for example with sudo while HOME is still the home of the person.
+// The directory must exist, which the caller checked.
+func (a *Approvals) lockToRemove(ctx context.Context) (release func(), err error) {
+	if err := a.checkDir(); err != nil {
+		return nil, err
+	}
+
+	return a.acquire(ctx)
+}
+
+func (a *Approvals) acquire(ctx context.Context) (release func(), err error) {
 	return filelock.Acquire(ctx, filepath.Join(a.Dir, lockName), ErrBusy)
 }
 

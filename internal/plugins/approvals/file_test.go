@@ -271,3 +271,49 @@ func TestApproveChecksThePluginsDirectoryAndDoesNotChangeIt(t *testing.T) {
 		require.Error(t, a.Approve(t.Context(), tenant, id, hashA))
 	})
 }
+
+// Logging out and removing a plugin must work when the CLI cannot trust the
+// plugins directory, for example under sudo with the HOME of the person.
+func TestRemoveWorksInADirectoryThatIsNotPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits to check")
+	}
+
+	setup := func(t *testing.T) *approvals.Approvals {
+		t.Helper()
+
+		a := newApprovals(t)
+		require.NoError(t, a.Approve(t.Context(), tenant, id, hashA))
+		require.NoError(t, a.Approve(t.Context(), "other.us.auth0.com", id, hashA))
+		require.NoError(t, os.Chmod(a.Dir, 0o777))
+
+		return a
+	}
+
+	t.Run("RemoveTenant removes the approvals of the tenant", func(t *testing.T) {
+		a := setup(t)
+
+		require.NoError(t, a.RemoveTenant(tenant))
+
+		var notApproved *approvals.NotApprovedError
+		assert.ErrorAs(t, a.Check(tenant, id, hashA), &notApproved)
+		assert.NoError(t, a.Check("other.us.auth0.com", id, hashA), "the other tenant keeps its approval")
+	})
+
+	t.Run("RemoveAll removes the approvals of the plugin", func(t *testing.T) {
+		a := setup(t)
+
+		require.NoError(t, a.RemoveAll(id))
+
+		var notApproved *approvals.NotApprovedError
+		assert.ErrorAs(t, a.Check(tenant, id, hashA), &notApproved)
+	})
+
+	t.Run("Approve still refuses the directory", func(t *testing.T) {
+		a := setup(t)
+
+		err := a.Approve(t.Context(), tenant, id, hashB)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "can be written to by other users")
+	})
+}

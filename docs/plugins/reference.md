@@ -144,7 +144,7 @@ On Linux, the CLI checks which C library the system uses, and it picks the `musl
 
 ## Paths
 
-The CLI keeps its settings and plugins in the directory `~/.config/auth0` on macOS and Linux. It finds the home directory from the `HOME` environment variable on every system. The paths below are relative to that directory.
+The CLI keeps its settings and plugins in the directory `~/.config/auth0` on macOS and Linux. It finds the home directory from the `HOME` environment variable on every system. When `HOME` is not set, it uses the home directory of the system, which on Windows is your user profile folder. The paths below are relative to that directory.
 
 | Path | What it holds |
 | --- | --- |
@@ -160,7 +160,7 @@ The CLI keeps its settings and plugins in the directory `~/.config/auth0` on mac
 | `plugins/hint.json` | The time that the update hint was last shown, for each plugin. |
 | `plugins/.lock`, `.approvals.lock`, `.dev-links.lock` | Lock files that stop two CLI processes from changing the same file at the same time. |
 
-On Windows, the CLI builds the same paths from the `HOME` environment variable. If `HOME` is not set, the paths are relative to the current directory. Set `HOME` before you use the plugin commands on Windows.
+On Windows, the CLI builds the same paths from the `HOME` environment variable. If `HOME` is not set, which is the usual case on Windows, it uses your user profile folder, so `config.json` and the `plugins` folder are both in `.config\auth0` there. Only when the CLI finds no home directory at all are the paths relative to the current directory.
 
 ## Environment variables your plugin receives
 

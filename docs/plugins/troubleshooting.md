@@ -165,7 +165,7 @@ If the pin is valid, but the run still says the plugin is not approved, the plug
 
 ### Files that look damaged after sudo
 
-If you run the CLI with `sudo` while `HOME` still points at your own home folder, the CLI runs as root. It then refuses `approvals.json` and `dev-links.json`, because you own them and not root, so they look damaged. Run the CLI as yourself, without `sudo`. The files are fine, so do not remove them.
+If you run the CLI with `sudo` while `HOME` still points at your own home folder, the CLI runs as root. It then refuses `approvals.json` and `dev-links.json`, because you own them and not root, so they look damaged. Run the CLI as yourself, without `sudo`. The files are fine, so do not remove them. `auth0 logout` still works under `sudo`, because it never trusts a file it cannot read: it removes the approvals file, and the plugins ask for approval again on the next run.
 
 ## The plugin ran and failed
 

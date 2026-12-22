@@ -256,7 +256,7 @@ func (a *Approvals) remove(drop func(current table) bool) error {
 		return nil
 	}
 
-	release, err := a.lock(context.Background())
+	release, err := a.lockToRemove(context.Background())
 	if err != nil {
 		return err
 	}

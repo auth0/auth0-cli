@@ -237,7 +237,7 @@ Answer anything but `y` and nothing is removed. Use `--force` to skip the questi
 
 ## Where the files are
 
-All plugin state is in a `plugins` folder next to the CLI's `config.json`. The CLI builds that path from the `HOME` environment variable on every operating system. On macOS and Linux that is `~/.config/auth0/plugins`. On Windows it is the same relative path, under the folder that `HOME` names. `XDG_CONFIG_HOME` is not used.
+All plugin state is in a `plugins` folder next to the CLI's `config.json`. The CLI builds that path from the `HOME` environment variable on every operating system. On macOS and Linux that is `~/.config/auth0/plugins`. On Windows it is the same relative path, under the folder that `HOME` names, or under your user profile folder when `HOME` is not set. `XDG_CONFIG_HOME` is not used.
 
 ```text
 plugins/
