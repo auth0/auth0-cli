@@ -961,6 +961,35 @@ func apiScopesFor(scopes []string) *[]management.ResourceServerScope {
 	return &models
 }
 
+// listAllAPIs returns the tenant APIs from every page.
+func (c *cli) listAllAPIs(ctx context.Context) ([]*management.ResourceServer, error) {
+	list, err := getWithPagination(
+		0,
+		func(opts ...management.RequestOption) (result []interface{}, hasNext bool, err error) {
+			apiList, err := c.api.ResourceServer.List(ctx, opts...)
+			if err != nil {
+				return nil, false, err
+			}
+
+			for _, api := range apiList.ResourceServers {
+				result = append(result, api)
+			}
+
+			return result, apiList.HasNext(), nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var apis []*management.ResourceServer
+	for _, item := range list {
+		apis = append(apis, item.(*management.ResourceServer))
+	}
+
+	return apis, nil
+}
+
 func (c *cli) apiPickerOptions(ctx context.Context) (pickerOptions, error) {
 	return c.filteredAPIPickerOptions(ctx, func(r *management.ResourceServer) bool {
 		return true
@@ -968,7 +997,7 @@ func (c *cli) apiPickerOptions(ctx context.Context) (pickerOptions, error) {
 }
 
 func (c *cli) filteredAPIPickerOptions(ctx context.Context, include func(r *management.ResourceServer) bool) (pickerOptions, error) {
-	list, err := c.api.ResourceServer.List(ctx)
+	apis, err := c.listAllAPIs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list APIs: %w", err)
 	}
@@ -976,7 +1005,7 @@ func (c *cli) filteredAPIPickerOptions(ctx context.Context, include func(r *mana
 	// NOTE: because client names are not unique, we'll just number these
 	// labels.
 	var opts pickerOptions
-	for _, r := range list.ResourceServers {
+	for _, r := range apis {
 		if !include(r) {
 			continue
 		}

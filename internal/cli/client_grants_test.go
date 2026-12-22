@@ -864,7 +864,7 @@ func TestAPIIdentifierPickerOptions(t *testing.T) {
 
 			apiAPI := mock.NewMockResourceServerAPI(ctrl)
 			apiAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(&management.ResourceServerList{ResourceServers: test.apis}, test.apiError)
 
 			cli := &cli{
@@ -903,7 +903,7 @@ func TestNonSystemAPIIdentifierPickerOptions(t *testing.T) {
 
 		apiAPI := mock.NewMockResourceServerAPI(ctrl)
 		apiAPI.EXPECT().
-			List(gomock.Any()).
+			List(gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(&management.ResourceServerList{ResourceServers: apis}, nil)
 
 		cli := &cli{api: &auth0.API{ResourceServer: apiAPI}}
@@ -921,7 +921,7 @@ func TestNonSystemAPIIdentifierPickerOptions(t *testing.T) {
 
 		apiAPI := mock.NewMockResourceServerAPI(ctrl)
 		apiAPI.EXPECT().
-			List(gomock.Any()).
+			List(gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(&management.ResourceServerList{ResourceServers: []*management.ResourceServer{
 				{
 					ID:         auth0.String("api-id-mgmt"),
@@ -937,6 +937,19 @@ func TestNonSystemAPIIdentifierPickerOptions(t *testing.T) {
 
 		assert.ErrorContains(t, err, "there are currently no APIs to choose from")
 	})
+}
+
+func TestAPIIdentifierPickerOptionsPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	apiAPI := mock.NewMockResourceServerAPI(ctrl)
+	expectResourceServerPages(apiAPI)
+
+	cli := &cli{api: &auth0.API{ResourceServer: apiAPI}}
+
+	options, err := cli.apiIdentifierPickerOptions(context.Background())
+
+	assert.NoError(t, err)
+	assert.Len(t, options, 2)
 }
 
 // newClientGrantSearchPages chains pages of search results, ending with core.ErrNoPages.

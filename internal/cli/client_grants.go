@@ -1290,13 +1290,13 @@ func (c *cli) nonSystemAPIIdentifierPickerOptions(ctx context.Context) (pickerOp
 }
 
 func (c *cli) apiIdentifierPickerOptionsFiltered(ctx context.Context, excludeSystem bool) (pickerOptions, error) {
-	list, err := c.api.ResourceServer.List(ctx)
+	apis, err := c.listAllAPIs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list APIs: %w", err)
 	}
 
 	var opts pickerOptions
-	for _, r := range list.ResourceServers {
+	for _, r := range apis {
 		if excludeSystem && r.GetIsSystem() {
 			continue
 		}
