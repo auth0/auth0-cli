@@ -108,16 +108,16 @@ func listTokenExchangeProfilesCmd(cli *cli) *cobra.Command {
 				}, inputs.Query)
 			}
 
-			var list *management.TokenExchangeProfileList
+			var profiles []*management.TokenExchangeProfile
 
 			if err := ansi.Waiting(func() (err error) {
-				list, err = cli.api.TokenExchange.List(cmd.Context())
+				profiles, err = cli.listTokenExchangeProfiles(cmd.Context())
 				return err
 			}); err != nil {
 				return fmt.Errorf("failed to list token exchange profiles: %w", err)
 			}
 
-			cli.renderer.TokenExchangeProfileList(list.TokenExchangeProfiles)
+			cli.renderer.TokenExchangeProfileList(profiles)
 
 			return nil
 		},
@@ -461,14 +461,37 @@ func deleteTokenExchangeProfileCmd(cli *cli) *cobra.Command {
 	return cmd
 }
 
+// listTokenExchangeProfiles returns the token exchange profiles from every page.
+func (c *cli) listTokenExchangeProfiles(ctx context.Context) ([]*management.TokenExchangeProfile, error) {
+	var profiles []*management.TokenExchangeProfile
+
+	from := ""
+	for {
+		list, err := c.api.TokenExchange.List(ctx, management.From(from))
+		if err != nil {
+			return nil, err
+		}
+
+		profiles = append(profiles, list.TokenExchangeProfiles...)
+
+		if !list.HasNext() {
+			break
+		}
+
+		from = list.Next
+	}
+
+	return profiles, nil
+}
+
 func (c *cli) tokenExchangeProfilePickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.TokenExchange.List(ctx)
+	profiles, err := c.listTokenExchangeProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-	for _, p := range list.TokenExchangeProfiles {
+	for _, p := range profiles {
 		label := fmt.Sprintf("%s %s", p.GetName(), ansi.Faint("("+p.GetID()+")"))
 		opts = append(opts, pickerOption{value: p.GetID(), label: label})
 	}
