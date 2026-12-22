@@ -31,9 +31,16 @@ type Config struct {
 
 	path string
 
-	InstallID     string  `json:"install_id,omitempty"`
-	DefaultTenant string  `json:"default_tenant"`
-	Tenants       Tenants `json:"tenants"`
+	InstallID     string           `json:"install_id,omitempty"`
+	DefaultTenant string           `json:"default_tenant"`
+	Tenants       Tenants          `json:"tenants"`
+	Registries    []RegistryConfig `json:"registries,omitempty"`
+}
+
+// RegistryConfig configures a plugin registry.
+type RegistryConfig struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 // Initialize will load the config settings into memory.
@@ -218,6 +225,17 @@ func (c *Config) ensureInstallIDAssigned() {
 	c.InstallID = uuid.NewString()
 }
 
+// PluginsDir returns the directory of the plugin store, which sits next to the
+// config file. It does not create the directory or change the config.
+func (c *Config) PluginsDir() string {
+	configPath := c.path
+	if configPath == "" {
+		configPath = defaultPath()
+	}
+
+	return filepath.Join(filepath.Dir(configPath), "plugins")
+}
+
 func (c *Config) loadFromDisk() error {
 	if c.path == "" {
 		c.path = defaultPath()
@@ -258,5 +276,20 @@ func (c *Config) saveToDisk() error {
 }
 
 func defaultPath() string {
-	return path.Join(os.Getenv("HOME"), ".config", "auth0", "config.json")
+	return defaultPathFor(os.Getenv("HOME"), os.UserHomeDir)
+}
+
+// defaultPathFor returns the default path of the config file under the home
+// directory. An empty HOME falls back to userHomeDir, which helps on Windows
+// only, where it reads the USERPROFILE variable. On Unix it reads HOME too, so
+// it finds nothing more. When no home directory is known, the path is relative
+// to the current directory.
+func defaultPathFor(home string, userHomeDir func() (string, error)) string {
+	if home == "" {
+		if dir, err := userHomeDir(); err == nil {
+			home = dir
+		}
+	}
+
+	return path.Join(home, ".config", "auth0", "config.json")
 }

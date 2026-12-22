@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -21,6 +23,46 @@ func TestDefaultPath(t *testing.T) {
 	actualPath := defaultPath()
 
 	assert.Equal(t, expectedPath, actualPath)
+}
+
+func TestDefaultPathFor(t *testing.T) {
+	known := func() (string, error) { return "/users/kunal", nil }
+	unknown := func() (string, error) { return "", errors.New("$HOME is not defined") }
+
+	tests := []struct {
+		name string
+		home string
+		fn   func() (string, error)
+		want string
+	}{
+		{"HOME is used first", "/home/me", known, "/home/me/.config/auth0/config.json"},
+		{"HOME is used when the system knows no home", "/home/me", unknown, "/home/me/.config/auth0/config.json"},
+		{"an empty HOME falls back to the home of the system", "", known, "/users/kunal/.config/auth0/config.json"},
+		{"no home at all stays relative", "", unknown, ".config/auth0/config.json"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, defaultPathFor(test.home, test.fn))
+		})
+	}
+}
+
+func TestConfig_PluginsDir(t *testing.T) {
+	t.Run("it sits next to the config file", func(t *testing.T) {
+		dir := t.TempDir()
+		config := &Config{path: path.Join(dir, "auth0", "config.json")}
+
+		assert.Equal(t, filepath.Join(dir, "auth0", "plugins"), config.PluginsDir())
+		assert.Equal(t, path.Join(dir, "auth0", "config.json"), config.path, "the path is left alone")
+	})
+
+	t.Run("it sits next to the default config file", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		assert.Equal(t, filepath.Join(home, ".config", "auth0", "plugins"), (&Config{}).PluginsDir())
+	})
 }
 
 func TestConfig_LoadFromDisk(t *testing.T) {
@@ -876,4 +918,54 @@ func assertConfigFileMatches(t *testing.T, actualConfigPath, expectedConfig stri
 	fileContent, err := os.ReadFile(actualConfigPath)
 	assert.NoError(t, err)
 	assert.Equal(t, expectedConfig, string(fileContent))
+}
+
+func TestConfig_Registries(t *testing.T) {
+	const withoutRegistries = `{
+    "install_id": "3998b053-dd7f-4bfe-bb10-c4f3a96a0180",
+    "default_tenant": "auth0-cli.eu.auth0.com",
+    "tenants": {
+        "auth0-cli.eu.auth0.com": {
+            "name": "auth0-cli",
+            "domain": "auth0-cli.eu.auth0.com"
+        }
+    }
+}`
+
+	t.Run("it loads a config file that has no registries", func(t *testing.T) {
+		config := &Config{path: createTempConfigFile(t, []byte(withoutRegistries))}
+
+		require.NoError(t, config.loadFromDisk())
+
+		assert.Empty(t, config.Registries)
+		assert.Equal(t, "auth0-cli.eu.auth0.com", config.DefaultTenant)
+	})
+
+	t.Run("it does not write an empty registries key when saving", func(t *testing.T) {
+		config := &Config{path: createTempConfigFile(t, []byte(withoutRegistries))}
+		require.NoError(t, config.loadFromDisk())
+
+		require.NoError(t, config.saveToDisk())
+
+		saved, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.Contains(t, string(saved), `"default_tenant": "auth0-cli.eu.auth0.com"`)
+		assert.NotContains(t, string(saved), "registries")
+	})
+
+	t.Run("it loads and saves configured registries", func(t *testing.T) {
+		config := &Config{path: createTempConfigFile(t, []byte(`{
+			"registries": [{"name": "auth0", "url": "https://mirror.example.com/registry/"}]
+		}`))}
+
+		require.NoError(t, config.loadFromDisk())
+		assert.Equal(t, []RegistryConfig{{Name: "auth0", URL: "https://mirror.example.com/registry/"}}, config.Registries)
+
+		require.NoError(t, config.saveToDisk())
+
+		saved, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.Contains(t, string(saved), `"registries": [`)
+		assert.Contains(t, string(saved), `"url": "https://mirror.example.com/registry/"`)
+	})
 }
