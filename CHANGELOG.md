@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+# [v1.42.0](https://github.com/auth0/auth0-cli/tree/v1.42.0) (December 22, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.41.0...v1.42.0)
+
+### Added
+- Add `auth0 mcp init` and `auth0 mcp verify` commands to configure an Auth0 tenant for MCP servers and check that the tenant matches an MCP config [#1825]
+- Add `node26` to the supported runtimes in `auth0 actions create` and `auth0 actions update` help [#1820]
+
+### Changed
+- Widen the Auth0 Terraform provider version constraint in `auth0 terraform generate` output to `>= 1.0.0, < 2.0.0` [#1820]
+
+### Fixed
+- Fix `auth0 orgs roles members list` not requiring a role when the organization ID is passed as an argument and `--role-id` is omitted [#1803]
+- Fix `auth0 logs tail` skipping the first new log when it starts with no matching logs [#1802]
+- Fix the `auth0 users search` `--query` example and docs link [#1806]
+- Fix interactive prompts launching an editor when stdin or stdout is not a terminal; the command now returns an error instead [#1816]
+
 # [v1.41.0](https://github.com/auth0/auth0-cli/tree/v1.41.0) (December 9, 2026)
 
 [Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.40.0...v1.41.0)
