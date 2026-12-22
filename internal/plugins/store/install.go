@@ -44,7 +44,9 @@ func (s *Store) Install(ctx context.Context, index *registry.Index, id, version 
 // clears its pin. It fails with a *NotInstalledError when the plugin is not
 // installed, and otherwise behaves like Install of the latest version, except
 // that it never goes back: when the active version is the latest or newer than
-// the latest, nothing is downloaded or asked and the active version stays.
+// the latest, nothing is downloaded or asked and the active version stays. The
+// exception is an active version that the index revokes, which an update moves
+// off even to an older version.
 func (s *Store) Update(ctx context.Context, index *registry.Index, id string, opts Options) (Result, error) {
 	return s.install(ctx, index, id, "", opts, modeUpdate)
 }
@@ -93,9 +95,18 @@ func checkTarget(id string, e *entry, m mode) error {
 }
 
 // alreadyCurrent reports whether an update has nothing to do, because the active
-// version is the version of the plan or a newer one.
-func alreadyCurrent(m mode, e *entry, p plan) bool {
-	return m != modeInstall && compareVersions(p.version, e.Active) <= 0
+// version is the version of the plan or a newer one. An active version that the
+// index revokes is never current, so that the update moves off it.
+func alreadyCurrent(index *registry.Index, m mode, e *entry, p plan) bool {
+	if m == modeInstall {
+		return false
+	}
+
+	if _, revoked := index.Revoked(p.id, e.Active); revoked {
+		return false
+	}
+
+	return compareVersions(p.version, e.Active) <= 0
 }
 
 // install is Install and Update. The lockfile is read twice: before the lock,
@@ -122,7 +133,7 @@ func (s *Store) install(ctx context.Context, index *registry.Index, id, requeste
 		return Result{}, err
 	}
 
-	if opts.Consent != nil && !alreadyCurrent(m, seen, p) {
+	if opts.Consent != nil && !alreadyCurrent(index, m, seen, p) {
 		if err := s.askConsent(ctx, p, seen, opts.Consent); err != nil {
 			return Result{}, err
 		}
@@ -149,7 +160,7 @@ func (s *Store) install(ctx context.Context, index *registry.Index, id, requeste
 		return Result{}, ErrChanged
 	}
 
-	if alreadyCurrent(m, e, p) {
+	if alreadyCurrent(index, m, e, p) {
 		p.version = e.Active
 
 		return s.commit(current, p, nil)

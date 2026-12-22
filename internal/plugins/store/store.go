@@ -158,11 +158,30 @@ var (
 	currentPlatform = plugins.CurrentPlatform
 )
 
+// ErrRelativeDir means the plugins directory is not an absolute path. A relative
+// one is read from the current directory, which a repository that is checked out
+// could fill with a store of its own.
+const ErrRelativeDir = storeError("The plugins directory is not an absolute path, so the plugins are not used. Set HOME to the home directory of the user.")
+
+// CheckDir returns ErrRelativeDir unless the plugins directory is an absolute
+// path.
+func (s *Store) CheckDir() error {
+	if !filepath.IsAbs(s.Dir) {
+		return ErrRelativeDir
+	}
+
+	return nil
+}
+
 // pluginPath returns where the directory of a plugin is, or an error when the
 // ID is not safe to use as a path. The check refuses the names that Windows
 // reserves, even on a system where they would work, so that a plugin that
 // installs here can be installed everywhere.
 func (s *Store) pluginPath(id string) (string, error) {
+	if err := s.CheckDir(); err != nil {
+		return "", err
+	}
+
 	if err := plugins.ValidateID(id); err != nil {
 		return "", err
 	}
@@ -196,6 +215,10 @@ func compareVersions(a, b string) int {
 // exist, and returns the function that frees it. A lock that stays busy is
 // reported as ErrBusy.
 func (s *Store) lock(ctx context.Context) (release func(), err error) {
+	if err := s.CheckDir(); err != nil {
+		return nil, err
+	}
+
 	if err := os.MkdirAll(s.Dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("failed to create the plugins directory: %w", err)
 	}

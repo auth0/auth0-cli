@@ -492,6 +492,34 @@ func (i *Index) semanticErrors() plugins.ProblemList {
 	return found
 }
 
+// checkRegistry returns a problem for every plugin, revocation and deprecation
+// whose ID is in a registry other than the one the index was served by. The
+// registry that an ID names is the part before the slash, and an index may only
+// speak for its own registry.
+func (i *Index) checkRegistry(name string) plugins.ProblemList {
+	var found plugins.ProblemList
+
+	check := func(id, path string) {
+		if registry, _, _ := strings.Cut(id, "/"); registry != name {
+			found.Addf("%s: %q is in the registry %q, but the index comes from the registry %q", path, id, registry, name)
+		}
+	}
+
+	for n, plugin := range i.Plugins {
+		check(plugin.ID, fmt.Sprintf("plugins[%d].id", n))
+	}
+
+	for n, revocation := range i.Revocations {
+		check(revocation.ID, fmt.Sprintf("revoked[%d].id", n))
+	}
+
+	for n, deprecation := range i.Deprecations {
+		check(deprecation.ID, fmt.Sprintf("deprecated[%d].id", n))
+	}
+
+	return found
+}
+
 // Validate checks the scope table with the schema of the index and with the
 // checks that the schema cannot express, which are the checks that ParseIndex
 // makes. It returns an error that wraps ErrInvalidIndex and names the JSON path

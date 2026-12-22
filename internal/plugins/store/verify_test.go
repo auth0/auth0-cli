@@ -337,3 +337,27 @@ func TestManifest(t *testing.T) {
 		assert.Contains(t, err.Error(), "is not a regular file")
 	})
 }
+
+// Manifest does not hash the executable, but it still reads a manifest that has
+// another hard link as a damaged one.
+func TestManifest_IsRefusedWithAnotherHardLink(t *testing.T) {
+	skipOnWindows(t)
+
+	f := installed(t)
+
+	_, err := f.store.Manifest(testID)
+	require.NoError(t, err)
+
+	other := filepath.Join(filepath.Dir(f.versionDir("1.0.0")), "linked")
+	require.NoError(t, os.Link(filepath.Join(f.versionDir("1.0.0"), "plugin.json"), other))
+
+	_, err = f.store.Manifest(testID)
+
+	var verification *store.VerificationError
+	require.ErrorAs(t, err, &verification)
+	assert.Contains(t, err.Error(), "has more than one hard link")
+
+	manifests, err := f.store.Manifests()
+	require.NoError(t, err)
+	assert.Empty(t, manifests, "a manifest that cannot be read is left out")
+}

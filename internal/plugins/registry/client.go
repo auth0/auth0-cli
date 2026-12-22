@@ -27,7 +27,18 @@ const (
 	maxIndexBytes    = 8 << 20
 	maxMetadataBytes = 64 << 10
 	maxStateBytes    = 16 << 10
+
+	// The limit for a root.json, which is bigger than the other metadata because
+	// it holds keys and the signatures of two sets of keys when it rotates them.
+	// An ML-DSA-44 key and signature are a few kilobytes each, so a root can pass
+	// the limit for other metadata.
+	maxRootBytes = 512 << 10
 )
+
+// clockSkew is how far into the future the time of the last refresh may be,
+// because the clock of the machine was a little off, before the index counts as
+// stale.
+const clockSkew = 5 * time.Minute
 
 // lockFileName is the name of the file in the cache directory that processes
 // lock while they refresh the registry.
@@ -175,7 +186,7 @@ func (c *Client) refresh(ctx context.Context) (*Index, state, error) {
 		return nil, state{}, err
 	}
 
-	index, err := ParseIndex(accepted.Index)
+	index, err := c.parseIndex(accepted.Index)
 	if err != nil {
 		return nil, state{}, err
 	}
@@ -194,7 +205,24 @@ func (c *Client) refresh(ctx context.Context) (*Index, state, error) {
 		return nil, state{}, err
 	}
 
+	c.pruneRefs(index)
+
 	return index, current, nil
+}
+
+// parseIndex is ParseIndex for an index that this registry served, which may
+// only list plugins of its own registry.
+func (c *Client) parseIndex(data []byte) (*Index, error) {
+	index, err := ParseIndex(data)
+	if err != nil {
+		return nil, err
+	}
+
+	if problems := index.checkRegistry(c.Registry.Name); len(problems) > 0 {
+		return nil, newInvalidError(indexFileName, problems)
+	}
+
+	return index, nil
 }
 
 // lock takes the lock that serializes refreshes of this cache, creating the
@@ -364,13 +392,17 @@ func (c *Client) status(index *Index, current state) Status {
 	grace := time.Duration(policy.OfflineGraceDays) * 24 * time.Hour
 	interval := time.Duration(policy.CheckIntervalHours) * time.Hour
 
+	// A refresh that lies in the future would make the index look fresh for as
+	// long as the clock stays behind it, so it counts as stale.
 	status := Status{
 		LastRefresh: current.LastRefresh,
-		Stale:       age > interval,
+		Stale:       age > interval || age < -clockSkew,
 		Runnable:    index.Expires.After(now) && age <= grace,
 	}
 
 	switch {
+	case status.Runnable && age < -clockSkew:
+		status.Warning = "The registry index was refreshed at a time that has not come yet, so the clock may be wrong."
 	case status.Runnable && status.Stale:
 		status.Warning = fmt.Sprintf("The registry index was last refreshed %s ago.", describeAge(age))
 	case !status.Runnable:
@@ -384,11 +416,17 @@ func (c *Client) status(index *Index, current state) Status {
 // listed in a separate file are downloaded from the path that the plugin's ref
 // has, relative to the URL of the registry. The file is checked against the size
 // limit, the hash pinned in the index and the same rules as the index itself.
+// A file that passed is kept in the cache under its hash, and read from there
+// the next time, after its hash was checked again.
 //
 // The plugin must come from an index that Refresh, Load or EnsureFresh returned.
 func (c *Client) Versions(ctx context.Context, plugin Plugin) ([]VersionRecord, error) {
 	if plugin.Ref == nil {
 		return slices.Clone(plugin.Versions), nil
+	}
+
+	if cached, ok := c.readCachedRef(plugin.Ref); ok {
+		return parseVersionsFile(cached, plugin.Latest, plugin.Ref.Path)
 	}
 
 	base, err := c.baseURL()
@@ -411,7 +449,14 @@ func (c *Client) Versions(ctx context.Context, plugin Plugin) ([]VersionRecord, 
 		return nil, fmt.Errorf("%w (%s has the hash %s and the index pins %s)", ErrHashMismatch, plugin.Ref.Path, got, plugin.Ref.SHA256)
 	}
 
-	return parseVersionsFile(data, plugin.Latest, plugin.Ref.Path)
+	records, err := parseVersionsFile(data, plugin.Latest, plugin.Ref.Path)
+	if err != nil {
+		return nil, err
+	}
+
+	c.storeRef(plugin.Ref, data)
+
+	return records, nil
 }
 
 // baseURL returns the URL of the registry, which is the directory that holds the

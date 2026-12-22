@@ -6,9 +6,11 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -356,6 +358,7 @@ func TestParseManifest_Valid(t *testing.T) {
 			}, "commands"),
 		},
 		{name: "accepts a compound timeout", mutate: setCommand("1h30m", "timeout")},
+		{name: "accepts none as a timeout", mutate: setCommand("none", "timeout")},
 		{name: "accepts the csv output mode", mutate: setCommand(map[string]any{"csv": true}, "output")},
 		{name: "accepts empty permissions", mutate: setCommand(map[string]any{}, "permissions")},
 		{name: "accepts a shortest secret path", mutate: setCommand([]any{secretEntry("$.a")}, "permissions", "secrets")},
@@ -380,6 +383,15 @@ func TestParseManifest_Valid(t *testing.T) {
 				map[string]any{
 					"name": "two", "description": "Two",
 					"permissions": map[string]any{"secrets": []any{map[string]any{"path": "$.a", "reason": "Second reason"}}},
+				},
+			}, "commands"),
+		},
+		{
+			name: "accepts a scope name with an underscore before the colon",
+			mutate: setValue([]any{
+				map[string]any{
+					"name": "one", "description": "One",
+					"permissions": map[string]any{"scopes": []any{map[string]any{"name": "bulk_import:users", "reason": "Import users"}}},
 				},
 			}, "commands"),
 		},
@@ -451,13 +463,17 @@ func TestParseManifest_Valid(t *testing.T) {
 		}
 
 		for name, value := range map[string]string{
-			"a space inside text":           "a b",
-			"a space on each side":          " a ",
-			"a no-break space around text":  "\u00a0a\u00a0",
-			"an ideographic space in text":  "a\u3000b",
-			"a single character":            "a",
-			"a single non-ASCII character":  "\u00e9",
-			"a private use character alone": "\ue000",
+			"a space inside text":                    "a b",
+			"a space on each side":                   " a ",
+			"a no-break space around text":           "\u00a0a\u00a0",
+			"an ideographic space in text":           "a\u3000b",
+			"a single character":                     "a",
+			"a single non-ASCII character":           "\u00e9",
+			"a private use character alone":          "\ue000",
+			"a warning sign with the emoji selector": "Replace \u26a0\ufe0f with care",
+			"a check mark with the emoji selector":   "\u2714\ufe0f",
+			"a heart with the emoji selector first":  "\u2764\ufe0f done",
+			"a text selector after a character":      "a\ufe0e",
 		} {
 			tests = append(tests, manifestCase{
 				name:   "accepts " + field.name + " with " + name,
@@ -689,6 +705,17 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "rejects a negative timeout", mutate: setCommand("-5s", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
 		{name: "rejects a timeout that overflows a duration", mutate: setCommand("99999999999h", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
 		{name: "rejects a timeout that is a number", mutate: setCommand(30, "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects None in another letter case", mutate: setCommand("None", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects an empty timeout", mutate: setCommand("", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+		{name: "rejects none with white space", mutate: setCommand(" none", "timeout"), wantErrs: []string{"commands[0].timeout:"}},
+
+		// Grace period.
+		{name: "rejects a grace period that is not a duration", mutate: setCommand("soon", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects none as a grace period", mutate: setCommand("none", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects a grace period over a minute", mutate: setCommand("2m", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:", "at most 1m0s"}},
+		{name: "rejects a zero grace period", mutate: setCommand("0s", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:", "greater than zero"}},
+		{name: "rejects a grace period that is a number", mutate: setCommand(30, "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
+		{name: "rejects an empty grace period", mutate: setCommand("", "gracePeriod"), wantErrs: []string{"commands[0].gracePeriod:"}},
 		{
 			name:     "rejects an output flag that is not a boolean",
 			mutate:   setCommand(map[string]any{"json": "yes"}, "output"),
@@ -724,6 +751,16 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{
 			name:     "rejects a scope name with uppercase letters",
 			mutate:   setValue("Read:clients", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope name that starts with an underscore",
+			mutate:   setValue("_bulk:users", scope("name")...),
+			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
+		},
+		{
+			name:     "rejects a scope name with a hyphen before the colon",
+			mutate:   setValue("bulk-import:users", scope("name")...),
 			wantErrs: []string{"commands[0].permissions.scopes[0].name:"},
 		},
 		{
@@ -931,6 +968,16 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "a C1 control", value: "\u0080"},
 		{name: "an 8-bit CSI escape", value: "\u009b"},
 		{name: "the last C1 control", value: "\u009f"},
+		{name: "a hangul filler", value: "\u3164"},
+		{name: "a hangul choseong filler", value: "\u115f"},
+		{name: "a hangul jungseong filler", value: "\u1160"},
+		{name: "a halfwidth hangul filler", value: "\uffa0"},
+		{name: "a khmer inherent vowel", value: "\u17b4"},
+		{name: "a braille pattern blank", value: "\u2800"},
+		{name: "the first variation selector", value: "\ufe00"},
+		{name: "the last variation selector that is rejected", value: "\ufe0d"},
+		{name: "the first variation selector of the supplement", value: "\U000e0100"},
+		{name: "the last variation selector of the supplement", value: "\U000e01ef"},
 	}
 	for _, field := range manifestTextFields {
 		for _, character := range unsafeCharacters {
@@ -955,7 +1002,8 @@ func TestParseManifest_Invalid(t *testing.T) {
 		)
 	}
 
-	// Text made of separators only looks empty on a terminal, so it is rejected.
+	// Text made of separators or invisible characters only looks empty on a
+	// terminal, so it is rejected.
 	// A field that holds a URL fails on its https prefix instead.
 	separators := []struct{ name, value string }{
 		{name: "spaces", value: "   "},
@@ -966,6 +1014,13 @@ func TestParseManifest_Invalid(t *testing.T) {
 		{name: "an ogham space mark", value: "\u1680"},
 		{name: "a narrow no-break space", value: "\u202f"},
 		{name: "mixed separators", value: " \u00a0\u3000 "},
+		{name: "a hangul filler", value: "\u3164"},
+		{name: "hangul fillers and spaces", value: " \u3164\u115f\u1160 "},
+		{name: "a braille pattern blank", value: "\u2800"},
+		{name: "the emoji variation selector", value: "\ufe0f"},
+		{name: "the text variation selector", value: "\ufe0e"},
+		{name: "emoji variation selectors and spaces", value: " \ufe0f\ufe0e\ufe0f "},
+		{name: "a variation selector of the supplement", value: "\U000e0100"},
 	}
 	for _, field := range manifestTextFields {
 		if field.prefix != "" {
@@ -1127,11 +1182,71 @@ func TestCheckTimeout(t *testing.T) {
 		assert.NoError(t, CheckTimeout(valid), valid)
 	}
 
-	for _, invalid := range []string{"soon", "0s", "-5s", "10", "1d"} {
+	for _, invalid := range []string{"soon", "0s", "-5s", "10", "1d", "none"} {
 		err := CheckTimeout(invalid)
 
 		require.Error(t, err, invalid)
 		assert.Equal(t, `"`+invalid+`" must be a Go duration greater than zero, for example "30s" or "10m"`, err.Error())
+	}
+}
+
+func TestCheckGracePeriod(t *testing.T) {
+	for _, valid := range []string{"1s", "5s", "30s", "1m", "59.5s"} {
+		assert.NoError(t, CheckGracePeriod(valid), valid)
+	}
+
+	for _, invalid := range []string{"", "0s", "-1s", "61s", "1m1s", "none", "soon", "2m"} {
+		err := CheckGracePeriod(invalid)
+
+		require.Error(t, err, invalid)
+		assert.Equal(t, `"`+invalid+`" must be a Go duration greater than zero and at most 1m0s, for example "30s"`, err.Error())
+	}
+}
+
+func TestParseManifest_GracePeriod(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(manifest map[string]any)
+		want   string
+		grace  time.Duration
+	}{
+		{name: "a grace period is read", mutate: setCommand("30s", "gracePeriod"), want: "30s", grace: 30 * time.Second},
+		{name: "the longest grace period is read", mutate: setCommand("1m", "gracePeriod"), want: "1m", grace: time.Minute},
+		{name: "a missing grace period gives the default", mutate: removeCommand("gracePeriod"), want: "", grace: DefaultGracePeriod},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := parseMutated(t, test.mutate).Commands[0]
+
+			assert.Equal(t, test.want, command.GracePeriod)
+			assert.Equal(t, test.grace, command.Grace())
+		})
+	}
+
+	t.Run("it is not part of the consent hash", func(t *testing.T) {
+		without := parseMutated(t, removeCommand("gracePeriod"))
+		with := parseMutated(t, setCommand("45s", "gracePeriod"))
+
+		assert.Equal(t, without.PermissionsHash(), with.PermissionsHash())
+	})
+
+	t.Run("a value that cannot be read gives the default", func(t *testing.T) {
+		assert.Equal(t, DefaultGracePeriod, Command{GracePeriod: "soon"}.Grace())
+		assert.Equal(t, DefaultGracePeriod, Command{GracePeriod: "-3s"}.Grace())
+	})
+}
+
+func TestCheckCommandTimeout(t *testing.T) {
+	for _, valid := range []string{"30s", "1h30m", "none"} {
+		assert.NoError(t, CheckCommandTimeout(valid), valid)
+	}
+
+	for _, invalid := range []string{"", "None", "NONE", "0", "0s", "-1s", "soon", " none"} {
+		err := CheckCommandTimeout(invalid)
+
+		require.Error(t, err, invalid)
+		assert.Contains(t, err.Error(), `"none" or a Go duration greater than zero`)
 	}
 }
 
@@ -1326,6 +1441,10 @@ func TestParseManifest_FlagMetadata_Valid(t *testing.T) {
 		{name: "an int enum of different numbers", flag: flagOf("int", map[string]any{"enum": []any{"1", "-1", "10", "0"}})},
 		{name: "a float with an enum that contains the default", flag: flagOf("float", map[string]any{"default": "0.5", "enum": []any{"0.5", "1.5"}})},
 		{name: "a float enum that holds whole numbers", flag: flagOf("float", map[string]any{"enum": []any{"1", "2"}})},
+		{name: "a float default of 1.0 with a whole number enum", flag: flagOf("float", map[string]any{"default": "1.0", "enum": []any{"1", "2"}})},
+		{name: "a float default in exponent form with a whole number enum", flag: flagOf("float", map[string]any{"default": "2e0", "enum": []any{"1", "2"}})},
+		{name: "a float default of negative zero with an enum of zero", flag: flagOf("float", map[string]any{"default": "-0.0", "enum": []any{"0", "1"}})},
+		{name: "an int default of negative zero with an enum of zero", flag: flagOf("int", map[string]any{"default": "-0", "enum": []any{"0", "1"}})},
 		{name: "a stringArray with an enum", flag: flagOf("stringArray", map[string]any{"enum": []any{"a", "b"}})},
 		{name: "a required stringArray", flag: flagOf("stringArray", map[string]any{"required": true})},
 	}
@@ -1406,6 +1525,7 @@ func TestParseManifest_FlagMetadata_Invalid(t *testing.T) {
 		{name: "a string default that is not in the enum", flag: flagOf("string", map[string]any{"default": "c", "enum": []any{"a", "b"}}), wantErrs: []string{flagPath + "default:", `"c" is not one of the enum values`}},
 		{name: "a default that differs from the enum value only by case", flag: flagOf("string", map[string]any{"default": "A", "enum": []any{"a"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
 		{name: "an int default that is not in the enum", flag: flagOf("int", map[string]any{"default": "4", "enum": []any{"1", "2"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
+		{name: "a float default that is a different number from every enum value", flag: flagOf("float", map[string]any{"default": "3.0", "enum": []any{"1", "2"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
 		{name: "an int default written differently from the enum value", flag: flagOf("int", map[string]any{"default": "01", "enum": []any{"1"}}), wantErrs: []string{flagPath + "default:", "is not one of the enum values"}},
 
 		// Forms that Go parses and other languages do not.
@@ -1596,4 +1716,115 @@ func TestParseManifest_ExitCodes_Invalid(t *testing.T) {
 // exitCodeOf returns an exit code entry for a mutation.
 func exitCodeOf(code any, meaning string) map[string]any {
 	return map[string]any{"code": code, "meaning": meaning}
+}
+
+func TestParseManifest_PermissionUniqueness(t *testing.T) {
+	tests := []struct {
+		name     string
+		mutate   func(manifest map[string]any)
+		wantErrs []string
+	}{
+		{
+			name: "rejects the same host twice in one command",
+			mutate: setCommand([]any{
+				map[string]any{"host": "api.github.com", "reason": "First reason"},
+				map[string]any{"host": "api.github.com", "reason": "Second reason"},
+			}, "permissions", "hosts"),
+			wantErrs: []string{`commands[0].permissions.hosts[1].host: duplicate host "api.github.com", already used by commands[0].permissions.hosts[0]`},
+		},
+		{
+			name: "rejects the same environment variable twice in one command",
+			mutate: setCommand([]any{
+				map[string]any{"name": "AWS_PROFILE", "reason": "First reason"},
+				map[string]any{"name": "AWS_REGION", "reason": "Other reason"},
+				map[string]any{"name": "AWS_PROFILE", "reason": "Second reason"},
+			}, "permissions", "env"),
+			wantErrs: []string{`commands[0].permissions.env[2].name: duplicate environment variable name "AWS_PROFILE", already used by commands[0].permissions.env[0]`},
+		},
+		{
+			name: "rejects the same file path with the same access twice in one command",
+			mutate: setCommand([]any{
+				map[string]any{"path": "~/.aws/config", "access": "read", "reason": "First reason"},
+				map[string]any{"path": "~/.aws/config", "access": "read", "reason": "Second reason"},
+			}, "permissions", "files"),
+			wantErrs: []string{`commands[0].permissions.files[1].path: duplicate file path "~/.aws/config" with access "read", already used by commands[0].permissions.files[0]`},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseManifest(mutateManifest(t, test.mutate))
+			requireValidationError(t, err, test.wantErrs...)
+		})
+	}
+
+	t.Run("accepts the same file path with read and write access", func(t *testing.T) {
+		manifest := parseMutated(t, setCommand([]any{
+			map[string]any{"path": "~/.aws/config", "access": "read", "reason": "Read it"},
+			map[string]any{"path": "~/.aws/config", "access": "write", "reason": "Write it"},
+		}, "permissions", "files"))
+
+		assert.Len(t, manifest.Commands[0].Permissions.Files, 2)
+	})
+
+	t.Run("accepts the same host, environment variable and file in different commands", func(t *testing.T) {
+		command := func(name string) map[string]any {
+			return map[string]any{
+				"name": name, "description": "A command",
+				"permissions": map[string]any{
+					"scopes": []any{},
+					"hosts":  []any{map[string]any{"host": "api.github.com", "reason": "Check advisories"}},
+					"files":  []any{map[string]any{"path": "~/.aws/config", "access": "read", "reason": "Read it"}},
+					"env":    []any{map[string]any{"name": "AWS_PROFILE", "reason": "Pick a profile"}},
+				},
+			}
+		}
+
+		manifest := parseMutated(t, setValue([]any{command("one"), command("two")}, "commands"))
+
+		assert.Len(t, manifest.Commands, 2)
+		assert.Len(t, manifest.Permissions().Hosts, 1)
+	})
+}
+
+func TestTextSchemaPatternIsTheSameInTheRegistrySchema(t *testing.T) {
+	textPattern := func(path string) string {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		var schema struct {
+			Defs map[string]struct {
+				Pattern string `json:"pattern"`
+			} `json:"$defs"`
+		}
+		require.NoError(t, json.Unmarshal(data, &schema))
+		require.Contains(t, schema.Defs, "text", path)
+
+		return schema.Defs["text"].Pattern
+	}
+
+	pattern := textPattern("schema/plugin.schema.json")
+
+	assert.Equal(t, pattern, textPattern("registry/schema/index.schema.json"))
+
+	compiled, err := regexp.Compile(pattern)
+	require.NoError(t, err)
+
+	assert.True(t, compiled.MatchString("Reads clients"))
+	assert.True(t, compiled.MatchString("Reads clients \u2801"), "a braille pattern with dots is visible")
+
+	for _, invisible := range []string{"\u3164", "\u115f", "\u1160", "\u2800", "\ufe00", "\ufe0d", "\U000e0100", " \u3164 "} {
+		assert.False(t, compiled.MatchString(invisible), "%q has no visible character", invisible)
+		assert.False(t, compiled.MatchString("a"+invisible+"b"), "%q must not be inside text", invisible)
+	}
+
+	// The emoji variation selectors are allowed after a visible character, but
+	// text made only of them shows nothing.
+	for _, text := range []string{"Replace \u26a0\ufe0f with care", "\u2714\ufe0f", "\u2764\ufe0f done", "a\ufe0e"} {
+		assert.True(t, compiled.MatchString(text), "%q is visible text", text)
+	}
+
+	for _, text := range []string{"\ufe0f", "\ufe0e", "\ufe0f\ufe0e", " \ufe0f ", "\ufe0f \ufe0f"} {
+		assert.False(t, compiled.MatchString(text), "%q has no visible character", text)
+	}
 }

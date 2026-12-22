@@ -58,11 +58,47 @@ func (p *ProblemList) CheckID(value, path string) {
 	}
 }
 
+// TimeoutNone is the timeout of a command that may run with no time limit.
+const TimeoutNone = "none"
+
+// CheckCommandTimeout reports why value is not the timeout of a command, which
+// is TimeoutNone or a timeout that CheckTimeout accepts. It returns nil for a
+// timeout of a command.
+func CheckCommandTimeout(value string) error {
+	if value == TimeoutNone {
+		return nil
+	}
+
+	if err := CheckTimeout(value); err != nil {
+		return fmt.Errorf("%q must be %q or a Go duration greater than zero, for example \"30s\" or \"10m\"", value, TimeoutNone)
+	}
+
+	return nil
+}
+
 // CheckTimeout reports why value is not a timeout, which is a Go duration
 // greater than zero such as "30s" or "10m". It returns nil for a timeout.
 func CheckTimeout(value string) error {
 	if timeout, err := time.ParseDuration(value); err != nil || timeout <= 0 {
 		return fmt.Errorf("%q must be a Go duration greater than zero, for example \"30s\" or \"10m\"", value)
+	}
+
+	return nil
+}
+
+// DefaultGracePeriod is how long a plugin gets between the request to stop and
+// the kill, when its command does not set a gracePeriod.
+const DefaultGracePeriod = 5 * time.Second
+
+// MaxGracePeriod is the longest gracePeriod that a command may ask for.
+const MaxGracePeriod = 60 * time.Second
+
+// CheckGracePeriod reports why value is not the gracePeriod of a command, which
+// is a Go duration greater than zero and at most MaxGracePeriod, such as "30s".
+// It returns nil for a grace period.
+func CheckGracePeriod(value string) error {
+	if grace, err := time.ParseDuration(value); err != nil || grace <= 0 || grace > MaxGracePeriod {
+		return fmt.Errorf("%q must be a Go duration greater than zero and at most %s, for example \"30s\"", value, MaxGracePeriod)
 	}
 
 	return nil

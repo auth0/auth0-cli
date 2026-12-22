@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 
 	"github.com/auth0/auth0-cli/internal/plugins"
@@ -39,8 +38,6 @@ const (
 
 	// The largest file, manifest or dev-links.json, that is read, in bytes.
 	maxFileBytes = 1 << 20
-
-	dirPerm os.FileMode = 0o700
 )
 
 var (
@@ -116,13 +113,21 @@ func (l Links) path() string {
 func (l Links) Load() (map[string]Link, error) {
 	path := l.path()
 
-	data, err := readRegularFile(path)
+	// The file names the executable that runs, so it is refused when other users
+	// can write to it, as the approvals file is. A link to it is followed, as it
+	// always was.
+	data, err := plugins.ReadRegularFile(path, plugins.ReadOptions{
+		MaxBytes:               maxFileBytes,
+		FollowLinks:            true,
+		RejectWritableByOthers: true,
+		RequireOwner:           true,
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]Link{}, nil
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("%w (%w)", ErrDamaged, err)
+		return nil, fmt.Errorf("%w (%s: %w)", ErrDamaged, path, err)
 	}
 
 	doc, err := decode(data)
@@ -135,8 +140,12 @@ func (l Links) Load() (map[string]Link, error) {
 
 // Add links the plugin, replacing the link it had.
 func (l Links) Add(ctx context.Context, id string, link Link) error {
-	if id == "" || !link.valid() {
-		return fmt.Errorf("a link needs a plugin ID and absolute paths, got %q, %q, %q and %q", id, link.Path, link.Bin, link.Policy)
+	if err := plugins.ValidateID(id); err != nil {
+		return fmt.Errorf("a link needs a plugin ID: %w", err)
+	}
+
+	if !link.valid() {
+		return fmt.Errorf("a link needs absolute paths, got %q, %q and %q", link.Path, link.Bin, link.Policy)
 	}
 
 	return l.change(ctx, func(links map[string]Link) error {
@@ -163,12 +172,8 @@ func (l Links) Remove(ctx context.Context, id string) error {
 // change reads the links under the lock, applies the change and writes them
 // back, so that two processes never lose each other's change.
 func (l Links) change(ctx context.Context, apply func(links map[string]Link) error) error {
-	if err := os.MkdirAll(l.Dir, dirPerm); err != nil {
-		return fmt.Errorf("failed to create the plugins directory: %w", err)
-	}
-
-	if err := os.Chmod(l.Dir, dirPerm); err != nil {
-		return fmt.Errorf("failed to restrict the plugins directory: %w", err)
+	if err := plugins.CheckPrivateDir(l.Dir); err != nil {
+		return err
 	}
 
 	release, err := filelock.Acquire(ctx, filepath.Join(l.Dir, lockName), errBusy)
@@ -218,30 +223,10 @@ func (l Links) write(links map[string]Link) error {
 func decode(data []byte) (*document, error) {
 	var doc document
 
-	if err := plugins.UnmarshalStrict(data, &doc); err != nil {
+	// Every key must be exactly one that the format has, in exactly that case,
+	// because the decoder of encoding/json would read "Links" as "links".
+	if err := plugins.UnmarshalExact(data, &doc); err != nil {
 		return nil, err
-	}
-
-	// Decoding ignores a field it does not know, and matches the name of a field
-	// without regard to case, so that "Links" would be read as "links". The file
-	// is accepted only if writing what was read gives the same document back.
-	canonical, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-
-	var got, want any
-
-	if err := json.Unmarshal(data, &got); err != nil {
-		return nil, err
-	}
-
-	if err := json.Unmarshal(canonical, &want); err != nil {
-		return nil, err
-	}
-
-	if !reflect.DeepEqual(got, want) {
-		return nil, errors.New("it has a field this CLI does not know, a field that is not written in the exact case, or a field that is missing")
 	}
 
 	if doc.FormatVersion != formatVersion {
@@ -253,8 +238,12 @@ func decode(data []byte) (*document, error) {
 	}
 
 	for id, link := range doc.Links {
-		if id == "" || !link.valid() {
-			return nil, fmt.Errorf("links[%q]: the plugin ID is empty or a path is not absolute", id)
+		if err := plugins.ValidateID(id); err != nil {
+			return nil, fmt.Errorf("links[%q]: %w", id, err)
+		}
+
+		if !link.valid() {
+			return nil, fmt.Errorf("links[%q]: a path is not absolute", id)
 		}
 	}
 
@@ -287,9 +276,9 @@ func (l Link) Open(id string) (*Build, error) {
 // of a plugin that is being published is. A manifest with problems is a
 // *plugins.ValidationError.
 func ReadManifest(path string) (*plugins.Manifest, error) {
-	data, err := readRegularFile(path)
+	data, err := plugins.ReadRegularFile(path, plugins.ReadOptions{MaxBytes: maxFileBytes, FollowLinks: true})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return plugins.ParseManifest(data)
@@ -323,30 +312,4 @@ func CheckExecutable(path string) error {
 	}
 
 	return nil
-}
-
-// readRegularFile reads a file of at most maxFileBytes that is a regular file
-// once links are followed.
-func readRegularFile(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-
-	data, err := plugins.ReadCapped(file, maxFileBytes)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-
-	return data, nil
 }

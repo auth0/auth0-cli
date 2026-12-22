@@ -275,6 +275,19 @@ func TestPluginChangeView(t *testing.T) {
 	}
 }
 
+func TestPluginChangeView_RowIsSafeText(t *testing.T) {
+	view := &pluginChangeView{PluginChangeResult{ID: "auth0/check\x1b[31mmate", Version: "1.0.0\x07", Action: "inst\x1b]0;x\x07alled"}}
+
+	row := view.AsTableRow()
+
+	assert.Equal(t, []string{plugins.SafeText(view.ID), plugins.SafeText(view.Version), plugins.SafeText(view.Action)}, row)
+
+	for _, cell := range row {
+		assert.NotContains(t, cell, "\x1b")
+		assert.NotContains(t, cell, "\x07")
+	}
+}
+
 func TestPluginInfoView(t *testing.T) {
 	approvedAt := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
 
@@ -462,6 +475,32 @@ func TestPluginInfoView(t *testing.T) {
 		assert.Contains(t, rows, []string{"SECRET FIELDS", "Experimental. The plugin can read these fields, which the CLI otherwise removes:\n$[*].options.bindPassword\n  Binds to the directory."})
 		assert.Contains(t, rows, []string{"REMOVED FIELDS", "2 names at any depth, 2 paths (listed with --json)"})
 		assert.Contains(t, rows, []string{"COMMANDS", "audit\n  2  Nothing was found.\n  3  Findings were reported.\nfix (interactive)"})
+	})
+
+	t.Run("the commands mark a time limit and a grace period", func(t *testing.T) {
+		details := full
+		details.Commands = []PluginCommand{
+			{Name: "audit", Timeout: "30s", ExitCodes: []plugins.ExitCode{}},
+			{Name: "sync", Unlimited: true, GracePeriod: "30s", ExitCodes: []plugins.ExitCode{}},
+			{Name: "fix", Interactive: true, GracePeriod: "10s", ExitCodes: []plugins.ExitCode{}},
+		}
+
+		rows := (&pluginInfoView{PluginDetails: details}).KeyValues()
+
+		assert.Contains(t, rows, []string{"COMMANDS", "audit\nsync (no time limit) (stops within 30s)\nfix (interactive) (stops within 10s)\nExit codes are shown once this version is installed."})
+	})
+
+	t.Run("the JSON object of a command has the timeout, unlimited and grace period", func(t *testing.T) {
+		details := PluginDetails{Commands: []PluginCommand{
+			{Name: "audit", Timeout: "30s", ExitCodes: []plugins.ExitCode{}},
+			{Name: "sync", Unlimited: true, GracePeriod: "30s", ExitCodes: []plugins.ExitCode{}},
+			{Name: "plain", ExitCodes: []plugins.ExitCode{}},
+		}}
+
+		assert.Contains(t, jsonOf(t, &pluginInfoView{PluginDetails: details}), `"commands":[`+
+			`{"name":"audit","interactive":false,"exitCodes":[],"timeout":"30s"},`+
+			`{"name":"sync","interactive":false,"exitCodes":[],"unlimited":true,"gracePeriod":"30s"},`+
+			`{"name":"plain","interactive":false,"exitCodes":[]}]`)
 	})
 
 	t.Run("the commands say when the exit codes are not known", func(t *testing.T) {

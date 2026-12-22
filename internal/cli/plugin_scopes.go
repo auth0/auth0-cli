@@ -14,7 +14,7 @@ import (
 const grantedScopesVariable = "AUTH0_PLUGIN_GRANTED_SCOPES"
 
 // scopeNamePattern is the shape of the name of a scope in a manifest.
-var scopeNamePattern = regexp.MustCompile(`^[a-z]+:[a-z0-9_]+$`)
+var scopeNamePattern = regexp.MustCompile(`^[a-z][a-z_]*:[a-z0-9_]+$`)
 
 // tokenScopes returns the sorted scope names in the scope claim of an access
 // token, and false when the scopes are not known: the token does not have three

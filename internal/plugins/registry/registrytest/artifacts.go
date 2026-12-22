@@ -115,6 +115,7 @@ func Manifest(id string, record registry.VersionRecord) []byte {
 		Name        string               `json:"name"`
 		Description string               `json:"description"`
 		Interactive bool                 `json:"interactive"`
+		Timeout     string               `json:"timeout,omitempty"`
 		Permissions *plugins.Permissions `json:"permissions,omitempty"`
 	}
 
@@ -122,6 +123,10 @@ func Manifest(id string, record registry.VersionRecord) []byte {
 
 	for n, consent := range record.Commands {
 		item := command{Name: consent.Name, Description: "Run " + consent.Name, Interactive: consent.Interactive}
+		if consent.Unlimited {
+			item.Timeout = plugins.TimeoutNone
+		}
+
 		if n == 0 {
 			permissions := record.Permissions
 			item.Permissions = &permissions

@@ -76,6 +76,24 @@ func TestUpdate(t *testing.T) {
 	})
 }
 
+func TestUpdate_MovesOffARevokedActiveVersion(t *testing.T) {
+	f := newFixture(t)
+	f.install(f.index(f.release("1.0.0"), f.release("2.0.0")), "")
+	require.Equal(t, "2.0.0", f.activeVersion(t))
+
+	// The registry took 2.0.0 back and lists 1.0.0 as the latest version.
+	revoked := f.indexFrom(registrytest.NewIndexBuilder().
+		AddPlugin(registrytest.NewPlugin(testID, f.release("1.0.0"))).
+		Revoke(testID, "2.0.0", "broken"))
+
+	result, err := f.store.Update(t.Context(), revoked, testID, store.Options{})
+
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0", result.Version)
+	assert.Equal(t, "2.0.0", result.Previous)
+	assert.Equal(t, "1.0.0", f.activeVersion(t), "the revoked version is not kept just because it is newer")
+}
+
 func TestUpdateAll(t *testing.T) {
 	t.Run("updates plugins that are not pinned", func(t *testing.T) {
 		f := newFixture(t)

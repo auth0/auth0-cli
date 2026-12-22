@@ -460,3 +460,53 @@ func TestPickers_ReportAServiceError(t *testing.T) {
 		})
 	}
 }
+
+func TestPickers_BuildTheServiceOnce(t *testing.T) {
+	counted := func(p *pickerEnv) *int {
+		builds := 0
+		inner := p.cli.plugins
+
+		p.cli.plugins = func() (*pluginService, error) {
+			builds++
+
+			return inner()
+		}
+
+		return &builds
+	}
+
+	tests := []struct {
+		name  string
+		setup func(p *pickerEnv)
+		args  []string
+	}{
+		{"install with a picker", func(p *pickerEnv) {}, []string{"plugin", "install", "--tenant", pluginTestTenant}},
+		{"install with a name", func(p *pickerEnv) {}, []string{"plugin", "install", "checkmate@1.0.0", "--tenant", pluginTestTenant}},
+		{"update with a picker", func(p *pickerEnv) { p.installPlugin(pluginTestID, "1.0.0") }, []string{"plugin", "update", "--tenant", pluginTestTenant}},
+		{"update with a name", func(p *pickerEnv) { p.installPlugin(pluginTestID, "1.0.0") }, []string{"plugin", "update", "checkmate", "--tenant", pluginTestTenant}},
+		{"update of everything", func(p *pickerEnv) { p.installPlugin(pluginTestID, "1.0.0") }, []string{"plugin", "update", "--all", "--tenant", pluginTestTenant}},
+		{"uninstall with a picker", func(p *pickerEnv) { p.installPlugin(pluginTestID, "1.0.0") }, []string{"plugin", "uninstall", "--force"}},
+		{"info with a picker", func(p *pickerEnv) {}, []string{"plugin", "info"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p := newPickerEnv(t)
+			test.setup(p)
+			p.answer("y\n")
+			p.choose = "auth0/checkmate"
+
+			builds := counted(p)
+
+			// Registering the commands of the plugins asks for the store, which is a
+			// call that a build outside of the tests does not make.
+			require.NoError(t, p.run("plugin", "--help"))
+
+			registered := *builds
+
+			require.NoError(t, p.run(test.args...))
+
+			assert.Equal(t, 2*registered+1, *builds, "the plugin service is built once for the command")
+		})
+	}
+}

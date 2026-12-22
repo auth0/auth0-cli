@@ -7,7 +7,7 @@ The sample command lists the clients of your tenant and checks that their names 
 ## Requirements
 
 - Go 1.26 or later
-- The Auth0 CLI, with plugin development turned on: `export AUTH0_CLI_PLUGIN_DEV_MODE=true`
+- The Auth0 CLI, with plugin development turned on: `export AUTH0_CLI_PLUGIN_DEV_MODE=true` (in PowerShell `$env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`, in cmd `set AUTH0_CLI_PLUGIN_DEV_MODE=true`)
 
 ## Layout
 
@@ -19,7 +19,7 @@ The Go module is named `example.com/__PLUGIN_NAME__`, a path reserved for exampl
 
 ```sh
 go mod tidy          # also writes go.sum; commit it
-go build -o __PLUGIN_NAME__ .
+go build -o __PLUGIN_NAME__ .   # on Windows, name the file __PLUGIN_NAME__.exe
 ```
 
 Link the build to the CLI once. The link reads `plugin.json` and the executable again on every run, so after a change you only rebuild.
@@ -61,7 +61,7 @@ auth0 plugin dev link        # run this directory as `auth0 __PLUGIN_NAME__`
 auth0 plugin dev record .    # print the catalog record that is built from plugin.json
 ```
 
-`validate` prints every problem with the path of its field, and warns about a scope whose reason is still the starter text. `link` reads `plugin.json` and the executable again on every run, so after a change you only rebuild. `record` prints the version, platforms, engines, commands and permissions hash that the catalog needs, which lets you compare them with the archive you release.
+`validate` prints every problem with the path of its field. `link` reads `plugin.json` and the executable again on every run, so after a change you only rebuild. `record` prints the version, platforms, engines, commands and permissions hash that the catalog needs, which lets you compare them with the archive you release.
 
 ## Add a command
 

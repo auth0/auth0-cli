@@ -172,17 +172,16 @@ func TestCreate_Embedded(t *testing.T) {
 					info, err := entry.Info()
 					require.NoError(t, err)
 
-					// The mode is 0o755 or 0o644 minus what the umask takes away. The
-					// project directory is the exception: it is made private by the
-					// temporary directory and set to 0o755 by a chmod, which the umask
-					// does not touch.
+					// The mode is 0o755 or 0o644 minus what the umask takes away, for the
+					// project directory too. The dev policy is the exception: it is
+					// private, like the file that plugin dev policy generate writes.
 					want := wantFile
 
 					switch {
-					case path == opts.Dir:
-						want = 0o755
 					case entry.IsDir():
 						want = wantDir
+					case filepath.Base(path) == devpolicy.FileName:
+						want = 0o600
 					}
 
 					assert.Equal(t, want, info.Mode().Perm(), path)
@@ -218,7 +217,7 @@ func TestCreate_Manifest(t *testing.T) {
 				assert.False(t, command.Interactive)
 				assert.Equal(t, "5m", command.Timeout)
 				assert.Equal(t, &plugins.Output{JSON: true, AgentMode: true}, command.Output)
-				assert.Equal(t, []plugins.ScopePermission{{Name: "read:clients", Reason: "Reads clients through the Management API to run the example check."}}, command.Permissions.Scopes)
+				assert.Equal(t, []plugins.ScopePermission{{Name: "read:clients", Reason: "Reads clients through the Management API for the example commands."}}, command.Permissions.Scopes)
 				assert.NotNil(t, m.RootCommand(), "the command is named like the plugin")
 			},
 		},
@@ -241,8 +240,8 @@ func TestCreate_Manifest(t *testing.T) {
 			change: func(o *Options) { o.Scopes = []string{"read:clients", "read:users"} },
 			check: func(t *testing.T, m *plugins.Manifest) {
 				assert.Equal(t, []plugins.ScopePermission{
-					{Name: "read:clients", Reason: "Reads clients through the Management API to run the example check."},
-					{Name: "read:users", Reason: "Reads users through the Management API to run the example check."},
+					{Name: "read:clients", Reason: "Reads clients through the Management API for the example commands."},
+					{Name: "read:users", Reason: "Reads users through the Management API for the example commands."},
 				}, m.Commands[0].Permissions.Scopes)
 			},
 		},
@@ -526,7 +525,7 @@ func TestCreate_TemplateNames(t *testing.T) {
 func TestRender_RefusesPathsOutsideTheProject(t *testing.T) {
 	for _, path := range []string{"../evil", "a/../../evil", "/etc/passwd", "a/./../../b", ".."} {
 		t.Run(path, func(t *testing.T) {
-			_, err := goodOptions("x").render([]file{{path: path + templateSuffix, data: []byte("x")}}, []byte("{}"))
+			_, err := goodOptions("x").render([]file{{path: path + templateSuffix, data: []byte("x")}}, []byte("{}"), nil)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "not a path inside the project")
@@ -534,7 +533,7 @@ func TestRender_RefusesPathsOutsideTheProject(t *testing.T) {
 	}
 
 	t.Run("a path inside is fine", func(t *testing.T) {
-		files, err := goodOptions("x").render([]file{{path: "a/b/c.tmpl", data: []byte("x")}}, []byte("{}"))
+		files, err := goodOptions("x").render([]file{{path: "a/b/c.tmpl", data: []byte("x")}}, []byte("{}"), nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, "a/b/c", files[0].path)
@@ -1049,6 +1048,51 @@ func TestCreate_DevPolicy(t *testing.T) {
 		requireInputError(t, err)
 		assert.Equal(t, []string{"mine.txt"}, entries(t, dir))
 	})
+
+	t.Run("is private, also when it comes from the template tree", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows has no file modes")
+		}
+
+		opts := goodOptions(filepath.Join(t.TempDir(), "demo"))
+
+		_, err := Create(opts, treeDir(t, map[string]string{
+			"go/dev-policy.json.tmpl": "{}\n",
+			"go/main.go":              "package main\n",
+		}))
+		require.NoError(t, err)
+
+		info, err := os.Stat(filepath.Join(opts.Dir, devpolicy.FileName))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+}
+
+func TestOptions_StarterUse(t *testing.T) {
+	opts := goodOptions(filepath.Join(t.TempDir(), "demo"))
+	opts.Scopes = []string{"delete:users", "read:clients"}
+
+	root := opts.starterPermissions()
+
+	require.Len(t, root.Scopes, 2)
+	assert.Equal(t, "Deletes users through the Management API for the example commands.", root.Scopes[0].Reason)
+	assert.NotContains(t, root.Scopes[0].Reason, "show one client", "a reason names no command")
+}
+
+func TestTemplates_Ignore(t *testing.T) {
+	t.Run("bun leaves a temporary file in a TypeScript project", func(t *testing.T) {
+		data, err := fs.ReadFile(Embedded(), "ts/.gitignore.tmpl")
+		require.NoError(t, err)
+
+		assert.Contains(t, strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), ".*.bun-build")
+	})
+
+	t.Run("the Go executable is built with the extension of the platform", func(t *testing.T) {
+		data, err := fs.ReadFile(Embedded(), "go/Makefile.tmpl")
+		require.NoError(t, err)
+
+		assert.Contains(t, string(data), "-o __PLUGIN_NAME__$(shell go env GOEXE) .")
+	})
 }
 
 func TestCreate_Limits(t *testing.T) {
@@ -1157,7 +1201,7 @@ func TestPlugin_JSONShape(t *testing.T) {
 
 	command := document["commands"].([]any)[0].(map[string]any)
 	permissions := command["permissions"].(map[string]any)
-	assert.Equal(t, []any{map[string]any{"name": "read:clients", "reason": "Reads clients through the Management API to run the example check."}}, permissions["scopes"])
+	assert.Equal(t, []any{map[string]any{"name": "read:clients", "reason": "Reads clients through the Management API for the example commands."}}, permissions["scopes"])
 	assert.Equal(t, []any{}, permissions["hosts"], "an empty list, not null")
 
 	assert.Equal(t, []any{
@@ -1177,8 +1221,8 @@ func TestPlugin_JSONShape(t *testing.T) {
 }
 
 // placeholderPhrases are the words of a reason that is a text to replace. The
-// scaffold never writes one, and the exact text that a new plugin used to start
-// with is the one that `plugin dev validate` warns about.
+// scaffold never writes one, because nothing checks a reason, and a person who
+// approves the plugin reads it.
 var placeholderPhrases = []string{"replace this", "placeholder", "todo", "fixme", "lorem", "your reason"}
 
 // requireRealReason fails when the reason of a scope is empty, over the limit of
@@ -1188,7 +1232,7 @@ func requireRealReason(t *testing.T, scope plugins.ScopePermission) {
 
 	assert.NotEmpty(t, strings.TrimSpace(scope.Reason), scope.Name)
 	assert.LessOrEqual(t, len(scope.Reason), 200, scope.Name)
-	assert.NotEqual(t, "Replace this with the reason the plugin needs "+scope.Name+".", scope.Reason, "the text that plugin dev validate warns about")
+	assert.NotEqual(t, "Replace this with the reason the plugin needs "+scope.Name+".", scope.Reason)
 
 	for _, phrase := range placeholderPhrases {
 		assert.NotContains(t, strings.ToLower(scope.Reason), phrase, scope.Name)
@@ -1216,8 +1260,8 @@ func TestCreate_ExampleManifest(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, "Updates client grants through the Management API to run the example check.", root.Permissions.Scopes[1].Reason)
-		assert.Equal(t, "Updates client grants through the Management API to show one client in the example report.", nested.Permissions.Scopes[1].Reason)
+		assert.Equal(t, "Updates client grants through the Management API for the example commands.", root.Permissions.Scopes[1].Reason)
+		assert.Equal(t, root.Permissions.Scopes, nested.Permissions.Scopes, "both commands declare every scope, so a reason is true for each of them")
 	})
 
 	t.Run("a scope that is not a verb and a resource gets a sentence that does not name it", func(t *testing.T) {
@@ -1243,7 +1287,7 @@ func TestCreate_ExampleManifest(t *testing.T) {
 		}
 	})
 
-	t.Run("the nested command has a required flag, its own exit codes and its own scopes", func(t *testing.T) {
+	t.Run("the nested command has a required flag and its own exit codes", func(t *testing.T) {
 		assert.Equal(t, "report show", nested.Name)
 		assert.Equal(t, "Show one client of the tenant", nested.Description)
 		assert.Equal(t, []plugins.Flag{{
@@ -1254,7 +1298,6 @@ func TestCreate_ExampleManifest(t *testing.T) {
 		}}, nested.Flags)
 		assert.Empty(t, nested.Flags[0].Default, "a required flag has no default")
 		assert.Equal(t, []int{1, 2}, []int{nested.ExitCodes[0].Code, nested.ExitCodes[1].Code})
-		assert.NotEqual(t, root.Permissions.Scopes[0].Reason, nested.Permissions.Scopes[0].Reason, "each command says what it uses the scope for")
 		assert.Same(t, &manifest.Commands[0], manifest.RootCommand(), "the root command is the one named like the plugin, not the nested one")
 	})
 
@@ -1281,9 +1324,9 @@ func TestScopeReason(t *testing.T) {
 		{"create:users", "to do a thing", "Creates users through the Management API to do a thing."},
 		{"update:client_grants", "to do a thing", "Updates client grants through the Management API to do a thing."},
 		{"delete:connections", "to do a thing", "Deletes connections through the Management API to do a thing."},
-		{"manage:clients", "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
-		{"manage:everything", "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
-		{"read:" + strings.Repeat("a", 300), "to do a thing", "Allows the example command to call the Management API routes that need this scope."},
+		{"manage:clients", "to do a thing", "Allows the example commands to call the Management API routes that need this scope."},
+		{"manage:everything", "to do a thing", "Allows the example commands to call the Management API routes that need this scope."},
+		{"read:" + strings.Repeat("a", 300), "to do a thing", "Allows the example commands to call the Management API routes that need this scope."},
 	}
 
 	for _, test := range tests {

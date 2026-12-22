@@ -131,6 +131,11 @@ func report(args []string) int {
 // get makes a call to the Management API the way a plugin does, through the proxy
 // with the secret of the run.
 func get(path string) (*http.Response, []byte, int) {
+	return getWith(path, nil)
+}
+
+// getWith is get with more headers on the request.
+func getWith(path string, headers map[string]string) (*http.Response, []byte, int) {
 	certificate, err := os.ReadFile(os.Getenv("AUTH0_PLUGIN_CA_CERT"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -146,6 +151,10 @@ func get(path string) (*http.Response, []byte, int) {
 	request, err := http.NewRequest(http.MethodGet, "https://"+os.Getenv("AUTH0_PLUGIN_DOMAIN")+path, nil)
 	if err != nil {
 		return nil, nil, 2
+	}
+
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 
 	request.Header.Set("Authorization", "Bearer "+os.Getenv("AUTH0_PLUGIN_MANAGEMENT_TOKEN"))

@@ -28,6 +28,16 @@ func init() {
 
 		time.Sleep(time.Minute)
 	}
+
+	// Stop-self <dir> writes its process number to <dir>/ready and then stops
+	// itself, as a process that the terminal stopped would be.
+	helperModes["stop-self"] = func(args []string) {
+		_ = os.WriteFile(filepath.Join(args[0], "ready"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+
+		_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+
+		time.Sleep(time.Minute)
+	}
 }
 
 // processAlive reports whether a process with the number exists.
@@ -147,6 +157,63 @@ func TestKillAll_EndsWhatIgnoresTheRequestToStopBeforeTheGracePeriodEnds(t *test
 
 			assert.Eventually(t, func() bool { return !processAlive(pid) }, 5*time.Second, 10*time.Millisecond, "the plugin is still running")
 			requireStopped(t, dir)
+		})
+	}
+}
+
+func TestRun_ARequestToStopReachesAPluginThatWasStopped(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		interactive bool
+	}{
+		{"a command that is not interactive", false},
+		{"an interactive command", true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			spec := helper("stop-self", dir)
+			spec.Interactive = test.interactive
+
+			// The grace period is long, so that only the request to stop can end the
+			// plugin in time.
+			spec.Grace = time.Minute
+
+			done := make(chan error, 1)
+
+			go func() { done <- Run(ctx, spec) }()
+
+			waitFor(t, filepath.Join(dir, "ready"))
+
+			data, err := os.ReadFile(filepath.Join(dir, "ready"))
+			require.NoError(t, err)
+
+			pid, err := strconv.Atoi(string(data))
+			require.NoError(t, err)
+
+			// Safety net for a failure: the process must not outlive the test.
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+			// Give the plugin the time to stop itself.
+			time.Sleep(200 * time.Millisecond)
+			cancel()
+
+			select {
+			case err := <-done:
+				var interrupted *InterruptedError
+				require.ErrorAs(t, err, &interrupted)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the plugin that was stopped did not end after the request to stop, and the grace period is a minute")
+			}
 		})
 	}
 }

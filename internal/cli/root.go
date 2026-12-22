@@ -935,12 +935,5 @@ func classifyCommandFailure(err error) map[string]string {
 		"error_reason": errorReason(err),
 	}
 
-	// A plugin that exits with a non-zero code is the outcome of the plugin and not
-	// an error of the CLI, so it is recorded with the exit code of the process.
-	if code, ok := pluginExitCode(err); ok {
-		properties["outcome"] = "plugin_exit"
-		properties["exit_code"] = strconv.Itoa(code)
-	}
-
 	return properties
 }

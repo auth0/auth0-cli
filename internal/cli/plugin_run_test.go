@@ -715,6 +715,97 @@ func TestPluginFacts_MarksOptionalScopes(t *testing.T) {
 	assert.Contains(t, pluginFacts(command, 0, plainPluginStyle), "Management API scopes:\n  read:clients\n  read:hooks (optional)\n  read:logs\nTimeout:")
 }
 
+func TestPluginFacts_ShowsNoTimeLimit(t *testing.T) {
+	command := &plugins.Command{Name: pluginTestBin, Timeout: plugins.TimeoutNone}
+
+	assert.Contains(t, pluginFacts(command, 0, plainPluginStyle), "Timeout: none, it can run with no time limit")
+}
+
+func TestPluginFacts_ShowsTheGracePeriodOnlyWhenSet(t *testing.T) {
+	tests := []struct {
+		name    string
+		command plugins.Command
+		want    string
+	}{
+		{name: "a grace period is shown", command: plugins.Command{Name: pluginTestBin, Timeout: "30s", GracePeriod: "30s"}, want: "Timeout: 30s\nGrace period: 30s, the time the plugin gets to stop after Ctrl-C or SIGTERM before it is killed"},
+		{name: "no grace period shows no line", command: plugins.Command{Name: pluginTestBin, Timeout: "30s"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			facts := pluginFacts(&test.command, 0, plainPluginStyle)
+
+			if test.want == "" {
+				assert.NotContains(t, facts, "Grace period:")
+
+				return
+			}
+
+			assert.Contains(t, facts, test.want)
+		})
+	}
+}
+
+func TestPluginAnnotations_CarryTheTimeoutAndGracePeriod(t *testing.T) {
+	tests := []struct {
+		name        string
+		spec        plugins.Command
+		wantTimeout string
+		wantGrace   string
+	}{
+		{name: "both are set", spec: plugins.Command{Name: "scan", Timeout: "10m", GracePeriod: "30s"}, wantTimeout: "10m", wantGrace: "30s"},
+		{name: "no time limit", spec: plugins.Command{Name: "scan", Timeout: plugins.TimeoutNone}, wantTimeout: plugins.TimeoutNone},
+		{name: "neither is set", spec: plugins.Command{Name: "scan"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "scan", Annotations: pluginAnnotations("auth0/checkmate", "1.0.0", &test.spec, false)}
+
+			node := buildNode(cmd, 1, 1, false)
+			assert.Equal(t, test.wantTimeout, node.Timeout)
+			assert.Equal(t, test.wantGrace, node.GracePeriod)
+
+			data, err := json.Marshal(node)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantTimeout != "", strings.Contains(string(data), `"timeout"`))
+			assert.Equal(t, test.wantGrace != "", strings.Contains(string(data), `"gracePeriod"`))
+		})
+	}
+}
+
+func TestPluginTimeout(t *testing.T) {
+	index := &registry.Index{}
+
+	tests := []struct {
+		name    string
+		timeout string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "the default of the registry", timeout: "", want: 10 * time.Minute},
+		{name: "its own timeout", timeout: "45s", want: 45 * time.Second},
+		{name: "none means no limit", timeout: plugins.TimeoutNone, want: 0},
+		{name: "a zero timeout is refused", timeout: "0s", wantErr: true},
+		{name: "none in another letter case is refused", timeout: "None", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := pluginTimeout(plugins.Command{Name: "scan", Timeout: test.timeout}, index)
+
+			if test.wantErr {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 func TestPluginCommand_Help(t *testing.T) {
 	r := newRunEnv(t, fixtureCommands())
 
@@ -877,14 +968,20 @@ func TestPluginRun_Arguments(t *testing.T) {
 	}
 
 	t.Run("every flag of the CLI becomes a variable of the plugin", func(t *testing.T) {
-		require.NoError(t, r.exec("checkmate", "--tenant", pluginTestTenant, "--debug", "--no-input", "--no-color", "--agent-mode", "--json", "--json-compact", "--csv"))
+		// Only one output flag is allowed at a time, so each is typed in a run of its own.
+		for _, output := range []string{"JSON", "JSON_COMPACT", "CSV"} {
+			require.NoError(t, r.exec("checkmate", "--tenant", pluginTestTenant, "--debug", "--no-input", "--no-color", "--agent-mode", "--"+strings.ToLower(strings.ReplaceAll(output, "_", "-"))))
 
-		assert.Equal(t, map[string]string{
-			"AUTH0_PLUGIN_TENANT": pluginTestTenant, "AUTH0_PLUGIN_DEBUG": "true", "AUTH0_PLUGIN_NO_INPUT": "true",
-			"AUTH0_PLUGIN_NO_COLOR": "true", "AUTH0_PLUGIN_AGENT_MODE": "true", "AUTH0_PLUGIN_JSON": "true",
-			"AUTH0_PLUGIN_JSON_COMPACT": "true", "AUTH0_PLUGIN_CSV": "true",
-		}, pluginVariables(r.report(t).Env, "AUTH0_PLUGIN_TENANT", "AUTH0_PLUGIN_DEBUG", "AUTH0_PLUGIN_NO_INPUT", "AUTH0_PLUGIN_NO_COLOR",
-			"AUTH0_PLUGIN_AGENT_MODE", "AUTH0_PLUGIN_JSON", "AUTH0_PLUGIN_JSON_COMPACT", "AUTH0_PLUGIN_CSV"))
+			want := map[string]string{
+				"AUTH0_PLUGIN_TENANT": pluginTestTenant, "AUTH0_PLUGIN_DEBUG": "true", "AUTH0_PLUGIN_NO_INPUT": "true",
+				"AUTH0_PLUGIN_NO_COLOR": "true", "AUTH0_PLUGIN_AGENT_MODE": "true", "AUTH0_PLUGIN_JSON": "false",
+				"AUTH0_PLUGIN_JSON_COMPACT": "false", "AUTH0_PLUGIN_CSV": "false",
+			}
+			want["AUTH0_PLUGIN_"+output] = "true"
+
+			assert.Equal(t, want, pluginVariables(r.report(t).Env, "AUTH0_PLUGIN_TENANT", "AUTH0_PLUGIN_DEBUG", "AUTH0_PLUGIN_NO_INPUT", "AUTH0_PLUGIN_NO_COLOR",
+				"AUTH0_PLUGIN_AGENT_MODE", "AUTH0_PLUGIN_JSON", "AUTH0_PLUGIN_JSON_COMPACT", "AUTH0_PLUGIN_CSV"), output)
+		}
 	})
 
 	t.Run("agent mode switches the defaults", func(t *testing.T) {
@@ -1595,6 +1692,130 @@ func TestPluginRun_InteractiveAndOutput(t *testing.T) {
 				assert.Zero(t, r.logins)
 			})
 		}
+	})
+
+	t.Run("only one output flag is allowed", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		tests := []struct {
+			args []string
+			set  string
+		}{
+			{[]string{"checkmate", "--json", "--json-compact"}, "json json-compact"},
+			{[]string{"checkmate", "--json", "--csv"}, "json csv"},
+			{[]string{"checkmate", "--csv", "--json-compact"}, "json-compact csv"},
+			{[]string{"checkmate", "--json", "--json-compact", "--csv"}, "json json-compact csv"},
+			{[]string{"checkmate", "--json=true", "--csv=true"}, "json csv"},
+			{[]string{"checkmate", "report", "--json", "--json-compact"}, "json json-compact"},
+		}
+
+		for _, test := range tests {
+			t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+				err := r.exec(test.args...)
+
+				require.Error(t, err)
+
+				class, reason := reasonOf(err)
+				assert.Equal(t, "usage", class)
+				assert.Equal(t, "plugin_output_conflict", reason)
+				assert.Equal(t, "if any flags in the group [json json-compact csv] are set none of the others can be; ["+test.set+"] were all set", err.Error())
+				assert.False(t, r.started())
+				assert.Zero(t, r.logins, "a conflict is refused before any login")
+			})
+		}
+
+		for _, args := range [][]string{
+			{"checkmate", "--json", "--csv=false"},
+			{"checkmate", "--json=false", "--csv=false", "--json-compact"},
+			{"checkmate", "--json", "--", "--csv"},
+		} {
+			t.Run(strings.Join(args, " "), func(t *testing.T) {
+				require.NoError(t, r.exec(args...))
+				assert.True(t, r.started())
+			})
+		}
+	})
+}
+
+func TestPluginRun_SessionLifetime(t *testing.T) {
+	const noteStart = "The login session ends in"
+
+	t.Run("warns when a session that cannot be renewed ends before the command may", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: time.Now().Add(10 * time.Second)})
+
+		require.NoError(t, r.exec("checkmate", "scan"))
+
+		assert.True(t, r.started(), "the run goes on")
+		assert.Contains(t, r.stderr.String(), noteStart)
+		assert.Contains(t, r.stderr.String(), "This command may run for 30s")
+	})
+
+	t.Run("warns for a command without a time limit", func(t *testing.T) {
+		commands := fixtureCommands()
+		commands[1].Timeout = plugins.TimeoutNone
+
+		r := newRunEnv(t, commands)
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: time.Now().Add(48 * time.Hour)})
+
+		require.NoError(t, r.exec("checkmate", "scan"))
+
+		assert.True(t, r.started())
+		assert.Contains(t, r.stderr.String(), noteStart)
+		assert.Contains(t, r.stderr.String(), "This command has no time limit")
+	})
+
+	t.Run("says nothing when the session outlasts the command", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: time.Now().Add(time.Hour)})
+
+		require.NoError(t, r.exec("checkmate", "scan"))
+
+		assert.True(t, r.started())
+		assert.NotContains(t, r.stderr.String(), noteStart)
+	})
+
+	t.Run("says nothing about a session that can be renewed", func(t *testing.T) {
+		commands := fixtureCommands()
+		commands[1].Timeout = plugins.TimeoutNone
+
+		r := newRunEnv(t, commands)
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client", ExpiresAt: time.Now().Add(time.Minute)})
+
+		require.NoError(t, r.exec("checkmate", "scan"))
+
+		assert.True(t, r.started())
+		assert.NotContains(t, r.stderr.String(), noteStart)
+	})
+
+	t.Run("in agent mode a failed run carries the note", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: time.Now().Add(10 * time.Second)})
+
+		err := r.exec("checkmate", "--agent-mode", "--mode=exit", "--code=2")
+
+		require.Error(t, err)
+		assert.Equal(t, "plugin_exit", errorReason(err))
+		assert.Equal(t, 2, exitCodeForError(err))
+		assert.Contains(t, err.Error(), noteStart)
+		assert.NotContains(t, r.stderr.String(), noteStart, "the renderer prints nothing in agent mode")
+	})
+
+	t.Run("in agent mode a run that succeeds says nothing", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: time.Now().Add(10 * time.Second)})
+
+		require.NoError(t, r.exec("checkmate", "--agent-mode"))
+
+		assert.True(t, r.started())
+		assert.NotContains(t, r.stderr.String(), noteStart)
 	})
 }
 
@@ -2378,7 +2599,9 @@ func TestPluginFailure(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := p.failure(test.err, nil)
+			// The version of the run is the one that was verified for it. It can be
+			// another one than the plugin had when the CLI started.
+			err := p.failure(test.err, "2.0.0", nil)
 
 			var failed pluginError
 
@@ -2388,7 +2611,9 @@ func TestPluginFailure(t *testing.T) {
 			assert.Equal(t, test.reason, failed.reason)
 			assert.Equal(t, test.code, failed.exitCode)
 			assert.Equal(t, pluginTestID, failed.pluginID)
-			assert.Equal(t, "1.0.0", failed.version)
+			assert.Equal(t, "2.0.0", failed.version)
+			assert.Contains(t, err.Error(), "checkmate 2.0.0 ")
+			assert.NotContains(t, err.Error(), "1.0.0")
 		})
 	}
 }
@@ -2402,6 +2627,108 @@ func saveTenant(t *testing.T, tenant config.Tenant) {
 	var saved config.Config
 
 	require.NoError(t, saved.AddTenant(tenant))
+}
+
+func TestSessionLifetimeNote(t *testing.T) {
+	now := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		expiresAt time.Time
+		timeout   time.Duration
+		want      string
+	}{
+		{"the end is not known", time.Time{}, time.Hour, ""},
+		{"the end is not known and there is no time limit", time.Time{}, 0, ""},
+		{"the session outlasts the command", now.Add(2 * time.Hour), time.Hour, ""},
+		{"the session ends when the command may end", now.Add(time.Hour), time.Hour, ""},
+		{"the session is over already", now.Add(-time.Minute), time.Hour, ""},
+		{
+			name: "the session ends before the command may", expiresAt: now.Add(10 * time.Minute), timeout: time.Hour,
+			want: "The login session ends in 10m and cannot be renewed while the plugin runs. This command may run for 1h, so the session can end during the run, and the plugin then gets a session_expired error. To start with a new session, run: auth0 login",
+		},
+		{
+			name: "no time limit", expiresAt: now.Add(95 * time.Minute), timeout: 0,
+			want: "The login session ends in 1h35m and cannot be renewed while the plugin runs. This command has no time limit, so the session can end during the run, and the plugin then gets a session_expired error. To start with a new session, run: auth0 login",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, sessionLifetimeNote(test.expiresAt, now, test.timeout))
+		})
+	}
+}
+
+func TestShortDuration(t *testing.T) {
+	tests := map[time.Duration]string{
+		0:                                     "0s",
+		20 * time.Second:                      "20s",
+		59*time.Second + 600*time.Millisecond: "1m",
+		time.Minute:                           "1m",
+		100 * time.Second:                     "2m",
+		5 * time.Minute:                       "5m",
+		time.Hour:                             "1h",
+		90 * time.Minute:                      "1h30m",
+		24*time.Hour + 5*time.Minute:          "24h5m",
+		2*time.Hour + 29*time.Second + 500:    "2h",
+	}
+
+	for d, want := range tests {
+		assert.Equal(t, want, shortDuration(d), d.String())
+	}
+}
+
+func TestWithNote(t *testing.T) {
+	p := &pluginCommand{id: pluginTestID}
+
+	err := withNote(p.failure(&runner.ExitError{Code: 3}, "1.0.0", nil), "Note.")
+
+	assert.EqualError(t, err, "checkmate 1.0.0 exited with code 3. Note.")
+	assert.Equal(t, "plugin_exit", errorReason(err))
+	assert.Equal(t, 3, exitCodeForError(err))
+
+	plain := errors.New("other")
+	assert.Equal(t, plain, withNote(plain, "Note."))
+}
+
+func TestPluginInfo_Unavailable(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{"plugins are on", "", false},
+		{"turned off", "true", true},
+		{"turned on explicitly", "false", false},
+		{"a value that is not a boolean turns them off", "maybe", true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(agentModeEnvVar, "false")
+
+			r := newRunEnv(t, fixtureCommands())
+			t.Setenv(pluginsDisabledEnv, test.value)
+
+			root := r.tree()
+
+			for _, path := range [][]string{{"checkmate"}, {"checkmate", "scan"}} {
+				cmd, _, err := root.Find(path)
+				require.NoError(t, err)
+
+				info, ok := pluginInfoOf(cmd)
+				require.True(t, ok, path)
+				assert.Equal(t, test.want, info.Unavailable, path)
+			}
+
+			// The help of a command that is turned off still works, and runs nothing.
+			require.NoError(t, r.exec("checkmate", "scan", "--help"))
+			assert.NotEmpty(t, r.stdout.String())
+			assert.False(t, r.started())
+			assert.Zero(t, r.logins)
+		})
+	}
 }
 
 func TestPluginSession(t *testing.T) {
@@ -2483,6 +2810,31 @@ func TestPluginSession(t *testing.T) {
 
 		_, err = session.Refresh(context.Background())
 		assert.ErrorIs(t, err, proxy.ErrReloginRequired)
+	})
+
+	t.Run("the end of a session that cannot be renewed is known", func(t *testing.T) {
+		c := setup(t)
+		c.accessToken, c.sessionDomain = "user-token", pluginTestTenant
+
+		expires := time.Now().Add(90 * time.Minute).UTC().Truncate(time.Second)
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ExpiresAt: expires})
+
+		session, err := c.newPluginSession()
+		require.NoError(t, err)
+
+		assert.True(t, expires.Equal(session.expiresAt), "%v", session.expiresAt)
+	})
+
+	t.Run("a session that can be renewed has no end", func(t *testing.T) {
+		c := setup(t)
+		c.accessToken, c.sessionDomain = "old-token", pluginTestTenant
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client", ExpiresAt: time.Now().Add(time.Minute)})
+
+		session, err := c.newPluginSession()
+		require.NoError(t, err)
+		require.NotNil(t, session.renew)
+
+		assert.True(t, session.expiresAt.IsZero())
 	})
 
 	t.Run("saved client credentials can be renewed and the new token is saved", func(t *testing.T) {
@@ -3302,9 +3654,9 @@ func TestPluginRun_DeniedCallsInTheEnvelope(t *testing.T) {
 		} {
 			calls := []proxy.DeniedCall{{Kind: "scope", Method: "GET", Path: "/api/v2/users", Scope: "read:users", Count: 1}}
 
-			assert.Equal(t, calls, denied(t, p.failure(failure, calls)), failure)
-			assert.Empty(t, denied(t, p.failure(failure, nil)), failure)
-			assert.Contains(t, string(buildErrorEnvelope(p.failure(failure, nil)).Error.Details), `"deniedCalls":[]`, failure)
+			assert.Equal(t, calls, denied(t, p.failure(failure, "1.0.0", calls)), failure)
+			assert.Empty(t, denied(t, p.failure(failure, "1.0.0", nil)), failure)
+			assert.Contains(t, string(buildErrorEnvelope(p.failure(failure, "1.0.0", nil)).Error.Details), `"deniedCalls":[]`, failure)
 		}
 	})
 }

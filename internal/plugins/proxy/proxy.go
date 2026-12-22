@@ -34,6 +34,10 @@ import (
 	"github.com/auth0/auth0-cli/internal/plugins"
 )
 
+// userAgentProduct is the name in the product token that the proxy adds to the
+// user agent of the calls it forwards.
+const userAgentProduct = "auth0-cli-plugin"
+
 // The limits on what the proxy accepts, buffers and waits for.
 const (
 	maxRequestBody    = 10 << 20
@@ -53,13 +57,22 @@ const (
 	// The refreshes are how often the proxy asks the token source for a new
 	// token in one run.
 	maxRefreshes = 3
+
+	// The long run refresh interval is the least time between the start of one
+	// refresh and the start of the next in a long run, which has no cap on the
+	// count of refreshes.
+	longRunRefreshInterval = time.Minute
+
+	// The failed renewals are how many renewals in a row may fail in a long run
+	// before the plugin gets session_expired instead of a request to retry.
+	maxFailedRenewals = 5
 )
 
 // requestHeaders are the headers of a request that are forwarded. Every other
 // header is dropped, which removes method override headers, cookies, forwarded
 // addresses, the Authorization header of the plugin, and the stripped header,
 // which only goes from the proxy to the plugin.
-var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Auth0-Client"}
+var requestHeaders = []string{"Accept", "Content-Type", "User-Agent", "Auth0-Client", "Idempotency-Key"}
 
 // droppedResponseHeaders are the headers of a response that are never passed on.
 // Content-Length and Content-Encoding are replaced because the body is rewritten.
@@ -70,17 +83,19 @@ var droppedResponseHeaders = []string{
 }
 
 // TokenSource supplies the access token of the session that the proxy calls the
-// Management API with. Both methods MUST return promptly when ctx is done. The
-// proxy stops waiting for a call after the upstream timeout even if the method
-// does not return, and then discards what the method returns late. It does not
-// call Refresh again while an earlier call has not returned.
+// Management API with.
 type TokenSource interface {
-	// Token returns the current access token.
+	// Token returns the current access token. It MUST NOT block: the proxy calls
+	// it directly, and under its refresh mutex, so it has to return the token it
+	// has without waiting for anything, such as a renewal.
 	Token(ctx context.Context) (string, error)
 
 	// Refresh gets a new access token after the current one was rejected. It
 	// returns ErrReloginRequired when the session cannot be renewed without the
-	// user.
+	// user. It MUST return promptly when ctx is done. The proxy stops waiting for
+	// a call after the upstream timeout even if the method does not return, and
+	// then discards what the method returns late. It does not call Refresh again
+	// while an earlier call has not returned.
 	Refresh(ctx context.Context) (string, error)
 }
 
@@ -114,6 +129,23 @@ type Config struct {
 	// Transport reaches the tenant. It is meant for tests. A nil Transport is a
 	// copy of the default transport that only speaks HTTP/1.1.
 	Transport http.RoundTripper
+
+	// LongRun is true for a command that may run with no time limit. The proxy
+	// then has no cap on how many times it refreshes the token in the run, and
+	// refreshes at most once in longRunRefreshInterval instead, so that a tenant
+	// that keeps answering 401 is still not hammered. Otherwise the proxy
+	// refreshes at most maxRefreshes times in the run.
+	LongRun bool
+
+	// Getenv reads the CA variables of the environment of the CLI, which are
+	// SSL_CERT_FILE and NODE_EXTRA_CA_CERTS. A plugin that is given the proxy
+	// certificate in one of them also gets the certificates that the user has in
+	// it. A nil Getenv is os.Getenv.
+	Getenv func(string) string
+
+	// The read timeout is the time a request may take to be read, which tests
+	// shorten. Zero is readTimeout.
+	readTimeout time.Duration
 }
 
 // Proxy is a running proxy. Stop it with Close.
@@ -136,6 +168,13 @@ type Proxy struct {
 	// source, may take. It is the upstream timeout, which tests shorten.
 	timeout time.Duration
 
+	// The read timeout is how long the body of a request may take to be read.
+	readTimeout time.Duration
+
+	// The user agent is the product token that the proxy adds to the user agent
+	// of every call, so that the logs of the tenant say which plugin made it.
+	userAgent string
+
 	// The secret is what the plugin sends as its bearer token.
 	secret string
 
@@ -146,12 +185,35 @@ type Proxy struct {
 	dir    string
 	caPath string
 
+	// The trust files are what SSL_CERT_FILE and NODE_EXTRA_CA_CERTS point the
+	// plugin at. Each is the certificate of the proxy alone, or that and the
+	// certificates that the user has in the variable of the same name.
+	sslCertFile string
+	nodeCAFile  string
+
 	denials denialLog
 
 	// The refresh mutex guards the count of refreshes and the refresh in flight.
-	// It is never held while waiting for the token source.
+	// It is never held while waiting for Refresh, which runs on a goroutine of its
+	// own. It is held for a call to Token, which does not block.
 	refreshMu sync.Mutex
 	refreshes int
+
+	// The long run flag is set for a command with no time limit, and the last
+	// refresh is when the latest refresh started. They only matter in a long run.
+	longRun     bool
+	lastRefresh time.Time
+
+	// The relogin flag is set once the token source said that the session cannot
+	// be renewed without the user, and then every rejected call gets
+	// session_expired at once. The failed renewals count the renewals in a row that
+	// failed in a long run, so that a failure that never passes, such as a deleted
+	// client, ends in session_expired and not in retries for days.
+	reloginNeeded  bool
+	failedRenewals int
+
+	// The now function is the clock of the long run interval, which tests replace.
+	now func() time.Time
 
 	// The refresh in flight is the one call to Refresh that has not returned, or
 	// nil. The proxy keeps at most one, so that a source that hangs is not asked
@@ -205,11 +267,21 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("failed to write the proxy certificate: %w", err)
 	}
 
+	getenv := cfg.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		_ = os.RemoveAll(dir)
 
 		return nil, fmt.Errorf("failed to listen on the loopback address: %w", err)
+	}
+
+	readLimit := cfg.readTimeout
+	if readLimit <= 0 {
+		readLimit = readTimeout
 	}
 
 	p := &Proxy{
@@ -221,10 +293,17 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 		transport: cfg.Transport,
 		slots:     make(chan struct{}, maxInFlight),
 		timeout:   upstreamTimeout,
+		longRun:   cfg.LongRun,
+		now:       time.Now,
 		secret:    secret,
 		addr:      listener.Addr().String(),
 		dir:       dir,
 		caPath:    caPath,
+
+		readTimeout: readLimit,
+		userAgent:   userAgentProduct + "/" + productVersion(cfg.PluginID),
+		sslCertFile: trustFile(dir, "ca-ssl.pem", getenv("SSL_CERT_FILE"), certPEM, caPath),
+		nodeCAFile:  trustFile(dir, "ca-node.pem", getenv("NODE_EXTRA_CA_CERTS"), certPEM, caPath),
 	}
 
 	p.denials.devPolicyFile = cfg.DevPolicyFile
@@ -241,7 +320,7 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 	p.server = &http.Server{
 		Handler:           http.HandlerFunc(p.serve),
 		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       readTimeout,
+		ReadTimeout:       readLimit,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -266,20 +345,25 @@ func Start(ctx context.Context, cfg Config) (*Proxy, error) {
 // Env returns the environment variables that point a plugin at the proxy: the
 // address and the secret to call it with, and the certificate to trust, which
 // is passed in the variables that Go, Node and Bun read their extra roots from.
+// When the user has a file in SSL_CERT_FILE or NODE_EXTRA_CA_CERTS, the plugin
+// gets a copy of it with the certificate of the proxy added, so that it does not
+// lose the certificate authority of the user for the hosts that it reaches
+// without the proxy.
 func (p *Proxy) Env() []string {
 	return []string{
 		"AUTH0_PLUGIN_DOMAIN=" + p.addr,
 		"AUTH0_PLUGIN_MANAGEMENT_TOKEN=" + p.secret,
-		"SSL_CERT_FILE=" + p.caPath,
-		"NODE_EXTRA_CA_CERTS=" + p.caPath,
+		"SSL_CERT_FILE=" + p.sslCertFile,
+		"NODE_EXTRA_CA_CERTS=" + p.nodeCAFile,
 		"AUTH0_PLUGIN_CA_CERT=" + p.caPath,
 	}
 }
 
 // Summary returns what was denied, or an empty string when nothing was: a first
 // line and then one indented line for each call. It counts the calls the proxy
-// denied and, apart from them, the calls that Auth0 refused with a 401 or a 403,
-// which says apart the ones that lack a scope. No line is wrapped.
+// denied for a missing scope and, apart from them, the calls that Auth0 refused
+// with a 401 or a 403, which says apart the ones that lack a scope, and the calls
+// that the proxy rejected for another reason. No line is wrapped.
 func (p *Proxy) Summary() string {
 	return p.denials.summaryAt(p.pluginID, 0)
 }
@@ -357,10 +441,15 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if rej != nil {
 		path, _, _ := strings.Cut(r.RequestURI, "?")
 
-		if rej.unmatched {
+		switch {
+		case rej.unmatched:
 			p.denials.denyUnmatched(r.Method, path)
-		} else {
+		case rej.code == codeInsufficientScope:
 			p.denials.deny(rej.scope, r.Method, path)
+		default:
+			// A rejection for any other reason is not a scope problem, so the summary
+			// does not tell the user to change the scopes for it.
+			p.denials.rejectRequest(r.Method, path, rej.code)
 		}
 
 		rej.write(w)
@@ -488,6 +577,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 
+	// The read deadline of the server started when the headers arrived, and the
+	// wait for a slot may have used it up, so the body gets a deadline of its own.
+	// A connection that cannot change its deadline keeps the one it has.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(p.readTimeout))
+
 	body, rej := readRequestBody(w, r)
 	if rej != nil {
 		rej.write(w)
@@ -503,6 +597,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		}
 	}
 
+	request.header.Set("User-Agent", withProduct(r.Header.Values("User-Agent"), p.userAgent))
+
 	response, rej := p.call(r.Context(), request)
 	if rej != nil {
 		rej.write(w)
@@ -510,11 +606,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 
-	// Only a 401 or a 403 is a refusal. Any other 4xx answer, such as a 404 for a
-	// resource that does not exist, is a normal answer that the plugin handles.
-	// The call above already turns a 401 into an expired session, so the 401 here
-	// is kept only in case that changes.
-	if response.status == http.StatusUnauthorized || response.status == http.StatusForbidden {
+	// Only a 403 is a refusal. Any other 4xx answer, such as a 404 for a resource
+	// that does not exist, is a normal answer that the plugin handles. The call
+	// above never returns a 401, because it turns one into an answer of its own.
+	if response.status == http.StatusForbidden {
 		path, _, _ := strings.Cut(r.RequestURI, "?")
 		code, message := upstreamError(response)
 		p.denials.refuse(r.Method, path, response.status, code, message)
@@ -561,11 +656,48 @@ func sessionExpired() *rejection {
 		"Your Auth0 session has expired or was rejected. Run `auth0 login` and try again.")
 }
 
+// renewalFailed is what the plugin gets when the token was rejected and the
+// renewal failed, in a run that has a time limit, for a reason other than the
+// session needing the user.
+func renewalFailed() *rejection {
+	return reject(http.StatusBadGateway, codeUpstreamFailed,
+		"Your Auth0 session could not be renewed. Try again, and run `auth0 login` if it keeps failing.")
+}
+
+// renewalMayPass reports whether a failed renewal in a long run is worth trying
+// again: it is not one that needs the user, and fewer than maxFailedRenewals in
+// a row have failed.
+func (p *Proxy) renewalMayPass(err error) bool {
+	if errors.Is(err, ErrReloginRequired) {
+		return false
+	}
+
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+
+	return !p.reloginNeeded && p.failedRenewals < maxFailedRenewals
+}
+
+// renewalPending is what the plugin gets in a long run when the token was
+// rejected and could not be renewed right now: it was renewed too recently, or
+// the renewal failed in a way that may pass. The session may be fine, so the
+// answer is one that a plugin retries, with the wait in Retry-After rounded up to
+// whole seconds.
+func renewalPending(wait time.Duration) *rejection {
+	seconds := max(int((wait+time.Second-1)/time.Second), 1)
+
+	rej := reject(http.StatusServiceUnavailable, codeUpstreamFailed,
+		fmt.Sprintf("Your Auth0 session could not be renewed right now. Try again in %d seconds.", seconds))
+	rej.header = http.Header{"Retry-After": []string{strconv.Itoa(seconds)}}
+
+	return rej
+}
+
 // call sends the request with the token of the session. When the tenant answers
 // 401 it asks for a new token once and sends the request again once. A second 401
 // is not tried again.
 func (p *Proxy) call(ctx context.Context, request outgoing) (upstreamResponse, *rejection) {
-	token, err := p.token(ctx, p.tokens.Token)
+	token, err := p.token(ctx)
 	if err != nil || token == "" {
 		return upstreamResponse{}, sessionExpired()
 	}
@@ -576,6 +708,25 @@ func (p *Proxy) call(ctx context.Context, request outgoing) (upstreamResponse, *
 	}
 
 	renewed, err := p.refresh(ctx, token)
+
+	var throttled *refreshThrottledError
+
+	switch {
+	case errors.As(err, &throttled):
+		return upstreamResponse{}, renewalPending(throttled.wait)
+	case err != nil && p.longRun && p.renewalMayPass(err):
+		// A run with no time limit may be days long, so a renewal that failed for
+		// a reason other than needing the user, such as a network error, is worth
+		// trying again once the interval has passed.
+		return upstreamResponse{}, renewalPending(longRunRefreshInterval)
+	case err != nil && !p.longRun && !errors.Is(err, ErrReloginRequired) && !errors.Is(err, errRefreshLimit):
+		// The renewal failed for a reason that logging in again does not fix, such
+		// as a network error, so the session is not declared expired. The attempt
+		// still counts against the refreshes of the run, which is what keeps a
+		// tenant that fails every time from being hammered.
+		return upstreamResponse{}, renewalFailed()
+	}
+
 	if err != nil || renewed == "" || renewed == token {
 		return upstreamResponse{}, sessionExpired()
 	}
@@ -601,8 +752,10 @@ type refreshCall struct {
 // with the same token share one call to the source: the first one starts it and
 // the others wait for the same answer, or find the token already replaced. The
 // source is asked at most maxRefreshes times in a run, so that a tenant that
-// keeps answering 401 cannot make the proxy hammer it. Every call stops waiting
-// after the upstream timeout.
+// keeps answering 401 cannot make the proxy hammer it. In a long run there is no
+// cap on the count, and the source is asked at most once in
+// longRunRefreshInterval instead. Every call stops waiting after the upstream
+// timeout.
 func (p *Proxy) refresh(ctx context.Context, failed string) (string, error) {
 	call, current, err := p.startRefresh(ctx, failed)
 	if call == nil {
@@ -630,7 +783,7 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 	p.refreshMu.Lock()
 	defer p.refreshMu.Unlock()
 
-	current, err := p.token(ctx, p.tokens.Token)
+	current, err := p.token(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -639,11 +792,22 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 		return nil, current, nil
 	}
 
+	if p.reloginNeeded {
+		return nil, "", ErrReloginRequired
+	}
+
 	if p.inflight != nil {
 		return p.inflight, "", nil
 	}
 
-	if p.refreshes >= maxRefreshes {
+	if p.longRun {
+		started := p.now()
+		if elapsed := started.Sub(p.lastRefresh); !p.lastRefresh.IsZero() && elapsed < longRunRefreshInterval {
+			return nil, "", &refreshThrottledError{wait: longRunRefreshInterval - elapsed}
+		}
+
+		p.lastRefresh = started
+	} else if p.refreshes >= maxRefreshes {
 		return nil, "", errRefreshLimit
 	}
 
@@ -663,6 +827,15 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 		defer p.refreshMu.Unlock()
 
 		call.token, call.err = token, err
+
+		switch {
+		case err == nil:
+			p.failedRenewals = 0
+		case errors.Is(err, ErrReloginRequired):
+			p.reloginNeeded = true
+		default:
+			p.failedRenewals++
+		}
 		p.inflight = nil
 
 		close(call.done)
@@ -671,34 +844,15 @@ func (p *Proxy) startRefresh(ctx context.Context, failed string) (*refreshCall, 
 	return call, "", nil
 }
 
-// token asks the token source with get, giving it the upstream timeout. A source
-// that hangs would otherwise leave every other call waiting for the refresh
-// mutex, each holding a slot. So the call to the source runs on its own
-// goroutine, and token stops waiting when ctx ends, even if the source ignores
-// it. What an abandoned call returns late goes into the buffered channel, where
-// nothing reads it, so it is never used and the goroutine ends.
-func (p *Proxy) token(ctx context.Context, get func(context.Context) (string, error)) (string, error) {
+// token returns the current token of the token source, which gives it the
+// upstream timeout as its deadline. Token must not block, so the source is called
+// directly, and only Refresh, which may take long, runs on a goroutine of its own
+// that the proxy stops waiting for, see startRefresh.
+func (p *Proxy) token(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	type answer struct {
-		token string
-		err   error
-	}
-
-	answered := make(chan answer, 1)
-
-	go func() {
-		token, err := get(ctx)
-		answered <- answer{token: token, err: err}
-	}()
-
-	select {
-	case a := <-answered:
-		return a.token, a.err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
+	return p.tokens.Token(ctx)
 }
 
 // send makes one request to the tenant and reads the whole response. It does not
@@ -756,26 +910,79 @@ func (p *Proxy) inspect(response upstreamResponse) ([]byte, []string, *rejection
 	}
 
 	if encoding := response.header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return nil, nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse(response)
 	}
 
 	if !isJSON(response.header.Get("Content-Type")) {
-		return nil, nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse(response)
 	}
 
 	cleaned, removed, err := stripSecrets(response.body, p.policy)
 	if err != nil {
-		return nil, nil, unsupportedResponse()
+		return nil, nil, unsupportedResponse(response)
 	}
 
 	return cleaned, removed, nil
 }
 
+// passedHeaders are the headers of a response that cannot be checked that the
+// plugin still gets, because a client acts on them whatever the body says. The
+// name of a header is in its canonical form, and X-Ratelimit- is the start of
+// every header of the rate limit.
+var passedHeaders = []string{"Retry-After"}
+
+const passedHeaderPrefix = "X-Ratelimit-"
+
 // unsupportedResponse is what the plugin gets when a response cannot be checked
-// for secrets.
-func unsupportedResponse() *rejection {
-	return reject(http.StatusBadGateway, codeUnsupportedResponse,
+// for secrets. The body is never passed on. An answer that is an error keeps its
+// status and the headers that tell a client when to try again, so that a plugin
+// can back off from a 429 that came with a page and not with JSON. Any other
+// status becomes a 502, because the plugin would take a success whose body is an
+// error for the data it asked for.
+func unsupportedResponse(response upstreamResponse) *rejection {
+	rej := reject(http.StatusBadGateway, codeUnsupportedResponse,
 		"The response of Auth0 is not JSON that the proxy can check, so it was not passed on.")
+
+	if response.status < 400 || response.status > 599 {
+		return rej
+	}
+
+	rej.status = response.status
+	rej.header = http.Header{}
+
+	for name, values := range response.header {
+		if slices.Contains(passedHeaders, name) || strings.HasPrefix(name, passedHeaderPrefix) {
+			rej.header[name] = slices.Clone(values)
+		}
+	}
+
+	return rej
+}
+
+// withProduct returns the user agent that the plugin sent with the product token
+// of the proxy after it, so that the plugin stays first.
+func withProduct(agents []string, product string) string {
+	if agent := strings.TrimSpace(strings.Join(agents, " ")); agent != "" {
+		return agent + " " + product
+	}
+
+	return product
+}
+
+// productVersion turns the ID of a plugin into the version part of a product
+// token, which has no slash: the slash becomes a dot, and any other character
+// that a token may not have becomes an underscore.
+func productVersion(pluginID string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			return r
+		case r == '/':
+			return '.'
+		default:
+			return '_'
+		}
+	}, pluginID)
 }
 
 // isJSON reports whether a Content-Type header names JSON.

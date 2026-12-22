@@ -778,3 +778,9 @@ func TestDeniedCalls_marshalAsAList(t *testing.T) {
 		{"kind":"refused","method":"GET","path":"/api/v2/hooks","status":403,"errorCode":"hooks_not_allowed","message":"no","count":1}
 	]`, string(out))
 }
+
+// summary returns what was denied, or an empty string when nothing was, with no
+// line wrapped. See summaryAt.
+func (l *denialLog) summary(pluginID string) string {
+	return l.summaryAt(pluginID, 0)
+}

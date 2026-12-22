@@ -417,6 +417,7 @@ func TestParseIndex_Invalid(t *testing.T) {
 			wantErrs: []string{"revoked[0].reason: required field is missing"},
 		},
 		{name: "a default timeout that is not a duration", mutate: setValue(map[string]any{"defaultTimeout": "soon"}, "policy"), wantErrs: []string{"policy.defaultTimeout:"}},
+		{name: "a default timeout of none", mutate: setValue(map[string]any{"defaultTimeout": "none"}, "policy"), wantErrs: []string{"policy.defaultTimeout:"}},
 		{name: "a default timeout of zero", mutate: setValue(map[string]any{"defaultTimeout": "0s"}, "policy"), wantErrs: []string{"policy.defaultTimeout:", "greater than zero"}},
 		{name: "a check interval of zero", mutate: setValue(map[string]any{"checkIntervalHours": 0}, "policy"), wantErrs: []string{"policy.checkIntervalHours:"}},
 		{

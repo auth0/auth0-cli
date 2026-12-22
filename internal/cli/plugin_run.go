@@ -280,7 +280,9 @@ func groupedRootUsageTemplate() string {
 // pluginStore returns the store of the installed plugins, for registering their
 // commands. It reads no configuration: the plugins directory is a path next to
 // the config file, whether or not the config is read, as it is not in env auth
-// mode.
+// mode. It returns nil when that path is not absolute, which is when the home
+// directory is not known: a relative path would read a store from the current
+// directory, where a checked out repository could have put one.
 func (c *cli) pluginStore() *store.Store {
 	if c.plugins != nil {
 		svc, err := c.plugins()
@@ -293,7 +295,12 @@ func (c *cli) pluginStore() *store.Store {
 
 	dir := c.Config.PluginsDir()
 
-	return &store.Store{Dir: dir, CLIVersion: buildinfo.Version, Approvals: &approvals.Approvals{Dir: dir}}
+	installed := &store.Store{Dir: dir, CLIVersion: buildinfo.Version, Approvals: &approvals.Approvals{Dir: dir}}
+	if installed.CheckDir() != nil {
+		return nil
+	}
+
+	return installed
 }
 
 // warnShadowedPlugin warns when the command that runs is a core command that an
@@ -381,7 +388,6 @@ func buildPluginCommand(rootCmd *cobra.Command, p *pluginCommand, manifest *plug
 		Args:               cobra.ArbitraryArgs,
 		DisableFlagParsing: true,
 		Annotations:        pluginAnnotations(id, manifest.Version, nil, p.link != nil),
-		ValidArgsFunction:  completePluginFlags,
 		PersistentPreRunE:  p.preRun,
 	}
 
@@ -400,8 +406,10 @@ func buildPluginCommand(rootCmd *cobra.Command, p *pluginCommand, manifest *plug
 		addPluginFlags(top, cli, rootCmd, plugins.Command{})
 	}
 
-	top.Long = pluginLong(id, manifest, rootSpec)
-	top.SetHelpFunc(p.helpFunc(pluginHelp{id: id, manifest: manifest, command: rootSpec}))
+	owned := ownedFlags(rootCmd)
+
+	top.Long = pluginLong(id, manifest, rootSpec, owned)
+	top.SetHelpFunc(p.helpFunc(pluginHelp{id: id, manifest: manifest, command: rootSpec, owned: owned}))
 
 	p.addCommands(top, rootCmd, manifest, rootSpec)
 
@@ -422,6 +430,7 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 	// by a command that only shows its help.
 	tree := map[string]*cobra.Command{"": top}
 	declared := map[string]bool{}
+	owned := ownedFlags(rootCmd)
 
 	var specs []plugins.Command
 
@@ -438,17 +447,16 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 		sub := &cobra.Command{
 			Use:                words[len(words)-1],
 			Short:              plugins.SafeText(spec.Description),
-			Long:               pluginLong(p.id, manifest, &spec),
+			Long:               pluginLong(p.id, manifest, &spec, owned),
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
 			Annotations:        pluginAnnotations(p.id, p.version, &spec, p.link != nil),
-			ValidArgsFunction:  completePluginFlags,
 			// The plugin gets every word of the name of the command, as it would if
 			// they were typed after the name of the plugin.
 			RunE: func(cmd *cobra.Command, _ []string) error { return p.run(cmd, spec, words) },
 		}
 
-		sub.SetHelpFunc(p.helpFunc(pluginHelp{id: p.id, manifest: manifest, command: &spec}))
+		sub.SetHelpFunc(p.helpFunc(pluginHelp{id: p.id, manifest: manifest, command: &spec, owned: owned}))
 
 		addPluginFlags(sub, p.cli, rootCmd, spec)
 
@@ -476,7 +484,6 @@ func (p *pluginCommand) addCommands(top, rootCmd *cobra.Command, manifest *plugi
 			Args:               cobra.ArbitraryArgs,
 			DisableFlagParsing: true,
 			Annotations:        pluginAnnotations(p.id, p.version, nil, p.link != nil),
-			ValidArgsFunction:  completePluginFlags,
 			RunE:               func(cmd *cobra.Command, _ []string) error { return p.namespace(cmd) },
 		}
 
@@ -521,10 +528,12 @@ func pluginAnnotations(id, version string, spec *plugins.Command, linked bool) m
 		skipAuthAnnotation:      "true",
 	}
 
-	info := pluginInfo{ID: id, Version: version, Linked: linked}
+	info := pluginInfo{ID: id, Version: version, Linked: linked, Unavailable: pluginsDisabled()}
 
 	if spec != nil {
 		info.Interactive = spec.Interactive
+		info.Timeout = plugins.SafeText(spec.Timeout)
+		info.GracePeriod = plugins.SafeText(spec.GracePeriod)
 		info.Output = &commandOutput{}
 
 		if spec.Output != nil {
@@ -568,12 +577,20 @@ func exitCodesOf(declared []plugins.ExitCode) []commandExitCode {
 // is interactive are those of the command that the call runs, and are not set for
 // the top command of a plugin that has no root command.
 type pluginInfo struct {
-	ID          string         `json:"id"`
-	Version     string         `json:"version"`
-	Linked      bool           `json:"linked,omitempty"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Linked  bool   `json:"linked,omitempty"`
+
 	Scopes      []string       `json:"scopes,omitempty"`
 	Interactive bool           `json:"interactive,omitempty"`
+	Timeout     string         `json:"timeout,omitempty"`
+	GracePeriod string         `json:"gracePeriod,omitempty"`
 	Output      *commandOutput `json:"output,omitempty"`
+
+	// Unavailable is true when plugins are turned off on this machine, see
+	// pluginsDisabledEnv. The command is still listed and its help works, but it
+	// cannot be run.
+	Unavailable bool `json:"unavailable,omitempty"`
 
 	// ExitCodes are the documented exit codes of the command, cleaned and sorted by
 	// code. An annotation that cannot be decoded gives no information at all, so the
@@ -718,9 +735,7 @@ func addPluginFlags(cmd *cobra.Command, cli *cli, rootCmd *cobra.Command, spec p
 		}
 	}
 
-	if len(enums) > 0 {
-		cmd.ValidArgsFunction = pluginFlagValueCompletion(enums, shorthands)
-	}
+	cmd.ValidArgsFunction = pluginCompletion(enums, shorthands)
 }
 
 // safeValues returns the values with the characters that must not be printed
@@ -756,12 +771,16 @@ func pluginFlagUsage(description string, required bool, enum []string) string {
 	return usage
 }
 
-// pluginFlagValueCompletion completes the value of a flag that has allowed
-// values. Cobra does not read the flags of these commands, so it does not
-// complete their values by itself: this is called for every word that is typed
-// after the name of the command, and offers the values when the word before is
-// the flag, or when the word is the flag with an equals sign.
-func pluginFlagValueCompletion(enums map[string][]string, shorthands map[string]string) cobra.CompletionFunc {
+// pluginCompletion is the completion of every command of a plugin. It completes
+// the value of a flag that has allowed values, and then the flags that cobra left
+// out, see completePluginFlags. Cobra does not read the flags of these commands,
+// so it does not complete their values by itself: this is called for every word
+// that is typed after the name of the command, and offers the values when the word
+// before is the flag, or when the word is the flag with an equals sign. When there
+// is nothing to offer, the words are the arguments of the plugin, which may be
+// files, and the names of its flags and of its subcommands are not completed with
+// files.
+func pluginCompletion(enums map[string][]string, shorthands map[string]string) cobra.CompletionFunc {
 	nameOf := func(word string) string {
 		switch {
 		case strings.HasPrefix(word, "--"):
@@ -798,6 +817,10 @@ func pluginFlagValueCompletion(enums map[string][]string, shorthands map[string]
 
 		values, found := enums[name]
 		if !found {
+			if completions, _ := completePluginFlags(cmd, args, toComplete); len(completions) > 0 {
+				return completions, cobra.ShellCompDirectiveNoFileComp
+			}
+
 			return nil, fallback
 		}
 
@@ -864,6 +887,10 @@ type pluginHelp struct {
 	id       string
 	manifest *plugins.Manifest
 	command  *plugins.Command
+
+	// Owned are the flags of the CLI that the arguments of the command are read
+	// for, see ownedFlags.
+	owned []runner.OwnedFlag
 }
 
 // pluginLong returns the long help of a command of a plugin, from its manifest, as
@@ -871,8 +898,8 @@ type pluginHelp struct {
 // and how its arguments are read. It is the text of the command for the commands
 // listing and the agent schema. The help of the command itself shows the same
 // pieces styled and wrapped to the terminal, see render.
-func pluginLong(id string, manifest *plugins.Manifest, command *plugins.Command) string {
-	return pluginHelp{id: id, manifest: manifest, command: command}.render(0, plainPluginStyle)
+func pluginLong(id string, manifest *plugins.Manifest, command *plugins.Command, owned []runner.OwnedFlag) string {
+	return pluginHelp{id: id, manifest: manifest, command: command, owned: owned}.render(0, plainPluginStyle)
 }
 
 // render returns the help with the style and the wrapping of the width, which is 0
@@ -902,16 +929,31 @@ func (h pluginHelp) render(width int, style pluginStyle) string {
 	text.WriteString(hangText(origin, width, 0, style.faint))
 
 	text.WriteString("\n\n")
-	text.WriteString(pluginArgumentNotes(width))
+	text.WriteString(pluginArgumentNotes(width, h.owned))
 
 	return text.String()
 }
 
 // pluginArgumentNotes says how the CLI reads the arguments of a command of a
-// plugin, as a list of three notes.
-func pluginArgumentNotes(width int) string {
+// plugin, as a list of three notes. The flags that the first one lists are the
+// owned flags and the help flag, so the note follows the flags the CLI has.
+func pluginArgumentNotes(width int, owned []runner.OwnedFlag) string {
+	flags := make([]string, 0, len(owned)+1)
+	for _, flag := range owned {
+		flags = append(flags, "--"+flag.Name)
+	}
+
+	flags = append(flags, "--help")
+
+	list := strings.Join(flags[:len(flags)-1], ", ")
+	if len(flags) > 1 {
+		list += " and "
+	}
+
+	list += flags[len(flags)-1]
+
 	notes := []string{
-		"The CLI reads its own flags (--tenant, --debug, --no-input, --no-color, --agent-mode, --json, --json-compact, --csv and --help) wherever they are.",
+		"The CLI reads its own flags (" + list + ") wherever they are.",
 		"Every other argument goes to the plugin as it was typed. The CLI does not check the flags of the plugin.",
 		"Everything after a bare -- goes to the plugin untouched. Type a subcommand directly after the name of the plugin.",
 	}
@@ -970,11 +1012,19 @@ func pluginFacts(command *plugins.Command, width int, style pluginStyle) string 
 	}
 
 	timeout := "the default of the registry"
-	if command.Timeout != "" {
+
+	switch {
+	case command.Unlimited():
+		timeout = "none, it can run with no time limit"
+	case command.Timeout != "":
 		timeout = plugins.SafeText(command.Timeout)
 	}
 
 	lines = append(lines, label("Timeout:", timeout))
+
+	if command.GracePeriod != "" {
+		lines = append(lines, label("Grace period:", plugins.SafeText(command.GracePeriod)+", the time the plugin gets to stop after Ctrl-C or SIGTERM before it is killed"))
+	}
 
 	if command.Interactive {
 		lines = append(lines, label("Interactive:", "it needs a terminal, and does not run with --no-input or in agent mode."))
@@ -1389,6 +1439,13 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		return err
 	}
 
+	// A session that cannot be renewed may end before the plugin does. The run goes
+	// on, because the plugin may not need the session for as long as it may run.
+	note := sessionLifetimeNote(session.expiresAt, time.Now(), timeout)
+	if note != "" {
+		c.renderer.Warnf("%s", note)
+	}
+
 	policy, err := proxy.NewPolicy(index)
 	if err != nil {
 		return err
@@ -1423,7 +1480,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	// known, and nothing about the other scopes of the user.
 	granted, grantedKnown := grantedScopes(runCtx, session, scopes)
 
-	cfg := proxy.Config{PluginID: p.id, Domain: tenant, Tokens: session, Policy: policy, Scopes: scopes, Transport: svc.transport}
+	cfg := proxy.Config{PluginID: p.id, Domain: tenant, Tokens: session, Policy: policy, Scopes: scopes, Transport: svc.transport, LongRun: command.Unlimited()}
 	if p.link != nil {
 		cfg.DevPolicyFile = devpolicy.PathFor(p.link.Path, p.link.Policy)
 	}
@@ -1440,6 +1497,7 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		Args:        slices.Concat(lead, p.scanned.Rest),
 		Env:         environment(cmd, command, tenant, gate.Env(), granted, grantedKnown),
 		Timeout:     timeout,
+		Grace:       command.Grace(),
 		Stdin:       cmd.InOrStdin(),
 		Stdout:      cmd.OutOrStdout(),
 		Stderr:      cmd.ErrOrStderr(),
@@ -1453,7 +1511,14 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	}
 
 	if err != nil {
-		return p.failure(err, gate.DeniedCalls())
+		failed := p.failure(err, again.Version, gate.DeniedCalls())
+
+		// In agent mode the renderer printed nothing, so the note goes with the error.
+		if note != "" && c.agentMode {
+			return withNote(failed, note)
+		}
+
+		return failed
 	}
 
 	// The hint compares the version that is installed with the registry. A linked
@@ -1463,6 +1528,64 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 	}
 
 	return nil
+}
+
+// sessionLifetimeNote returns the warning for a run that may outlast a login
+// session that cannot be renewed, or an empty string when there is nothing to say:
+// the end of the session is not known, which is the case for a session that can be
+// renewed, or the session lasts longer than the command may run. A timeout of 0 is
+// no time limit, and then the session can always end while the plugin runs.
+func sessionLifetimeNote(expiresAt, now time.Time, timeout time.Duration) string {
+	if expiresAt.IsZero() {
+		return ""
+	}
+
+	remaining := expiresAt.Sub(now)
+
+	switch {
+	case remaining <= 0:
+		return ""
+	case timeout == 0:
+		return fmt.Sprintf("The login session ends in %s and cannot be renewed while the plugin runs. This command has no time limit, so the session can end during the run, and the plugin then gets a session_expired error. To start with a new session, run: auth0 login", shortDuration(remaining))
+	case remaining < timeout:
+		return fmt.Sprintf("The login session ends in %s and cannot be renewed while the plugin runs. This command may run for %s, so the session can end during the run, and the plugin then gets a session_expired error. To start with a new session, run: auth0 login", shortDuration(remaining), shortDuration(timeout))
+	}
+
+	return ""
+}
+
+// shortDuration returns a duration as 2h, 1h30m, 5m or 30s: rounded to minutes
+// from a minute on, and to seconds below it.
+func shortDuration(d time.Duration) string {
+	if d.Round(time.Second) < time.Minute {
+		return d.Round(time.Second).String()
+	}
+
+	d = d.Round(time.Minute)
+
+	hours, minutes := int(d/time.Hour), int(d%time.Hour/time.Minute)
+
+	switch {
+	case hours > 0 && minutes > 0:
+		return fmt.Sprintf("%dh%dm", hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dh", hours)
+	}
+
+	return fmt.Sprintf("%dm", minutes)
+}
+
+// withNote adds a sentence to the message of a failed run of a plugin, and returns
+// any other error as it is.
+func withNote(err error, note string) error {
+	failed, ok := errors.AsType[pluginError](err)
+	if !ok {
+		return err
+	}
+
+	failed.err = fmt.Errorf("%w. %s", failed.err, note)
+
+	return failed
 }
 
 // summarizer is what the proxy has to say about the calls it denied.
@@ -1686,6 +1809,24 @@ func (p *pluginCommand) checkCall(cmd *cobra.Command, svc *pluginService, comman
 		}
 	}
 
+	// Cobra checks this for the commands of the CLI, but it does not read the flags
+	// of a plugin command, so it is checked here, before anything else is.
+	var formats []string
+
+	for _, name := range pluginOutputFlags {
+		if p.scanned.Values[name] == "true" {
+			formats = append(formats, name)
+		}
+	}
+
+	if len(formats) > 1 {
+		return usageError{
+			err: fmt.Errorf("if any flags in the group [%s] are set none of the others can be; [%s] were all set",
+				strings.Join(pluginOutputFlags[:], " "), strings.Join(formats, " ")),
+			reason: "plugin_output_conflict",
+		}
+	}
+
 	for _, flag := range []struct {
 		name        string
 		declaration string
@@ -1737,9 +1878,14 @@ func (p *pluginCommand) checkApproval(svc *pluginService, tenant string, verifie
 }
 
 // pluginTimeout returns how long the command may run: its own timeout, or the
-// default of the registry. A value that is not a timeout is an error rather than
-// no limit.
+// default of the registry. A command that declares no time limit gets 0, which
+// the runner reads as no timer. A value that is not a timeout is an error rather
+// than no limit.
 func pluginTimeout(command plugins.Command, index *registry.Index) (time.Duration, error) {
+	if command.Unlimited() {
+		return 0, nil
+	}
+
 	value := command.Timeout
 	if value == "" {
 		value = index.Policy.WithDefaults().DefaultTimeout
@@ -1797,11 +1943,12 @@ func environment(cmd *cobra.Command, command plugins.Command, tenant string, pro
 }
 
 // failure turns how the plugin ended into the error of the command. The plugin
-// did not end well: err is not nil. The denied calls are those of the proxy of the
-// run, which has ended, and go into the details of the error.
-func (p *pluginCommand) failure(err error, denied []proxy.DeniedCall) error {
+// did not end well: err is not nil. The version is the one that was verified for
+// this run, which is the one that ran. The denied calls are those of the proxy of
+// the run, which has ended, and go into the details of the error.
+func (p *pluginCommand) failure(err error, version string, denied []proxy.DeniedCall) error {
 	name := plugins.NameOf(p.id)
-	failed := pluginError{err: err, pluginID: p.id, version: p.version, deniedCalls: denied}
+	failed := pluginError{err: err, pluginID: p.id, version: version, deniedCalls: denied}
 
 	// A run that was started always lists its denied calls, even none.
 	if failed.deniedCalls == nil {
@@ -1810,27 +1957,27 @@ func (p *pluginCommand) failure(err error, denied []proxy.DeniedCall) error {
 
 	if exit, ok := errors.AsType[*runner.ExitError](err); ok {
 		failed.reason, failed.exitCode = "plugin_exit", exit.Code
-		failed.err = fmt.Errorf("%s %s exited with code %d", name, p.version, exit.Code)
+		failed.err = fmt.Errorf("%s %s exited with code %d", name, version, exit.Code)
 
 		return failed
 	}
 
 	if timeout, ok := errors.AsType[*runner.TimeoutError](err); ok {
 		failed.reason = "plugin_timeout"
-		failed.err = fmt.Errorf("%s %s did not finish within %s and was stopped", name, p.version, timeout.After)
+		failed.err = fmt.Errorf("%s %s did not finish within %s and was stopped", name, version, timeout.After)
 
 		return failed
 	}
 
 	if _, ok := errors.AsType[*runner.InterruptedError](err); ok {
 		failed.reason = "plugin_interrupted"
-		failed.err = fmt.Errorf("%s %s was interrupted", name, p.version)
+		failed.err = fmt.Errorf("%s %s was interrupted", name, version)
 
 		return failed
 	}
 
 	failed.reason = "plugin_start_failed"
-	failed.err = fmt.Errorf("%s %s could not be run: %w", name, p.version, err)
+	failed.err = fmt.Errorf("%s %s could not be run: %w", name, version, err)
 
 	return failed
 }
@@ -1849,6 +1996,10 @@ type pluginSession struct {
 	// Renewing lets one renewal run at a time, and lets a caller give up on
 	// waiting for it when its context ends.
 	renewing chan struct{}
+
+	// ExpiresAt is when a session that cannot be renewed ends, and is the zero
+	// time when the session can be renewed or when the end is not known.
+	expiresAt time.Time
 }
 
 // newPluginSession returns the session that setupWithAuthentication opened. A
@@ -1887,6 +2038,8 @@ func (c *cli) newPluginSession() (*pluginSession, error) {
 		session.renew = c.savedCredentialsRenewal(tenant, func(ctx context.Context, tenant *config.Tenant) error {
 			return tenant.RegenerateAccessToken(ctx)
 		})
+	} else {
+		session.expiresAt = tenant.ExpiresAt
 	}
 
 	return session, nil

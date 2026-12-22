@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"time"
 
 	"github.com/auth0/auth0-cli/internal/plugins"
@@ -30,10 +29,6 @@ const (
 
 	// The largest approvals file that is read or written.
 	maxFileBytes = 1 << 20
-
-	// The permissions of the plugins directory, which only the current user
-	// needs.
-	dirPerm os.FileMode = 0o700
 )
 
 var (
@@ -88,7 +83,11 @@ func (a *Approvals) load() (table, error) {
 		return nil, err
 	}
 
-	data, err := readRegularFile(a.path())
+	data, err := plugins.ReadRegularFile(a.path(), plugins.ReadOptions{
+		MaxBytes:               maxFileBytes,
+		RejectWritableByOthers: true,
+		RequireOwner:           true,
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return table{}, nil
 	}
@@ -110,77 +109,27 @@ func (a *Approvals) damaged(reason error) error {
 	return fmt.Errorf("%w (%s: %w), remove the file to start over, which asks for approval again", ErrDamaged, a.path(), reason)
 }
 
-// readRegularFile reads a file that must be a regular file and not a link, that
-// other users cannot write to, and that is not larger than maxFileBytes. It
-// looks at the path first and compares it with what was opened, so a file
-// swapped for a link in between is refused too.
-func readRegularFile(path string) ([]byte, error) {
-	before, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-
-	if !before.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	after, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-
-	if !os.SameFile(before, after) {
-		return nil, errors.New("changed while it was opened")
-	}
-
-	if runtime.GOOS != "windows" && after.Mode().Perm()&0o022 != 0 {
-		return nil, errors.New("writable by other users")
-	}
-
-	return plugins.ReadCapped(file, maxFileBytes)
-}
-
 // parse decodes and validates the content of the approvals file. Every key must
 // be exactly one that the format has, in exactly that case, because the decoder
-// of encoding/json would accept other cases and the keys of the file decide
-// what is approved.
+// of encoding/json would accept other cases and the keys of the file decide what
+// is approved.
 func parse(data []byte) (table, error) {
-	var top map[string]json.RawMessage
+	var doc document
 
-	if err := plugins.UnmarshalStrict(data, &top); err != nil {
+	if err := plugins.UnmarshalExact(data, &doc); err != nil {
 		return nil, err
 	}
 
-	if err := checkKeys(top, "formatVersion", "tenants"); err != nil {
-		return nil, err
-	}
-
-	var version int
-
-	if err := json.Unmarshal(top["formatVersion"], &version); err != nil || version != formatVersion {
+	if doc.FormatVersion != formatVersion {
 		return nil, fmt.Errorf("the format version is not %d, which is the only one this CLI reads", formatVersion)
 	}
 
-	var tenants map[string]map[string]json.RawMessage
-
-	if err := json.Unmarshal(top["tenants"], &tenants); err != nil {
-		return nil, fmt.Errorf("tenants: %w", err)
-	}
-
 	// A null decodes without an error, to a map that is nil.
-	if tenants == nil {
+	if doc.Tenants == nil {
 		return nil, errors.New("tenants: not an object")
 	}
 
-	loaded := table{}
-
-	for tenant, plugs := range tenants {
+	for tenant, plugs := range doc.Tenants {
 		if folded, err := foldTenant(tenant); err != nil || folded != tenant {
 			return nil, fmt.Errorf("tenants[%q]: not a lower case tenant domain", tenant)
 		}
@@ -189,77 +138,60 @@ func parse(data []byte) (table, error) {
 			return nil, fmt.Errorf("tenants[%q]: not an object", tenant)
 		}
 
-		loaded[tenant] = map[string]approval{}
-
-		for id, raw := range plugs {
-			stored, err := parseApproval(id, raw)
-			if err != nil {
+		for id, stored := range plugs {
+			if err := validateApproval(id, stored); err != nil {
 				return nil, fmt.Errorf("tenants[%q][%q]: %w", tenant, id, err)
 			}
-
-			loaded[tenant][id] = stored
 		}
 	}
 
-	return loaded, nil
+	return doc.Tenants, nil
 }
 
-// parseApproval decodes and validates one approval, which is stored under id.
-func parseApproval(id string, raw json.RawMessage) (approval, error) {
+// validateApproval validates one approval, which is stored under id. An approval
+// that is null in the file is the zero value here, and fails on its hash.
+func validateApproval(id string, stored approval) error {
 	if plugins.ValidateID(id) != nil {
-		return approval{}, errors.New("the key is not a plugin ID in the form registry/name")
+		return errors.New("the key is not a plugin ID in the form registry/name")
 	}
 
-	var fields map[string]json.RawMessage
-
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return approval{}, err
-	}
-
-	if err := checkKeys(fields, "permissionsHash", "approvedAt"); err != nil {
-		return approval{}, err
-	}
-
-	var stored approval
-
-	if err := json.Unmarshal(fields["permissionsHash"], &stored.PermissionsHash); err != nil || !hashPattern.MatchString(stored.PermissionsHash) {
-		return approval{}, errors.New("permissionsHash is not sha256: followed by a lowercase hex SHA-256")
-	}
-
-	if err := json.Unmarshal(fields["approvedAt"], &stored.ApprovedAt); err != nil {
-		return approval{}, fmt.Errorf("approvedAt: %w", err)
-	}
-
-	return stored, nil
-}
-
-// checkKeys returns an error unless the object has the named keys, in exactly
-// that case, and no other key.
-func checkKeys(fields map[string]json.RawMessage, names ...string) error {
-	for _, name := range names {
-		if _, found := fields[name]; !found {
-			return fmt.Errorf("the key %q is missing, or is written in another case", name)
-		}
-	}
-
-	if len(fields) != len(names) {
-		return fmt.Errorf("the object has keys other than %q", names)
+	if !hashPattern.MatchString(stored.PermissionsHash) {
+		return errors.New("permissionsHash is not sha256: followed by a lowercase hex SHA-256")
 	}
 
 	return nil
 }
 
-// lock creates the plugins directory when it does not exist, takes the lock that
-// writers share, and returns the function that frees it.
+// lock creates the plugins directory when it does not exist, or checks it when it
+// does (see plugins.CheckPrivateDir), takes the lock that writers share, and
+// returns the function that frees it. Approving needs it, because a consent is
+// only as safe as the directory that holds it.
 func (a *Approvals) lock(ctx context.Context) (release func(), err error) {
 	if err := a.checkDir(); err != nil {
 		return nil, err
 	}
 
-	if err := os.MkdirAll(a.Dir, dirPerm); err != nil {
-		return nil, fmt.Errorf("failed to create the plugins directory: %w", err)
+	if err := plugins.CheckPrivateDir(a.Dir); err != nil {
+		return nil, err
 	}
 
+	return a.acquire(ctx)
+}
+
+// lockToRemove takes the lock that writers share, without checking who owns the
+// plugins directory or who can write to it. Removing consent can only shrink it,
+// and logging out or removing a plugin must still work when the CLI runs as
+// another user, for example with sudo while HOME is still the home of the person.
+// The directory must exist, which the caller checked.
+func (a *Approvals) lockToRemove(ctx context.Context) (release func(), err error) {
+	if err := a.checkDir(); err != nil {
+		return nil, err
+	}
+
+	return a.acquire(ctx)
+}
+
+func (a *Approvals) acquire(ctx context.Context) (release func(), err error) {
 	return filelock.Acquire(ctx, filepath.Join(a.Dir, lockName), ErrBusy)
 }
 

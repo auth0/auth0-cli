@@ -144,6 +144,14 @@ type PluginCommand struct {
 	Name        string             `json:"name"`
 	Interactive bool               `json:"interactive"`
 	ExitCodes   []plugins.ExitCode `json:"exitCodes"`
+
+	// Timeout and GracePeriod are those of the plugin.json of an installed copy, so
+	// they are empty for a version that is not installed and for a command that sets
+	// none. Unlimited is true for a command that may run with no time limit, which
+	// the registry knows too.
+	Timeout     string `json:"timeout,omitempty"`
+	Unlimited   bool   `json:"unlimited,omitempty"`
+	GracePeriod string `json:"gracePeriod,omitempty"`
 }
 
 // PluginDetails is the detail of one version of a plugin.
@@ -284,7 +292,7 @@ func (v *pluginChangeView) AsTableHeader() []string {
 }
 
 func (v *pluginChangeView) AsTableRow() []string {
-	return []string{v.ID, v.Version, v.Action}
+	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), plugins.SafeText(v.Action)}
 }
 
 func (v *pluginChangeView) Object() any {
@@ -549,6 +557,14 @@ func (v *pluginInfoView) commandLines(width int) string {
 		name := styled(ansi.Bold, plugins.SafeText(command.Name))
 		if command.Interactive {
 			name += " " + styled(ansi.Faint, "(interactive)")
+		}
+
+		if command.Unlimited {
+			name += " " + styled(ansi.Faint, "(no time limit)")
+		}
+
+		if command.GracePeriod != "" {
+			name += " " + styled(ansi.Faint, "(stops within "+plugins.SafeText(command.GracePeriod)+")")
 		}
 
 		lines = append(lines, name)

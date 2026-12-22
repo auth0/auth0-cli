@@ -85,6 +85,22 @@ func TestFirstApprovalScreen(t *testing.T) {
 				"\nInteractive  yes\n" + firstFooter,
 		},
 		{
+			name: "a command with no time limit is named",
+			request: func(r approvals.Request) approvals.Request {
+				r.New = plugins.Permissions{Scopes: permissions.Scopes[:3]}
+				r.NewCommands = []plugins.ConsentCommand{{Name: "watch", Unlimited: true}, {Name: "a"}, {Name: "follow", Unlimited: true}}
+
+				return r
+			},
+			want: firstHeader +
+				"Auth0 API scopes\n" +
+				item("read:clients", "", "List the clients") +
+				item("read:connections", "", "List the connections") +
+				item("read:tenant_settings", "", "Read the tenant settings") +
+				"\nInteractive  no\n" +
+				"\nTime limit  follow, watch can run with no time limit.\n" + firstFooter,
+		},
+		{
 			name: "several scopes mark the optional one",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{Scopes: []plugins.ScopePermission{
@@ -206,7 +222,7 @@ func TestFirstApprovalScreen(t *testing.T) {
 				"\nInteractive  no\n" + firstFooter,
 		},
 		{
-			name: "a reason and a file path are cut after 200 runes, which are not bytes",
+			name: "a reason is cut after 200 runes, which are not bytes, and a file path is not cut",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{
 					Hosts: []plugins.HostPermission{{Host: "a.io", Reason: strings.Repeat("é", 201)}},
@@ -218,7 +234,7 @@ func TestFirstApprovalScreen(t *testing.T) {
 			want: firstHeader +
 				"Auth0 API scopes  none\n" +
 				"\nHosts\n" + item("a.io", "", strings.Repeat("é", 200)+"…") +
-				"\nFiles\n" + item("$CWD/"+strings.Repeat("y", 195)+"…", "(read)", strings.Repeat("é", 200)) +
+				"\nFiles\n" + item("$CWD/"+strings.Repeat("y", 300), "(read)", strings.Repeat("é", 200)) +
 				"\nInteractive  no\n" + firstFooter,
 		},
 		{
@@ -488,6 +504,24 @@ func TestUpdateScreen(t *testing.T) {
 		OldCommands: oldCommands,
 		NewCommands: []plugins.ConsentCommand{{Name: "checkmate"}, {Name: "fresh", Interactive: true}, {Name: "toggle", Interactive: true}},
 	}
+
+	t.Run("a command that drops its time limit or gains one is shown", func(t *testing.T) {
+		before := approvals.Request{
+			ID: id, Version: "1.1.0", Old: &old, New: old,
+			OldCommands: []plugins.ConsentCommand{{Name: "keeps"}, {Name: "gains"}, {Name: "drops", Unlimited: true}},
+			NewCommands: []plugins.ConsentCommand{{Name: "keeps"}, {Name: "gains", Unlimited: true}, {Name: "drops"}, {Name: "fresh", Unlimited: true}},
+		}
+
+		c, _, out := newConsenter(t, person, "n")
+		require.NoError(t, c.Approvals.Approve(t.Context(), tenant, id, plugins.ConsentHash(plugins.NormalizePermissions(old), before.OldCommands)))
+
+		require.ErrorIs(t, c.Ask(t.Context(), before), approvals.ErrDeclined)
+		assert.Equal(t, changeHeader+
+			updateItem("Added", "command", "fresh", "(not interactive, can run with no time limit)", "")+
+			"Changed  command gains is now not interactive, can run with no time limit\n"+
+			"Changed  command drops is now not interactive\n"+
+			changeFooter, out.String())
+	})
 
 	t.Run("shows only what was added, removed or changed", func(t *testing.T) {
 		c, _, out := newConsenter(t, person, "n")

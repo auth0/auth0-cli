@@ -37,7 +37,7 @@ func TestCache_FileModes(t *testing.T) {
 
 	files := []string{
 		"index.json", "state.json", ".lock",
-		"metadata/root.json", "metadata/timestamp.json", "metadata/snapshot.json", "metadata/targets.json",
+		"metadata/timestamp.json", "metadata/snapshot.json", "metadata/targets.json",
 	}
 
 	for _, name := range files {
@@ -46,7 +46,7 @@ func TestCache_FileModes(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), name)
 	}
 
-	for dir, want := range map[string]int{".": 5, "metadata": 4, "roots": 0} {
+	for dir, want := range map[string]int{".": 5, "metadata": 3, "roots": 0} {
 		entries, err := os.ReadDir(filepath.Join(f.dir, dir))
 		require.NoError(t, err)
 		assert.Len(t, entries, want, "no temporary file is left behind in %s", dir)
@@ -207,11 +207,10 @@ func TestCache_ReplacesTheFilesInAFailClosedOrder(t *testing.T) {
 		{
 			name:    "an update of the index and a new targets key",
 			prepare: func(f *fixture) { f.repo.RotateKey(registrytest.RoleTargets) },
-			order:   []string{"state.json", "2.root.json", "root.json", "timestamp.json", "snapshot.json", "targets.json", "index.json"},
+			order:   []string{"state.json", "2.root.json", "timestamp.json", "snapshot.json", "targets.json", "index.json"},
 			want: []error{
 				nil,
 				registry.ErrRollback,
-				registry.ErrSignatureInvalid,
 				registry.ErrSignatureInvalid,
 				registry.ErrSignatureInvalid,
 				registry.ErrSignatureInvalid,

@@ -147,6 +147,16 @@ func TestMain(m *testing.M) {
 	exitHelper(0)
 }
 
+// TestRun_NoTimeoutMeansNoTimer checks that a timeout of zero starts no timer.
+func TestRun_NoTimeoutMeansNoTimer(t *testing.T) {
+	t.Parallel()
+
+	spec := helper("pause")
+	spec.Timeout = 0
+
+	require.NoError(t, Run(t.Context(), spec))
+}
+
 // helper returns a spec that runs a mode of the test binary with a minimal
 // environment.
 func helper(args ...string) Spec {
@@ -482,6 +492,66 @@ func TestRun_KillsWhatIgnoresTheRequestToStop(t *testing.T) {
 			requireStopped(t, dir)
 		})
 	}
+}
+
+// TestRun_KillsAfterTheGraceOfTheSpec checks that Spec.Grace sets the time between
+// the request to stop and the kill, and that zero means the package default. The
+// tests run with a package default of 300ms, so a grace of one second can only
+// come from the spec.
+func TestRun_KillsAfterTheGraceOfTheSpec(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		spec time.Duration
+		min  time.Duration
+		max  time.Duration
+	}{
+		{name: "a grace of the spec is waited for", spec: time.Second, min: time.Second, max: 4 * time.Second},
+		{name: "a short grace of the spec ends the plugin early", spec: 100 * time.Millisecond, min: 100 * time.Millisecond, max: 250 * time.Millisecond},
+		{name: "zero is the default", spec: 0, min: grace, max: 4 * time.Second},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var cancelled time.Time
+
+			go func() {
+				waitFor(t, filepath.Join(dir, "ready"))
+
+				cancelled = time.Now()
+
+				cancel()
+			}()
+
+			spec := helper("beat", dir, "ignore-term")
+			spec.Grace = test.spec
+
+			var interrupted *InterruptedError
+			require.ErrorAs(t, Run(ctx, spec), &interrupted)
+
+			elapsed := time.Since(cancelled)
+
+			assert.GreaterOrEqual(t, elapsed, test.min, "it was killed before the grace period ended")
+			assert.Less(t, elapsed, test.max, "it was killed long after the grace period ended")
+			requireStopped(t, dir)
+		})
+	}
+}
+
+func TestSpec_GraceOrDefault(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, grace, Spec{}.graceOrDefault())
+	assert.Equal(t, grace, Spec{Grace: -time.Second}.graceOrDefault())
+	assert.Equal(t, 45*time.Second, Spec{Grace: 45 * time.Second}.graceOrDefault())
 }
 
 func TestRun_SucceedsWhenAProcessKeepsTheOutputOpen(t *testing.T) {

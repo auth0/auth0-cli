@@ -49,9 +49,12 @@ type commandNode struct {
 	Source         string         `json:"source,omitempty"`
 	PluginID       string         `json:"pluginId,omitempty"`
 	PluginVersion  string         `json:"pluginVersion,omitempty"`
-	Linked         bool           `json:"linked,omitempty"` // True for a plugin that an author linked, and left out otherwise.
+	Linked         bool           `json:"linked,omitempty"`      // True for a plugin that an author linked, and left out otherwise.
+	Unavailable    bool           `json:"unavailable,omitempty"` // True when plugins are turned off on this machine, and left out otherwise.
 	RequiredScopes []string       `json:"requiredScopes,omitempty"`
 	Interactive    bool           `json:"interactive,omitempty"`
+	Timeout        string         `json:"timeout,omitempty"`
+	GracePeriod    string         `json:"gracePeriod,omitempty"`
 	Output         *commandOutput `json:"output,omitempty"`
 
 	// ExitCodes are the exit codes that the manifest of a plugin command documents,
@@ -218,8 +221,11 @@ func buildNode(cmd *cobra.Command, level, maxDepth int, detailed bool) commandNo
 		node.PluginID = info.ID
 		node.PluginVersion = info.Version
 		node.Linked = info.Linked
+		node.Unavailable = info.Unavailable
 		node.RequiredScopes = info.Scopes
 		node.Interactive = info.Interactive
+		node.Timeout = info.Timeout
+		node.GracePeriod = info.GracePeriod
 		node.Output = info.Output
 
 		// The exit codes are documentation, like the flags, so they come with the

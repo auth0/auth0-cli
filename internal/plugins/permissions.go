@@ -150,25 +150,35 @@ func sortedUnique[T comparable](items []T, compare func(a, b T) int) []T {
 	return slices.Compact(items)
 }
 
-// ConsentCommand is the per-command part of the consent hash.
+// ConsentCommand is the per-command part of the consent hash. Unlimited is true
+// for a command whose timeout is TimeoutNone, and is left out of the JSON when
+// it is false.
+//
+// It deliberately has no field for output.agentMode. The hash says what a
+// plugin can touch, and agentMode only says whether the plugin may be run in
+// agent mode, which the user chose when they turned that mode on. A plugin
+// that turns agentMode on in an update reaches nothing new, so it does not ask
+// for consent again.
 type ConsentCommand struct {
 	Name        string `json:"name"`
 	Interactive bool   `json:"interactive"`
+	Unlimited   bool   `json:"unlimited,omitempty"`
 }
 
 // PermissionsHash returns the consent hash of the manifest. It is ConsentHash
-// applied to the permissions union returned by Permissions and to the name and
-// interactive value of every command.
+// applied to the permissions union returned by Permissions and to the name,
+// interactive value and unlimited value of every command. Like ConsentHash, it
+// does not cover output.agentMode, so flipping that value never changes it.
 func (m *Manifest) PermissionsHash() string {
 	return ConsentHash(m.Permissions(), m.ConsentCommands())
 }
 
-// ConsentCommands returns the name and interactive value of every command of
-// the manifest, in the order of the manifest.
+// ConsentCommands returns the name, interactive value and unlimited value of
+// every command of the manifest, in the order of the manifest.
 func (m *Manifest) ConsentCommands() []ConsentCommand {
 	commands := make([]ConsentCommand, 0, len(m.Commands))
 	for _, command := range m.Commands {
-		commands = append(commands, ConsentCommand{Name: command.Name, Interactive: command.Interactive})
+		commands = append(commands, ConsentCommand{Name: command.Name, Interactive: command.Interactive, Unlimited: command.Unlimited()})
 	}
 
 	return commands
@@ -179,7 +189,8 @@ func (m *Manifest) ConsentCommands() []ConsentCommand {
 // commands.
 //
 // The consent document is the permissions, followed by one entry per command
-// holding the command name and its interactive value, sorted by command name so
+// holding the command name, its interactive value and, for a command that may run
+// with no time limit, its unlimited value, sorted by command name so
 // that the order of the commands does not matter. The permissions are hashed as
 // given, so they must already be normalized the way Manifest.Permissions
 // returns them, with every list sorted and free of duplicates. Every list, and
@@ -193,7 +204,12 @@ func (m *Manifest) ConsentCommands() []ConsentCommand {
 //	 "files":[{"path":..,"access":..,"reason":..}],
 //	 "env":[{"name":..,"reason":..}],
 //	 "secrets":[{"path":..,"reason":..}],
-//	 "commands":[{"name":..,"interactive":..}]}
+//	 "commands":[{"name":..,"interactive":..,"unlimited":true}]}
+//
+// The "unlimited" key of a command is written only when the command may run with
+// no time limit, which is a timeout of "none". It is left out otherwise, so the
+// hash of every manifest without such a command, and every approval and record
+// made before the key existed, stays the same.
 //
 // The "secrets" key is written only when at least one command asks for a secret.
 // It is left out otherwise, so the hash of a manifest without secrets, and every
@@ -202,8 +218,18 @@ func (m *Manifest) ConsentCommands() []ConsentCommand {
 // as true or false. Reasons are part of the hash on purpose, so
 // a changed reason produces a new hash and asks the user for consent again. The
 // same goes for flipping the optional value of a scope and the interactive value
-// of any command. Everything else, such as descriptions, flags, timeouts,
-// output settings and the plugin version, is not part of the hash.
+// of any command. Everything else, such as descriptions, flags, output settings
+// and the plugin version, is not part of the hash. Timeouts are not part of it
+// either, except that the value "none" is, as the unlimited value of its command.
+//
+// The output setting agentMode is left out of the hash on purpose, and a change
+// to it must stay that way. The hash records what a plugin can reach: the
+// scopes, hosts, files, environment variables and secrets, and whether a
+// command asks questions or runs without a time limit. The setting only decides
+// whether the plugin may be launched while the CLI is in agent mode, and the
+// user chose that mode for the session. Putting it in the hash would only add
+// a consent prompt for an update that can reach nothing new, and would change
+// the hash of every approval that exists today.
 //
 // The JSON is written by hand rather than by encoding/json. That keeps the hash
 // free of an error path, and keeps it from depending on the encoding rules of
@@ -250,6 +276,10 @@ func ConsentHash(union Permissions, commands []ConsentCommand) string {
 		dst = appendJSONString(dst, command.Name)
 		dst = append(dst, `,"interactive":`...)
 		dst = strconv.AppendBool(dst, command.Interactive)
+
+		if command.Unlimited {
+			dst = append(dst, `,"unlimited":true`...)
+		}
 
 		return append(dst, '}')
 	})

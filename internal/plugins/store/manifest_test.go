@@ -43,6 +43,7 @@ func TestInstall_ChecksTheManifestAgainstTheRecord(t *testing.T) {
 		{"engines the record does not have", changeManifest(func(m map[string]any) { m["engines"] = map[string]any{"auth0-cli": ">=1.0.0"} }), "other engines"},
 		{"another command", changeManifest(func(m map[string]any) { command(m)["name"] = "other" }), "other commands"},
 		{"an interactive command", changeManifest(func(m map[string]any) { command(m)["interactive"] = true }), "interactive values"},
+		{"a command with no time limit", changeManifest(func(m map[string]any) { command(m)["timeout"] = "none" }), "unlimited values"},
 		{"another scope", changeManifest(func(m map[string]any) {
 			command(m)["permissions"] = map[string]any{"scopes": scopeDocuments("read:clients"), "hosts": []any{}, "files": []any{}, "env": []any{}}
 		}), "other permissions"},

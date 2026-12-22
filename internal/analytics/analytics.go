@@ -265,6 +265,7 @@ const otherReason = "other"
 // have. A reason that is not in the set is sent as "other", so free text can
 // never reach an event.
 var pluginReasons = map[string]bool{
+	"credentials_refresh_failed":  true,
 	"plugin_approval_check":       true,
 	"plugin_approvals_damaged":    true,
 	"plugin_changed":              true,
@@ -274,15 +275,25 @@ var pluginReasons = map[string]bool{
 	"plugin_interrupted":          true,
 	"plugin_no_tenant":            true,
 	"plugin_not_approved":         true,
+	"plugin_output_conflict":      true,
 	"plugin_output_unsupported":   true,
 	"plugin_registry_unavailable": true,
 	"plugin_revoked":              true,
+	"plugin_secret_invalid":       true,
 	"plugin_session_unavailable":  true,
 	"plugin_start_failed":         true,
 	"plugin_tenant_mismatch":      true,
 	"plugin_timeout":              true,
 	"plugin_timeout_invalid":      true,
 	"plugin_verification_failed":  true,
+	"session_expired":             true,
+	"stored_token_unavailable":    true,
+}
+
+// IsPluginReason reports whether a reason code is on the allowlist, so that what
+// raises reasons can be checked against it.
+func IsPluginReason(reason string) bool {
+	return pluginReasons[reason]
 }
 
 // pluginErrorReason returns the reason if it is a known plugin reason code, and

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -55,12 +56,12 @@ func (c *Client) fetchMetadata(ctx context.Context, chain rootChain, now time.Ti
 		return verified{}, fmt.Errorf("failed to prepare the registry client: %w", err)
 	}
 
-	fetch := &fetcher{ctx: ctx, client: c, query: base.RawQuery, targetsPrefix: cfg.RemoteTargetsURL + "/"}
+	fetch := &fetcher{client: c, query: base.RawQuery, targetsPrefix: cfg.RemoteTargetsURL + "/"}
 
 	cfg.Fetcher = fetch
 	cfg.LocalMetadataDir = scratchMetadata
 	cfg.LocalTargetsDir = filepath.Join(scratch, "targets")
-	cfg.RootMaxLength = maxMetadataBytes
+	cfg.RootMaxLength = maxRootBytes
 	cfg.TimestampMaxLength = maxMetadataBytes
 	cfg.SnapshotMaxLength = maxMetadataBytes
 	cfg.TargetsMaxLength = maxMetadataBytes
@@ -72,7 +73,7 @@ func (c *Client) fetchMetadata(ctx context.Context, chain rootChain, now time.Ti
 
 	client.UnsafeSetRefTime(now)
 
-	if err := client.Refresh(); err != nil {
+	if err := client.RefreshContext(ctx); err != nil {
 		return verified{}, tufError(client, now, err)
 	}
 
@@ -91,7 +92,7 @@ func (c *Client) fetchMetadata(ctx context.Context, chain rootChain, now time.Ti
 	// signed metadata names.
 	accepted.Index, err = c.readCacheFile(indexFileName, maxIndexBytes)
 	if err != nil || target.VerifyLengthHashes(accepted.Index) != nil {
-		_, accepted.Index, err = client.DownloadTarget(target, "", "")
+		_, accepted.Index, err = client.DownloadTargetContext(ctx, target, "", "")
 		if err != nil {
 			return verified{}, tufError(client, now, err)
 		}
@@ -217,6 +218,10 @@ func tufError(client *updater.Updater, now time.Time, err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, ErrOffline), errors.Is(err, ErrInsecureURL):
 		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		// The updater looks at the context between two downloads, and a deadline
+		// that passed counts as an unreachable registry, like it does in a download.
+		return fmt.Errorf("%w (%w)", ErrOffline, err)
 	case errors.As(err, &expired):
 		return expiryError(client.GetTrustedMetadataSet(), now, err)
 	case errors.As(err, &version):
@@ -247,7 +252,6 @@ func expiryError(trusted trustedmetadata.TrustedMetadata, now time.Time, cause e
 // registry, so the timeout, the https rule, the redirect checks, the proxy
 // settings and the size limits are the ones that every other request has.
 type fetcher struct {
-	ctx    context.Context
 	client *Client
 
 	// Query is the query of the URL of the registry, which goes with every
@@ -261,33 +265,57 @@ type fetcher struct {
 	roots [][]byte
 }
 
-// DownloadFile downloads urlPath, and fails with go-tuf's error for a length
-// mismatch when the body is longer than maxLength or than the limit of this
-// package for what it is, which is the index for a target file and metadata for
-// the rest.
+// DownloadFile is DownloadFileContext without a context, which go-tuf needs for
+// the fetcher interface and does not call when the fetcher takes a context.
 func (f *fetcher) DownloadFile(urlPath string, maxLength int64, _ time.Duration) ([]byte, error) {
-	limit := min(maxLength, maxMetadataBytes)
-	if strings.HasPrefix(urlPath, f.targetsPrefix) {
-		limit = min(maxLength, maxIndexBytes)
-	}
+	return f.DownloadFileContext(context.Background(), urlPath, maxLength)
+}
 
+// DownloadFileContext downloads urlPath, and fails with go-tuf's error for a
+// length mismatch when the body is longer than maxLength or than the limit of
+// this package for what it is, which is the index for a target file, a larger
+// limit for a root, and metadata for the rest.
+//
+// A mirror on S3 or CloudFront answers 403 for a file that does not exist, and
+// go-tuf only takes a 404 for the end of the chain of roots. So for a root, which
+// is where the chain ends, a 403 is passed on as a 404.
+func (f *fetcher) DownloadFileContext(ctx context.Context, urlPath string, maxLength int64) ([]byte, error) {
 	target, err := url.Parse(urlPath)
 	if err != nil {
 		return nil, fmt.Errorf("%q is not a valid URL: %w", urlPath, err)
 	}
 
+	isRoot := strings.HasSuffix(path.Base(target.Path), ".root.json")
+
+	limit := min(maxLength, maxMetadataBytes)
+
+	switch {
+	case strings.HasPrefix(urlPath, f.targetsPrefix):
+		limit = min(maxLength, maxIndexBytes)
+	case isRoot:
+		limit = min(maxLength, maxRootBytes)
+	}
+
 	target.RawQuery = f.query
 
-	data, err := f.client.download(f.ctx, target.String(), limit)
+	data, err := f.client.download(ctx, target.String(), limit)
 	if errors.Is(err, plugins.ErrTooLarge) {
 		return nil, &metadata.ErrDownloadLengthMismatch{Msg: fmt.Sprintf("download failed for %s, the body is larger than the allowed %d bytes", urlPath, limit)}
+	}
+
+	var status *statusError
+
+	if isRoot && errors.As(err, &status) && status.code == http.StatusForbidden {
+		missing := &statusError{status: status.status, code: http.StatusNotFound, url: status.url}
+
+		return nil, fmt.Errorf("%w at %s: %w", ErrOffline, status.url, missing)
 	}
 
 	if err != nil {
 		return nil, err
 	}
 
-	if strings.HasSuffix(path.Base(target.Path), ".root.json") {
+	if isRoot {
 		f.roots = append(f.roots, data)
 	}
 

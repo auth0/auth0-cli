@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -293,12 +296,6 @@ func TestOfferPluginInstall(t *testing.T) {
 				name: "a latest version without a build for this platform",
 				build: func(e *pluginEnv) *registrytest.IndexBuilder {
 					return e.index(e.release("1.0.0"), e.releaseAs(pluginTestID, elsewhere, "1.1.0"))
-				},
-			},
-			{
-				name: "a plugin of another registry",
-				build: func(e *pluginEnv) *registrytest.IndexBuilder {
-					return registrytest.NewIndexBuilder().AddPlugin(registrytest.NewPlugin("acme/checkmate", e.releaseAs("acme/checkmate", e.platform, "1.0.0")))
 				},
 			},
 		}
@@ -665,7 +662,8 @@ func TestPluginRun_UpdateHint(t *testing.T) {
 		var hint pluginHint
 
 		require.NoError(t, json.Unmarshal(data, &hint))
-		assert.WithinDuration(t, time.Now(), hint.Shown, time.Minute)
+		assert.True(t, hint.Shown.IsZero(), "the time of the plugin is saved, not the one for every plugin")
+		assert.WithinDuration(t, time.Now(), hint.Plugins[pluginTestID], time.Minute)
 
 		if runtime.GOOS != "windows" {
 			info, err := os.Stat(hintPath(r))
@@ -721,6 +719,49 @@ func TestPluginRun_UpdateHint(t *testing.T) {
 		data, err := os.ReadFile(hintPath(r))
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), stale, "the time of the new hint is saved")
+	})
+
+	t.Run("the hint of one plugin does not hide the hint of another", func(t *testing.T) {
+		recent := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+		r := newHintEnv(t)
+		writeHint(t, r, `{"plugins":{"auth0/other":"`+recent+`"}}`)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.Contains(t, r.stderr.String(), hintLine)
+
+		data, err := os.ReadFile(hintPath(r))
+		require.NoError(t, err)
+
+		var hint pluginHint
+
+		require.NoError(t, json.Unmarshal(data, &hint))
+		assert.Len(t, hint.Plugins, 2, "the time of the other plugin is kept")
+		assert.Contains(t, hint.Plugins, "auth0/other")
+		assert.Contains(t, hint.Plugins, pluginTestID)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.NotContains(t, r.stderr.String(), hintLine, "its own hint is quiet for a day")
+	})
+
+	t.Run("a hint that the plugin had a day ago is shown again", func(t *testing.T) {
+		stale := time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
+		recent := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+		r := newHintEnv(t)
+		writeHint(t, r, `{"plugins":{"`+pluginTestID+`":"`+stale+`","auth0/over":"`+stale+`","auth0/other":"`+recent+`"}}`)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.Contains(t, r.stderr.String(), hintLine)
+
+		data, err := os.ReadFile(hintPath(r))
+		require.NoError(t, err)
+
+		var hint pluginHint
+
+		require.NoError(t, json.Unmarshal(data, &hint))
+		assert.NotContains(t, hint.Plugins, "auth0/over", "a time that is over is not kept")
+		assert.Contains(t, hint.Plugins, "auth0/other")
 	})
 
 	t.Run("a hint in the future means no hint was shown", func(t *testing.T) {
@@ -878,6 +919,50 @@ func TestPluginHintEnabled(t *testing.T) {
 	}
 }
 
+func TestWritePluginHint_PerPlugin(t *testing.T) {
+	now := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), pluginHintFile)
+
+	writePluginHint(path, "auth0/a", now.Add(-2*time.Hour))
+	writePluginHint(path, "auth0/b", now.Add(-time.Hour))
+
+	hint, ok := readPluginHint(path)
+	require.True(t, ok)
+	assert.Len(t, hint.Plugins, 2)
+
+	a, found := hint.lastShown("auth0/a")
+	require.True(t, found)
+	assert.True(t, now.Add(-2*time.Hour).Equal(a))
+
+	_, found = hint.lastShown("auth0/c")
+	assert.False(t, found, "a plugin that was never hinted has no time")
+
+	// A time that is over is dropped when the next one is written.
+	writePluginHint(path, "auth0/c", now.Add(23*time.Hour))
+
+	hint, ok = readPluginHint(path)
+	require.True(t, ok)
+	assert.ElementsMatch(t, []string{"auth0/b", "auth0/c"}, slices.Collect(maps.Keys(hint.Plugins)))
+
+	// So many plugins that the file would be too big keep the newest one only.
+	crowded := map[string]time.Time{}
+	for n := range 200 {
+		crowded[fmt.Sprintf("auth0/plugin-%03d", n)] = now
+	}
+
+	data, err := json.Marshal(pluginHint{Plugins: crowded})
+	require.NoError(t, err)
+	require.Greater(t, len(data), pluginHintMaxBytes)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	writePluginHint(path, "auth0/last", now)
+
+	hint, ok = readPluginHint(path)
+	require.True(t, ok)
+	require.Len(t, hint.Plugins, 1)
+	assert.True(t, now.Equal(hint.Plugins["auth0/last"]))
+}
+
 func TestReadPluginHint(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, pluginHintFile)
@@ -890,26 +975,47 @@ func TestReadPluginHint(t *testing.T) {
 	t.Run("what the CLI wrote", func(t *testing.T) {
 		shown := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
 
-		writePluginHint(path, shown)
+		writePluginHint(path, pluginTestID, shown)
 
-		got, ok := readPluginHint(path)
+		hint, ok := readPluginHint(path)
 		require.True(t, ok)
+
+		got, found := hint.lastShown(pluginTestID)
+		require.True(t, found)
 		assert.True(t, shown.Equal(got))
+	})
+
+	t.Run("what the earlier versions wrote", func(t *testing.T) {
+		shown := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+		earlier := filepath.Join(t.TempDir(), pluginHintFile)
+
+		require.NoError(t, os.WriteFile(earlier, []byte(`{"shown":"2026-10-01T12:00:00Z"}`), 0o600))
+
+		hint, ok := readPluginHint(earlier)
+		require.True(t, ok)
+
+		for _, id := range []string{pluginTestID, "auth0/other"} {
+			got, found := hint.lastShown(id)
+			require.True(t, found, id)
+			assert.True(t, shown.Equal(got), id)
+		}
 	})
 
 	t.Run("a file that is not what the CLI wrote", func(t *testing.T) {
 		now := time.Now().UTC()
 
 		for name, contents := range map[string]string{
-			"empty":         "",
-			"broken":        "{",
-			"null":          "null",
-			"not an object": "[1]",
-			"not a time":    `{"shown":"yesterday"}`,
-			"zero time":     `{"shown":"0001-01-01T00:00:00Z"}`,
-			"a number":      `{"shown":42}`,
-			"too big":       `{"shown":"` + now.Format(time.RFC3339) + `","padding":"` + strings.Repeat("a", pluginHintMaxBytes) + `"}`,
-			"padded":        `{"shown":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"}` + strings.Repeat(" ", pluginHintMaxBytes),
+			"empty":                            "",
+			"broken":                           "{",
+			"null":                             "null",
+			"not an object":                    "[1]",
+			"not a time":                       `{"shown":"yesterday"}`,
+			"no times":                         `{"plugins":{}}`,
+			"a plugin time that is not a time": `{"plugins":{"auth0/checkmate":"yesterday"}}`,
+			"zero time":                        `{"shown":"0001-01-01T00:00:00Z"}`,
+			"a number":                         `{"shown":42}`,
+			"too big":                          `{"shown":"` + now.Format(time.RFC3339) + `","padding":"` + strings.Repeat("a", pluginHintMaxBytes) + `"}`,
+			"padded":                           `{"shown":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"}` + strings.Repeat(" ", pluginHintMaxBytes),
 		} {
 			t.Run(name, func(t *testing.T) {
 				damaged := filepath.Join(t.TempDir(), pluginHintFile)
@@ -935,7 +1041,7 @@ func TestReadPluginHint(t *testing.T) {
 		}
 
 		target := filepath.Join(dir, "target.json")
-		writePluginHint(target, time.Now())
+		writePluginHint(target, pluginTestID, time.Now())
 
 		link := filepath.Join(dir, "link.json")
 		require.NoError(t, os.Symlink(target, link))
@@ -945,7 +1051,50 @@ func TestReadPluginHint(t *testing.T) {
 	})
 
 	t.Run("writing where there is no directory does nothing", func(t *testing.T) {
-		assert.NotPanics(t, func() { writePluginHint(filepath.Join(dir, "missing", pluginHintFile), time.Now()) })
+		assert.NotPanics(t, func() { writePluginHint(filepath.Join(dir, "missing", pluginHintFile), pluginTestID, time.Now()) })
 		assert.NoDirExists(t, filepath.Join(dir, "missing"))
 	})
+}
+
+func TestCommands_MarksPluginCommandsUnavailable(t *testing.T) {
+	// The variable is set after the environment is made, which clears it, and
+	// before the command is run, because the tree of commands is built then.
+	listed := func(t *testing.T, disabled string) (string, []commandNode) {
+		t.Helper()
+
+		r := newRunEnv(t, fixtureCommands())
+
+		t.Setenv(pluginsDisabledEnv, disabled)
+
+		var nodes []commandNode
+
+		out := captureOutput(t, func() { require.NoError(t, r.exec("commands", "checkmate", "--flat", "--json")) })
+		require.NoError(t, json.Unmarshal([]byte(out), &nodes), out)
+		require.NotEmpty(t, nodes)
+
+		return out, nodes
+	}
+
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{"plugins are turned off", "true", true},
+		{"plugins are on", "false", false},
+		{"the variable is not set", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, nodes := listed(t, tt.value)
+
+			for _, node := range nodes {
+				require.Equal(t, "plugin", node.Source, node.Path)
+				assert.Equal(t, tt.want, node.Unavailable, node.Path)
+			}
+
+			assert.Equal(t, tt.want, strings.Contains(out, `"unavailable": true`), "the field is left out unless it is true")
+		})
+	}
 }

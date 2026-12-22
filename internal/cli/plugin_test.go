@@ -1184,6 +1184,52 @@ func TestNewPluginService(t *testing.T) {
 	}
 }
 
+func TestPluginsDirectoryNeedsAnAbsolutePath(t *testing.T) {
+	// With no home directory the config path is relative to the current directory,
+	// where a checked out repository could have planted a config file and a store.
+	planted := t.TempDir()
+	t.Chdir(planted)
+
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv(approvals.PinsEnv, "")
+	t.Setenv(authModeEnvVar, "")
+
+	dir := filepath.Join(planted, ".config", "auth0")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "plugins"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"registries":[{"name":"auth0","url":"https://mirror.example.com/index.json"}]}`), 0o600))
+
+	t.Run("the service is refused", func(t *testing.T) {
+		c := &cli{}
+
+		svc, err := newPluginService(c)
+
+		require.ErrorIs(t, err, store.ErrRelativeDir)
+		assert.Nil(t, svc)
+		assert.Equal(t, "plugin_store_path", errorReason(err))
+		assert.Empty(t, c.Config.Registries, "the planted config file is not read")
+	})
+
+	t.Run("getPlugins is refused too", func(t *testing.T) {
+		svc, err := (&cli{}).getPlugins()
+
+		require.ErrorIs(t, err, store.ErrRelativeDir)
+		assert.Nil(t, svc)
+	})
+
+	t.Run("the store is not used", func(t *testing.T) {
+		assert.Nil(t, (&cli{}).pluginStore())
+	})
+
+	t.Run("no plugin command is registered", func(t *testing.T) {
+		root := &cobra.Command{Use: "auth0"}
+
+		registerPluginCommands(root, &cli{}, "dev", nil)
+
+		assert.Empty(t, root.Commands())
+	})
+}
+
 func TestGetPlugins(t *testing.T) {
 	t.Run("returns the service that was injected", func(t *testing.T) {
 		injected := &pluginService{}
@@ -3767,4 +3813,55 @@ func TestApprovePluginCmd_Linked(t *testing.T) {
 			assert.Empty(t, e.approvedHashes(pluginTestID), value)
 		}
 	})
+}
+
+func TestPluginCommandViews_CarryTheTimeoutAndGracePeriod(t *testing.T) {
+	record := registry.VersionRecord{
+		Version: "1.0.0",
+		Commands: []plugins.ConsentCommand{
+			{Name: "scan"},
+			{Name: "sync", Unlimited: true},
+		},
+	}
+
+	manifest := &plugins.Manifest{Commands: []plugins.Command{
+		{Name: "scan", Timeout: "30s", GracePeriod: "20s"},
+		{Name: "sync", Timeout: plugins.TimeoutNone, GracePeriod: "45s"},
+	}}
+
+	tests := []struct {
+		name     string
+		verified *store.Verified
+		want     []display.PluginCommand
+	}{
+		{
+			name:     "an installed copy of the shown version has them",
+			verified: &store.Verified{Version: "1.0.0", Manifest: manifest},
+			want: []display.PluginCommand{
+				{Name: "scan", Timeout: "30s", GracePeriod: "20s", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, GracePeriod: "45s", ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+		{
+			name:     "another installed version does not",
+			verified: &store.Verified{Version: "0.9.0", Manifest: manifest},
+			want: []display.PluginCommand{
+				{Name: "scan", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+		{
+			name: "no installed copy has only what the registry knows",
+			want: []display.PluginCommand{
+				{Name: "scan", ExitCodes: []plugins.ExitCode{}},
+				{Name: "sync", Unlimited: true, ExitCodes: []plugins.ExitCode{}},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, pluginCommandViews(record, test.verified))
+		})
+	}
 }

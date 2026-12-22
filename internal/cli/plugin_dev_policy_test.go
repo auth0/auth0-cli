@@ -154,7 +154,7 @@ func TestGeneratePolicyCmd_Rules(t *testing.T) {
 			// An unknown scope is a warning here and a problem there: the policy
 			// has no rule for it, as validate says of any declared scope without one.
 			if len(test.warnings) == 0 {
-				assert.Empty(t, checkDevPolicyFile(build.Dir, &build.Manifest))
+				assert.Empty(t, checkDevPolicyFile(readDevPolicy(build.Dir), &build.Manifest))
 			}
 		})
 	}
@@ -690,26 +690,6 @@ func TestValidatePluginCmd_ScopeRouteWarnings(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("comes after the warnings about placeholder reasons", func(t *testing.T) {
-		e := newDevEnv(t)
-		table, fields := realScopeFixture(t)
-		e.cacheScopeTable(table, fields)
-
-		build := writeDevBuild(t, "1.0.0", fixtureCommands(), stubExecutable)
-		build.declareScopes(t, "read:clients", "read:made_up")
-		build.Manifest.Commands[0].Permissions.Scopes[0].Reason = "Replace this with the reason the plugin needs read:clients."
-		build.save(t)
-
-		require.NoError(t, e.run("plugin", "dev", "validate", build.Dir, "--json-compact"))
-
-		var got display.PluginValidation
-		require.NoError(t, json.Unmarshal(e.stdout.Bytes(), &got), e.stdout.String())
-
-		require.Len(t, got.Warnings, 2)
-		assert.Contains(t, got.Warnings[0], "placeholder reason")
-		assert.Equal(t, warning("read:made_up"), got.Warnings[1])
-	})
 
 	t.Run("a broken copy of the table is no failure", func(t *testing.T) {
 		e := newDevEnv(t)

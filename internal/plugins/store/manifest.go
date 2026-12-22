@@ -44,7 +44,7 @@ func checkManifest(data []byte, p plan) error {
 	case !sameEngines(manifest.Engines, record.Engines):
 		return mismatch("%s has other engines than the registry lists", manifestFileName)
 	case !sameCommands(manifest.Commands, record.Commands):
-		return mismatch("%s has other commands, or other interactive values, than the registry lists", manifestFileName)
+		return mismatch("%s has other commands, other interactive values, or other unlimited values, than the registry lists", manifestFileName)
 	case manifest.PermissionsHash() != record.PermissionsHash:
 		return mismatch("%s asks for other permissions than the registry lists", manifestFileName)
 	}
@@ -67,7 +67,7 @@ func sameEngines(a, b *plugins.Engines) bool {
 }
 
 // sameCommands reports whether the commands of the manifest are those of the
-// record, with the same interactive values.
+// record, with the same interactive and unlimited values.
 func sameCommands(commands []plugins.Command, consent []plugins.ConsentCommand) bool {
 	if len(commands) != len(consent) {
 		return false
@@ -75,7 +75,7 @@ func sameCommands(commands []plugins.Command, consent []plugins.ConsentCommand) 
 
 	for _, command := range commands {
 		found := slices.ContainsFunc(consent, func(c plugins.ConsentCommand) bool {
-			return c.Name == command.Name && c.Interactive == command.Interactive
+			return c.Name == command.Name && c.Interactive == command.Interactive && c.Unlimited == command.Unlimited()
 		})
 		if !found {
 			return false

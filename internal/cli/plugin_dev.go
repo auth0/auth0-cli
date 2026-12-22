@@ -110,7 +110,7 @@ var (
 	pluginCreateScopes = Flag{
 		Name:     "Scopes",
 		LongForm: "scopes",
-		Help:     "Comma-separated Management API scopes that the first command may use.",
+		Help:     "Comma-separated Management API scopes. Both starter commands, the first command and report show, declare all of them.",
 	}
 	pluginCreateFrom = Flag{
 		Name:     "From",
@@ -131,8 +131,17 @@ func requirePluginDevMode() error {
 		return nil
 	}
 
+	return devModeRequired(runtime.GOOS == "windows")
+}
+
+// devModeRequired is the error of a command for plugin authors when dev mode is
+// off. The setting it names is the one for a POSIX shell, or for PowerShell on
+// Windows.
+func devModeRequired(windows bool) error {
+	setting := strings.TrimRight(devModeCommand("", windows), "; ")
+
 	return validationError{
-		err:    fmt.Errorf("the commands for plugin authors are available only in dev mode. Turn it on with: %s=true", pluginDevModeEnv),
+		err:    fmt.Errorf("the commands for plugin authors are available only in dev mode. Turn it on with: %s", setting),
 		reason: "plugin_dev_mode_required",
 	}
 }
@@ -233,13 +242,9 @@ func createPluginCmd(cli *cli) *cobra.Command {
 				}
 			}
 
-			for i := range scopes {
-				scopes[i] = strings.TrimSpace(scopes[i])
-			}
-
 			opts.Lang = scaffold.Lang(lang)
 			opts.Version = version
-			opts.Scopes = scopes
+			opts.Scopes = cleanScopes(scopes)
 			opts.CLIVersion = buildinfo.Version
 
 			// The values that were not given.
@@ -346,10 +351,6 @@ func linkPluginCmd(cli *cli) *cobra.Command {
 
 			if len(problems) > 0 {
 				return linkProblems(filepath.Join(dir, devlink.ManifestName), problems)
-			}
-
-			if !strings.HasPrefix(manifest.ID, registry.DefaultRegistryName+"/") {
-				return linkInvalid(fmt.Errorf("%s names the plugin %s, but the only registry this CLI knows is %q, so the ID must start with %s/", filepath.Join(dir, devlink.ManifestName), manifest.ID, registry.DefaultRegistryName, registry.DefaultRegistryName))
 			}
 
 			// The executable is the one the author gave, or the file named like the
@@ -624,25 +625,32 @@ func validatePluginCmd(cli *cli) *cobra.Command {
 				path = args[0]
 			}
 
-			manifest, problems, err := checkPluginManifest(cmd.Root(), path)
+			// The path is looked at once, and the dev policy is read once for all the
+			// checks that use it.
+			manifestPath, dir, err := locateManifest(path)
 			if err != nil {
 				return validationError{err: err, reason: "plugin_manifest_invalid"}
 			}
 
-			problems = append(problems, checkDevPolicyFile(manifestDir(path), manifest)...)
+			manifest, problems, err := checkManifestFile(cmd.Root(), manifestPath)
+			if err != nil {
+				return validationError{err: err, reason: "plugin_manifest_invalid"}
+			}
+
+			policy := readDevPolicy(dir)
+
+			problems = append(problems, checkDevPolicyFile(policy, manifest)...)
 
 			if manifest != nil {
 				problems = append(problems, secretPathProblems(manifest)...)
 			}
 
-			// A placeholder reason is a warning, not a problem: the manifest is still valid.
 			// The warnings go to stderr, and are also in the result for JSON.
 			warnings := []string{}
 
 			if manifest != nil {
-				warnings = append(warnings, placeholderReasonWarnings(manifest)...)
-				warnings = append(warnings, scopeRouteWarnings(cmd, cli, manifestDir(path), manifest)...)
-				warnings = append(warnings, secretWarnings(manifestDir(path), manifest)...)
+				warnings = append(warnings, scopeRouteWarnings(cmd, cli, policy, manifest)...)
+				warnings = append(warnings, secretWarnings(policy, manifest)...)
 
 				for _, warning := range warnings {
 					cli.renderer.Warnf("%s", warning)
@@ -768,15 +776,38 @@ func manifestDir(path string) string {
 	return path
 }
 
-// checkDevPolicyFile checks the dev-policy.json in the directory of a manifest, if
-// there is one: that it can be used, that it allows every scope the manifest
+// devPolicyState is the dev-policy.json in the directory of a manifest, read and
+// checked once for all the checks of validate. The error is the one of reading it,
+// or of the checks that a link makes, and is nil when the file can be used.
+type devPolicyState struct {
+	file *devpolicy.File
+	err  error
+}
+
+// readDevPolicy reads the dev policy in the directory of a manifest and checks its
+// rules the way a run does.
+func readDevPolicy(dir string) devPolicyState {
+	file, err := devpolicy.Load(devpolicy.PathFor(dir, ""))
+	if err == nil {
+		_, err = file.Index()
+	}
+
+	return devPolicyState{file: file, err: err}
+}
+
+// usable reports whether there is a dev policy that a run can use.
+func (s devPolicyState) usable() bool {
+	return s.err == nil
+}
+
+// checkDevPolicyFile checks the dev policy that was read from the directory of a
+// manifest, if there is one: that it can be used, that it allows every scope the manifest
 // declares, and that each of its rules can be used by a scope the manifest declares.
 // A directory with no dev policy has no problem here, because a plugin that is not
 // meant to be linked needs none. The manifest is nil when it has problems, and then
 // only the file itself is checked.
-func checkDevPolicyFile(dir string, manifest *plugins.Manifest) []display.PluginProblem {
-	file, err := devpolicy.Load(devpolicy.PathFor(dir, ""))
-	if errors.Is(err, devpolicy.ErrMissing) {
+func checkDevPolicyFile(policy devPolicyState, manifest *plugins.Manifest) []display.PluginProblem {
+	if errors.Is(policy.err, devpolicy.ErrMissing) {
 		return nil
 	}
 
@@ -784,17 +815,15 @@ func checkDevPolicyFile(dir string, manifest *plugins.Manifest) []display.Plugin
 		return display.PluginProblem{Path: devpolicy.FileName, Message: message}
 	}
 
-	if err == nil {
-		_, err = file.Index()
-	}
-
-	if err != nil {
-		return []display.PluginProblem{problem(err.Error())}
+	if policy.err != nil {
+		return []display.PluginProblem{problem(policy.err.Error())}
 	}
 
 	if manifest == nil {
 		return nil
 	}
+
+	file := policy.file
 
 	declared := scopeNames(manifest.Permissions().Scopes)
 
@@ -828,11 +857,9 @@ func checkDevPolicyFile(dir string, manifest *plugins.Manifest) []display.Plugin
 // here, against the scope table of the registry index that was downloaded before.
 // Nothing goes to the network, and there is no warning when no copy of the table is
 // available, because then nothing is known about the routes.
-func scopeRouteWarnings(cmd *cobra.Command, cli *cli, dir string, manifest *plugins.Manifest) []string {
-	if file, err := devpolicy.Load(devpolicy.PathFor(dir, "")); err == nil {
-		if _, err := file.Index(); err == nil {
-			return nil
-		}
+func scopeRouteWarnings(cmd *cobra.Command, cli *cli, policy devPolicyState, manifest *plugins.Manifest) []string {
+	if policy.usable() {
+		return nil
 	}
 
 	table, err := cachedScopeTable(cmd, cli)
@@ -880,16 +907,14 @@ func secretPathProblems(manifest *plugins.Manifest) []display.PluginProblem {
 // the scope checks of validate, and a policy path that covers a longer secret path
 // is not seen as covering it. A path that cannot be parsed is a problem, see
 // secretPathProblems, and gets no warning.
-func secretWarnings(dir string, manifest *plugins.Manifest) []string {
+func secretWarnings(policy devPolicyState, manifest *plugins.Manifest) []string {
 	names := slices.Clone(devpolicy.DefaultSecretFields)
 
 	var paths []string
 
-	if file, err := devpolicy.Load(devpolicy.PathFor(dir, "")); err == nil {
-		if _, err := file.Index(); err == nil {
-			names = slices.Concat(names, file.SecretFields.Anywhere)
-			paths = file.SecretFields.Paths
-		}
+	if policy.usable() {
+		names = slices.Concat(names, policy.file.SecretFields.Anywhere)
+		paths = policy.file.SecretFields.Paths
 	}
 
 	var warnings []string
@@ -923,48 +948,38 @@ func secretWarnings(dir string, manifest *plugins.Manifest) []string {
 	return warnings
 }
 
-// placeholderReasonWarnings returns one warning for each scope of the manifest
-// that has the placeholder reason that a new plugin starts with, in the order of
-// the names of the scopes. A scope that is listed more than once is warned about
-// once.
-func placeholderReasonWarnings(manifest *plugins.Manifest) []string {
-	var warnings []string
-
-	seen := map[string]bool{}
-
-	for _, scope := range manifest.Permissions().Scopes {
-		if seen[scope.Name] || !isPlaceholderReason(scope.Name, scope.Reason) {
-			continue
-		}
-
-		seen[scope.Name] = true
-		warnings = append(warnings, fmt.Sprintf("scope %s still has the placeholder reason; replace it with why the plugin needs the scope", plugins.SafeText(scope.Name)))
-	}
-
-	return warnings
-}
-
-// isPlaceholderReason reports whether the reason of a scope is the text that a new
-// plugin starts with, which a person is meant to replace.
-func isPlaceholderReason(name, reason string) bool {
-	return strings.TrimSpace(reason) == "Replace this with the reason the plugin needs "+name+"."
-}
-
 // checkPluginManifest reads the plugin.json at the path, which is a directory
 // that holds it or the file itself, and checks it the way it is checked when a
-// plugin is published, that its ID is safe to use as a path, and that its name is
-// not one of a core command. It returns the problems it found, and an error when
+// plugin is published, that its ID is safe to use as a path and is in the registry
+// this CLI knows, and that its name is not one of a core command. It returns the problems it found, and an error when
 // the file cannot be read at all. The manifest is nil when it has problems.
 func checkPluginManifest(root *cobra.Command, path string) (*plugins.Manifest, []display.PluginProblem, error) {
-	info, err := os.Stat(path)
+	manifestPath, _, err := locateManifest(path)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	if info.IsDir() {
-		path = filepath.Join(path, devlink.ManifestName)
+	return checkManifestFile(root, manifestPath)
+}
+
+// locateManifest returns the plugin.json at the path, which is a directory that
+// holds it or the file itself, and the directory it is in. It fails when the path
+// cannot be read, and it is the only place that asks the file system about the path.
+func locateManifest(path string) (manifestPath, dir string, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
 	}
 
+	if info.IsDir() {
+		return filepath.Join(path, devlink.ManifestName), path, nil
+	}
+
+	return path, filepath.Dir(path), nil
+}
+
+// checkManifestFile is checkPluginManifest for the path of the plugin.json itself.
+func checkManifestFile(root *cobra.Command, path string) (*plugins.Manifest, []display.PluginProblem, error) {
 	manifest, err := devlink.ReadManifest(path)
 	if invalid, ok := errors.AsType[*plugins.ValidationError](err); ok {
 		problems := make([]display.PluginProblem, 0, len(invalid.Errors))
@@ -982,6 +997,13 @@ func checkPluginManifest(root *cobra.Command, path string) (*plugins.Manifest, [
 	// The ID becomes directory names of the store, so a plugin that cannot be
 	// installed because of its ID is refused here too.
 	err = plugins.ValidateID(manifest.ID)
+
+	// The only registry this CLI knows is the default one, so the commands that
+	// read a manifest agree on which IDs they accept.
+	if err == nil && !strings.HasPrefix(manifest.ID, registry.DefaultRegistryName+"/") {
+		err = fmt.Errorf("the ID %s must start with %s/, because the only registry this CLI knows is %q", plugins.SafeText(manifest.ID), registry.DefaultRegistryName, registry.DefaultRegistryName)
+	}
+
 	if err == nil {
 		err = checkPluginNameAvailable(root, manifest.Name())
 	}
@@ -1192,10 +1214,19 @@ func sayCreated(cli *cli, opts scaffold.Options, files []string) error {
 
 	r.Infof("Created %s in %s (%s).", opts.ID, plugins.SafeText(dir), pluralize(len(files), "file", "files"))
 
-	var warnings []string
+	written := slices.Contains(files, devpolicy.FileName)
 
-	if len(opts.Scopes) == 0 {
-		warnings = append(warnings, "The first command declares no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json.")
+	warnings := []string{}
+
+	switch {
+	case len(opts.Scopes) == 0:
+		warnings = append(warnings, "The starter commands declare no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json.")
+	case !slices.Contains(opts.Scopes, pluginCreateDefaultScope):
+		warnings = append(warnings, "The sample commands call /api/v2/clients, which needs "+pluginCreateDefaultScope+", and the scopes do not include it, so that call is denied. Add it under permissions.scopes in plugin.json, or change the sample.")
+	}
+
+	if skipped := opts.SkippedScopes(); len(skipped) > 0 {
+		warnings = append(warnings, skippedScopesWarning(skipped, written))
 	}
 
 	for _, warning := range warnings {
@@ -1208,14 +1239,8 @@ func sayCreated(cli *cli, opts scaffold.Options, files []string) error {
 		r.Detailf("%s", step)
 	}
 
-	written := slices.Contains(files, devpolicy.FileName)
-
 	if written {
 		r.Infof("%s holds the scope rules of the linked build. Edit it when the plugin calls routes the starter does not cover, and run auth0 plugin approve %s again after any change.", devpolicy.FileName, opts.Name)
-	}
-
-	if skipped := opts.SkippedScopes(); len(skipped) > 0 {
-		r.Warnf("%s", skippedScopesWarning(skipped, written))
 	}
 
 	r.Infof("To publish it, push the project to a new GitHub repository: the first push to main releases version %s. Release again with: %s", opts.Version, createReleaseCommand(opts.Lang))
@@ -1226,8 +1251,10 @@ func sayCreated(cli *cli, opts scaffold.Options, files []string) error {
 }
 
 // skippedScopesWarning says which scopes got no starter rule, and what that
-// means for dev validate and the linked build. Written tells whether the project
-// has a dev-policy.json.
+// means. Written tells whether the project has a dev-policy.json: when it has,
+// validate fails for a scope that no rule allows, and when it has not, validate
+// has nothing to check. Either way a linked build is denied the calls that need
+// the scope.
 func skippedScopesWarning(skipped []string, written bool) string {
 	safe := make([]string, 0, len(skipped))
 	for _, scope := range skipped {
@@ -1239,18 +1266,28 @@ func skippedScopesWarning(skipped []string, written bool) string {
 		pronoun = "it"
 	}
 
-	remedy := "until a rule for " + pronoun + " is added to " + devpolicy.FileName
+	reason := "%s got no starter rule, because the CLI writes rules only for the read, create, update and delete scopes of a resource."
+
 	if !written {
-		remedy = "until " + devpolicy.FileName + " is created with a rule for " + pronoun
+		return fmt.Sprintf(reason+" A linked build is denied the calls that need %s until %s is created with a rule for %s.", strings.Join(safe, ", "), pronoun, devpolicy.FileName, pronoun)
 	}
 
-	return fmt.Sprintf("%s got no starter rule, because the CLI writes rules only for the read, create, update and delete scopes of a resource. auth0 plugin dev validate fails %s.", strings.Join(safe, ", "), remedy)
+	return fmt.Sprintf(reason+" Until a rule for %s is added to %s, auth0 plugin dev validate fails and a linked build is denied the calls that need %s.", strings.Join(safe, ", "), pronoun, devpolicy.FileName, pronoun)
 }
 
 // createNextSteps returns the commands to run after the project is created, in
 // order. They are the ones in the README of the project.
 func createNextSteps(opts scaffold.Options) []string {
-	build := "go mod tidy && go build -o " + opts.Name + " ."
+	return createNextStepsFor(opts, runtime.GOOS)
+}
+
+// createNextStepsFor is createNextSteps for the platform with the given GOOS: the
+// Go executable is named like devlink looks for it, with .exe on Windows, and the
+// variable of dev mode is set in the form the shell of the platform needs.
+func createNextStepsFor(opts scaffold.Options, goos string) []string {
+	windows := goos == "windows"
+
+	build := "go mod tidy && go build -o " + executableName(opts.Name, goos) + " ."
 	if opts.Lang == scaffold.LangTypeScript {
 		build = "bun install && bun run build"
 	}
@@ -1261,12 +1298,49 @@ func createNextSteps(opts scaffold.Options) []string {
 	}
 
 	return []string{
-		"cd " + shellWord(opts.Dir),
+		"cd " + quoteWord(opts.Dir, windows),
 		build,
-		pluginDevModeEnv + "=true auth0 plugin dev link",
+		devModeCommand("auth0 plugin dev link", windows),
 		"auth0 plugin approve " + opts.Name,
 		run,
 	}
+}
+
+// executableName returns the file name of the executable of a plugin that go build
+// writes with -o: go uses the name as it is, so on Windows it needs the .exe that
+// devlink looks for.
+func executableName(name, goos string) string {
+	if goos == "windows" {
+		return name + ".exe"
+	}
+
+	return name
+}
+
+// devModeCommand returns a command line that turns dev mode on and then runs the
+// command: a prefix assignment for a POSIX shell, and the env: drive of PowerShell
+// on Windows, where the variable stays set for the session.
+func devModeCommand(command string, windows bool) string {
+	if windows {
+		return "$env:" + pluginDevModeEnv + " = \"true\"; " + command
+	}
+
+	return pluginDevModeEnv + "=true " + command
+}
+
+// cleanScopes returns the scopes of the --scopes flag without the space around
+// them, the empty ones, and the repeats, in the order they were given.
+func cleanScopes(scopes []string) []string {
+	cleaned := make([]string, 0, len(scopes))
+
+	for _, scope := range scopes {
+		scope = strings.TrimSpace(scope)
+		if scope != "" && !slices.Contains(cleaned, scope) {
+			cleaned = append(cleaned, scope)
+		}
+	}
+
+	return cleaned
 }
 
 // createReleaseCommand returns the command of the project that releases a new

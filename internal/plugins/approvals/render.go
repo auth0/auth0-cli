@@ -225,6 +225,19 @@ type entry struct {
 	name   string
 	marker string
 	reason string
+
+	// Whether the name is text of the publisher that has no fixed form, such as a
+	// file path. A word of it that is wider than a line is cut, as one of a
+	// reason is, so that it cannot run past the edge of the screen.
+	freeName bool
+}
+
+// nameSpan returns the span of the name of the entry.
+func (e entry) nameSpan() span {
+	sp := cyanSpan(e.name)
+	sp.free = e.freeName
+
+	return sp
 }
 
 // screen builds a consent screen.
@@ -266,7 +279,7 @@ func (s *screen) item(e entry) {
 		spans = append(spans, faintSpan(e.kind))
 	}
 
-	spans = append(spans, cyanSpan(e.name))
+	spans = append(spans, e.nameSpan())
 	if e.marker != "" {
 		spans = append(spans, faintSpan(e.marker).apart())
 	}
@@ -312,7 +325,7 @@ const changeLabelCells = 7
 // change adds an item of the screen of an update: the kind of change, the kind of
 // item and its name on a line, then the reason indented below.
 func (s *screen) change(label, kind string, e entry, trail string) {
-	spans := []span{faintSpan(kind), cyanSpan(e.name)}
+	spans := []span{faintSpan(kind), e.nameSpan()}
 	if e.marker != "" {
 		spans = append(spans, faintSpan(e.marker).apart())
 	}
@@ -399,9 +412,10 @@ func secretKey(path string) string {
 	}, path)
 }
 
-// secretPathText cleans a secret path for the screen. Unlike freeText it never
-// cuts the path, because the person has to see all of the field they allow, and
-// a manifest already limits a path to 300 characters.
+// secretPathText cleans a secret path or a file path for the screen. Unlike
+// freeText it never cuts the path, because the person has to see all of the field
+// or file they allow, and a manifest already limits a path to 300 characters for
+// a secret and 1024 for a file.
 func secretPathText(path string) string {
 	return strings.Join(strings.Fields(plugins.SafeText(path)), " ")
 }
@@ -576,6 +590,22 @@ func renderFirst(tenant string, req Request, width int) string {
 	}
 
 	s.line("Interactive", interactive)
+
+	// A command that can run with no time limit can hold a session open for days,
+	// so the screen says which ones can.
+	var unlimited []string
+
+	for _, command := range req.NewCommands {
+		if command.Unlimited {
+			unlimited = append(unlimited, command.Name)
+		}
+	}
+
+	if len(unlimited) > 0 {
+		slices.Sort(unlimited)
+		s.line("Time limit", strings.Join(unlimited, ", ")+" can run with no time limit.")
+	}
+
 	s.stability(req)
 	s.footer()
 
@@ -741,12 +771,12 @@ func scopeRows(s *screen, old, current []plugins.ScopePermission, fields map[str
 }
 
 // commandRows adds an item for each command that was added or removed, or whose
-// interactive value changed.
+// interactive or unlimited value changed.
 func commandRows(s *screen, old, current []plugins.ConsentCommand) {
 	added, removed, changed := diffBy(old, current, func(c plugins.ConsentCommand) string { return c.Name })
 
 	for _, command := range added {
-		s.change("Added", "command", entry{name: command.Name, marker: "(" + interactiveText(command.Interactive) + ")"}, "")
+		s.change("Added", "command", entry{name: command.Name, marker: "(" + commandText(command) + ")"}, "")
 	}
 
 	for _, command := range removed {
@@ -754,7 +784,7 @@ func commandRows(s *screen, old, current []plugins.ConsentCommand) {
 	}
 
 	for _, command := range changed {
-		s.change("Changed", "command", entry{name: command.Name}, "is now "+interactiveText(command.Interactive))
+		s.change("Changed", "command", entry{name: command.Name}, "is now "+commandText(command))
 	}
 }
 
@@ -818,8 +848,11 @@ func hostEntry(h plugins.HostPermission) entry {
 	return entry{name: h.Host, reason: freeText(h.Reason)}
 }
 
+// fileEntry returns the entry of a file. The path is never cut, because the
+// person has to see all of the path they allow, and the end of it is what says
+// which file it is. A manifest already limits a path to 1024 characters.
 func fileEntry(f plugins.FilePermission) entry {
-	return entry{name: freeText(f.Path), marker: "(" + string(f.Access) + ")", reason: freeText(f.Reason)}
+	return entry{name: secretPathText(f.Path), marker: "(" + string(f.Access) + ")", reason: freeText(f.Reason), freeName: true}
 }
 
 func envEntry(e plugins.EnvPermission) entry {
@@ -834,6 +867,16 @@ func entriesOf[T any](items []T, toEntry func(T) entry) []entry {
 	}
 
 	return entries
+}
+
+// commandText describes the interactive and unlimited values of a command.
+func commandText(command plugins.ConsentCommand) string {
+	text := interactiveText(command.Interactive)
+	if command.Unlimited {
+		text += ", can run with no time limit"
+	}
+
+	return text
 }
 
 func interactiveText(interactive bool) string {

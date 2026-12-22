@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -243,8 +244,31 @@ type Command struct {
 	ExitCodes   []ExitCode   `json:"exitCodes,omitempty"`
 	Interactive bool         `json:"interactive"`
 	Timeout     string       `json:"timeout,omitempty"`
+	GracePeriod string       `json:"gracePeriod,omitempty"`
 	Output      *Output      `json:"output,omitempty"`
 	Permissions *Permissions `json:"permissions,omitempty"`
+}
+
+// Unlimited reports whether the command declares that it may run with no time
+// limit, which is a timeout of TimeoutNone.
+func (c Command) Unlimited() bool {
+	return c.Timeout == TimeoutNone
+}
+
+// Grace returns how long the plugin of the command gets between the request to
+// stop and the kill: its gracePeriod, or DefaultGracePeriod when it sets none or
+// the value is not a duration. It is not part of the consent hash.
+func (c Command) Grace() time.Duration {
+	if c.GracePeriod == "" {
+		return DefaultGracePeriod
+	}
+
+	grace, err := time.ParseDuration(c.GracePeriod)
+	if err != nil || grace <= 0 {
+		return DefaultGracePeriod
+	}
+
+	return grace
 }
 
 // Flag describes a flag that a plugin command accepts.
@@ -466,8 +490,14 @@ func (m *Manifest) semanticErrors() []string {
 		found.CheckUnique(commandNames, command.Name, commandPath, "name", "command name")
 
 		if command.Timeout != "" {
-			if err := CheckTimeout(command.Timeout); err != nil {
+			if err := CheckCommandTimeout(command.Timeout); err != nil {
 				found.Addf("%s.timeout: %v", commandPath, err)
+			}
+		}
+
+		if command.GracePeriod != "" {
+			if err := CheckGracePeriod(command.GracePeriod); err != nil {
+				found.Addf("%s.gracePeriod: %v", commandPath, err)
 			}
 		}
 
@@ -522,7 +552,31 @@ func (m *Manifest) semanticErrors() []string {
 			secretPaths[strings.ToLower(secret.Path)] = secretPath
 		}
 
+		hostNames := make(map[string]string, len(command.Permissions.Hosts))
+
+		for j, host := range command.Permissions.Hosts {
+			found.CheckUnique(hostNames, host.Host, itemPath(commandPath+".permissions", "hosts", j), "host", "host")
+		}
+
+		filePaths := make(map[string]string, len(command.Permissions.Files))
+
+		for j, file := range command.Permissions.Files {
+			filePath := itemPath(commandPath+".permissions", "files", j)
+			key := string(file.Access) + " " + file.Path
+
+			if first, duplicate := filePaths[key]; duplicate {
+				found.Addf("%s.path: duplicate file path %q with access %q, already used by %s", filePath, file.Path, file.Access, first)
+				continue
+			}
+
+			filePaths[key] = filePath
+		}
+
+		envNames := make(map[string]string, len(command.Permissions.Env))
+
 		for j, env := range command.Permissions.Env {
+			found.CheckUnique(envNames, env.Name, itemPath(commandPath+".permissions", "env", j), "name", "environment variable name")
+
 			reserved := slices.ContainsFunc(reservedEnvPrefixes, func(prefix string) bool {
 				return strings.HasPrefix(strings.ToUpper(env.Name), prefix)
 			})
@@ -618,6 +672,21 @@ func flagValueKey(flagType FlagType, value string) (string, bool) {
 	return "", false
 }
 
+// enumHasValue reports whether value is one of the enum values of the flag. An
+// int or float value is compared by its number, so the default "1.0" matches the
+// enum value "1" of a float flag. Any other value is compared as text.
+func enumHasValue(flag Flag, value string) bool {
+	if key, numeric := flagValueKey(flag.Type, value); numeric {
+		return slices.ContainsFunc(flag.Enum, func(candidate string) bool {
+			candidateKey, ok := flagValueKey(flag.Type, candidate)
+
+			return ok && candidateKey == key
+		})
+	}
+
+	return slices.Contains(flag.Enum, value)
+}
+
 // checkFlagMetadata adds a problem for every default, enum or required value of
 // the flag at path that does not fit the flag type or contradicts another one.
 func (p *ProblemList) checkFlagMetadata(path string, flag Flag) {
@@ -674,7 +743,7 @@ func (p *ProblemList) checkFlagMetadata(path string, flag Flag) {
 		firstWithValue[key] = i
 	}
 
-	if flag.Default != "" && len(flag.Enum) > 0 && !slices.Contains(flag.Enum, flag.Default) {
+	if flag.Default != "" && len(flag.Enum) > 0 && !enumHasValue(flag, flag.Default) {
 		p.Addf("%s.default: %q is not one of the enum values, add it to the enum or choose one of the listed values", path, flag.Default)
 	}
 }
