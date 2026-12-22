@@ -74,3 +74,17 @@ func TestOrganizationPickerOptionsForGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestAudiencePickerOptionsPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	apiAPI := mock.NewMockResourceServerAPI(ctrl)
+	expectResourceServerPages(apiAPI)
+
+	cli := &cli{api: &auth0.API{ResourceServer: apiAPI}}
+	client := &management.Client{AppType: auth0.String("regular_web")}
+
+	options, err := cli.audiencePickerOptions(client)(context.Background())
+
+	assert.NoError(t, err)
+	assert.Len(t, options, 2)
+}

@@ -462,12 +462,12 @@ func (c *cli) audiencePickerOptions(client *management.Client) func(ctx context.
 				})
 			}
 		default:
-			resourceServerList, err := c.api.ResourceServer.List(ctx, management.PerPage(100))
+			resourceServers, err := c.listAllAPIs(ctx)
 			if err != nil {
 				return nil, err
 			}
 
-			for _, resourceServer := range resourceServerList.ResourceServers {
+			for _, resourceServer := range resourceServers {
 				label := fmt.Sprintf(
 					"%s %s",
 					resourceServer.GetName(),
