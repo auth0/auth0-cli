@@ -470,14 +470,23 @@ func extractExtras(v View) []string {
 
 func truncate(str string, maxLen int) string {
 	str = strings.Trim(str, " ")
+	runes := []rune(str)
 
-	if len(str) < maxLen {
-		missing := maxLen - len([]rune(str))
+	if len(runes) < maxLen {
+		missing := maxLen - len(runes)
 
 		return str + strings.Repeat(" ", missing)
 	}
 
-	return str[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
+}
+
+func truncateRunes(s string, maxLen, keep int) string {
+	runes := []rune(s)
+	if len(runes) > maxLen {
+		return string(runes[:keep]) + "..."
+	}
+	return s
 }
 
 func indent(text, indent string) string {

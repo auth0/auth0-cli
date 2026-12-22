@@ -361,9 +361,7 @@ func (r *Renderer) RenderDeliveryAttempts(attempts []*management.DeliveryAttempt
 		if a.ErrorMessage != nil {
 			errorMessage = *a.ErrorMessage
 		}
-		if len(errorMessage) > 60 {
-			errorMessage = errorMessage[:60] + "..."
-		}
+		errorMessage = truncateRunes(errorMessage, 60, 60)
 
 		view := &deliveryAttemptView{
 			Index:     i + 1,

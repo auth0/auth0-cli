@@ -26,10 +26,7 @@ func (v *segmentView) AsTableHeader() []string {
 }
 
 func (v *segmentView) AsTableRow() []string {
-	rules := v.Rules
-	if len(rules) > 50 {
-		rules = rules[:47] + "..."
-	}
+	rules := truncateRunes(v.Rules, 50, 47)
 	return []string{ansi.Faint(v.ID), v.Name, v.Type, v.Status, rules, v.UpdatedAt}
 }
 
