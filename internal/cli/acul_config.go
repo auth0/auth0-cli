@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -191,14 +192,17 @@ type aculConfigInput struct {
 	filePath   string
 }
 
-// ensureConfigFilePath sets a default config file path if none is provided and creates the config directory.
+// ensureConfigFilePath sets a default config file path if none is provided and creates its parent directory.
 func ensureConfigFilePath(input *aculConfigInput, cli *cli) error {
 	if input.filePath == "" {
 		input.filePath = fmt.Sprintf("acul_config/%s.json", input.screenName)
 		cli.renderer.Warnf("No configuration file path specified. Defaulting to '%s'.", ansi.Green(input.filePath))
 	}
-	if err := os.MkdirAll("acul_config", 0755); err != nil {
-		return fmt.Errorf("could not create config directory: %w", err)
+	dir := filepath.Dir(input.filePath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("could not create config directory: %w", err)
+		}
 	}
 	return nil
 }
