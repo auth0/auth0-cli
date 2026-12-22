@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+# [v1.42.0](https://github.com/auth0/auth0-cli/tree/v1.42.0) (December 22, 2026)
+
+[Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.41.0...v1.42.0)
+
+### Added
+- Add `auth0 mcp init` and `auth0 mcp verify` commands to configure an Auth0 tenant for MCP servers and check that the tenant matches an MCP config [#1825]
+- Add `node26` to the supported runtimes in `auth0 actions create` and `auth0 actions update` help [#1820]
+
+### Changed
+- Widen the Auth0 Terraform provider version constraint in `auth0 terraform generate` output to `>= 1.0.0, < 2.0.0` [#1820]
+
+### Fixed
+- Fix `auth0 orgs roles members list` not requiring a role when the organization ID is passed as an argument and `--role-id` is omitted [#1803]
+- Fix `auth0 logs tail` skipping the first new log when it starts with no matching logs [#1802]
+- Fix the `auth0 users search` `--query` example and docs link [#1806]
+- Fix interactive prompts launching an editor when stdin or stdout is not a terminal; the command now returns an error instead [#1816]
+
 # [v1.41.0](https://github.com/auth0/auth0-cli/tree/v1.41.0) (December 9, 2026)
 
 [Full Changelog](https://github.com/auth0/auth0-cli/compare/v1.40.0...v1.41.0)
@@ -916,10 +933,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `auth0 tenants add` command in favor of `auth0 login` [#546]
 - Updating of action triggers which inevitably results in error [#597]
 
-[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.40.0...HEAD
+[unreleased]: https://github.com/auth0/auth0-cli/compare/v1.42.0...HEAD
+[#1825]: https://github.com/auth0/auth0-cli/pull/1825
+[#1820]: https://github.com/auth0/auth0-cli/pull/1820
+[#1816]: https://github.com/auth0/auth0-cli/pull/1816
+[#1806]: https://github.com/auth0/auth0-cli/pull/1806
+[#1804]: https://github.com/auth0/auth0-cli/pull/1804
+[#1803]: https://github.com/auth0/auth0-cli/pull/1803
+[#1802]: https://github.com/auth0/auth0-cli/pull/1802
+[#1799]: https://github.com/auth0/auth0-cli/pull/1799
+[#1794]: https://github.com/auth0/auth0-cli/pull/1794
+[#1784]: https://github.com/auth0/auth0-cli/pull/1784
 [#1778]: https://github.com/auth0/auth0-cli/pull/1778
 [#1777]: https://github.com/auth0/auth0-cli/pull/1777
 [#1775]: https://github.com/auth0/auth0-cli/pull/1775
+[#1774]: https://github.com/auth0/auth0-cli/pull/1774
 [#1761]: https://github.com/auth0/auth0-cli/pull/1761
 [#1760]: https://github.com/auth0/auth0-cli/pull/1760
 [#1724]: https://github.com/auth0/auth0-cli/pull/1724
@@ -1025,6 +1053,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#1398]: https://github.com/auth0/auth0-cli/pull/1398
 [#1391]: https://github.com/auth0/auth0-cli/pull/1391
 [#1388]: https://github.com/auth0/auth0-cli/pull/1388
+[#1366]: https://github.com/auth0/auth0-cli/pull/1366
+[#1362]: https://github.com/auth0/auth0-cli/pull/1362
+[#1361]: https://github.com/auth0/auth0-cli/pull/1361
+[#1358]: https://github.com/auth0/auth0-cli/pull/1358
+[#1352]: https://github.com/auth0/auth0-cli/pull/1352
+[#1351]: https://github.com/auth0/auth0-cli/pull/1351
+[#1315]: https://github.com/auth0/auth0-cli/pull/1315
+[#1314]: https://github.com/auth0/auth0-cli/pull/1314
 [#1312]: https://github.com/auth0/auth0-cli/pull/1312
 [#1372]: https://github.com/auth0/auth0-cli/pull/1372
 [#1365]: https://github.com/auth0/auth0-cli/pull/1365
@@ -1044,6 +1080,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#1258]: https://github.com/auth0/auth0-cli/issues/1258
 [#1254]: https://github.com/auth0/auth0-cli/issues/1254
 [1247]: https://github.com/auth0/auth0-cli/issues/1247
+[#1247]: https://github.com/auth0/auth0-cli/pull/1247
 [#1245]: https://github.com/auth0/auth0-cli/issues/1245
 [#1240]: https://github.com/auth0/auth0-cli/issues/1240
 [#1237]: https://github.com/auth0/auth0-cli/issues/1237
