@@ -730,7 +730,7 @@ func (f *roleResourceFetcher) FetchData(ctx context.Context) (importDataList, er
 
 			rolePerms, err := f.api.Role.Permissions(ctx, role.GetID())
 			if err != nil {
-				return data, nil
+				return nil, err
 			}
 			if len(rolePerms.Permissions) > 0 {
 				// `permissions` block a required field for TF Provider; cannot have empty permissions.
