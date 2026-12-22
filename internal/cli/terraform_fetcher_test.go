@@ -2338,6 +2338,36 @@ func TestRoleResourceFetcher_FetchData(t *testing.T) {
 		_, err := fetcher.FetchData(context.Background())
 		assert.EqualError(t, err, "failed to list roles")
 	})
+
+	t.Run("it returns an error if fetching role permissions fails", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		roleAPI := mock.NewMockRoleAPI(ctrl)
+		roleAPI.EXPECT().
+			List(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&management.RoleList{
+				Roles: []*management.Role{
+					{
+						ID:   auth0.String("rol_1"),
+						Name: auth0.String("Role 1"),
+					},
+				},
+			}, nil)
+		roleAPI.EXPECT().
+			Permissions(gomock.Any(), "rol_1").
+			Return(nil, fmt.Errorf("failed to fetch role permissions"))
+
+		fetcher := roleResourceFetcher{
+			api: &auth0.API{
+				Role: roleAPI,
+			},
+		}
+
+		data, err := fetcher.FetchData(context.Background())
+		assert.EqualError(t, err, "failed to fetch role permissions")
+		assert.Nil(t, data)
+	})
 }
 
 func TestSelfServiceProfileFetcher(t *testing.T) {
