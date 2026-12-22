@@ -55,6 +55,8 @@ auth0 plugin dev create checkmate --lang go --author "Platform team" --bugs http
  ▸    To publish it, push the project to a new GitHub repository: the first push to main releases version 0.1.0. Release again with: make release BUMP=minor
 ```
 
+On Windows, the executable is `checkmate.exe`, so build with `go build -o checkmate.exe .`, and set dev mode in PowerShell with `$env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`, or in cmd with `set AUTH0_CLI_PLUGIN_DEV_MODE=true`. The `AUTH0_CLI_PLUGIN_DEV_MODE=true` prefix in the commands above is the form for macOS and Linux.
+
 The last line is the CLI's own output. A GitHub release alone does not make the plugin installable, because the registry catalog also has to list it, as a separate step. See [Releasing a plugin](releasing.md).
 
 The path in the first line is an example, and it is the absolute path of the directory. The `cd` line shows the directory as you gave it with `--dir`, or the name of the plugin when you gave none. For a TypeScript project, pass `--lang ts`. The next steps then start with `bun install && bun run build`, and the release command is `bun run release minor`.
@@ -97,14 +99,14 @@ Windows keeps some names for devices. A name such as `con`, `prn`, `aux`, `nul`,
 | `--command-description` | the plugin description | What the first command does. |
 | `--dir` | `./<name>` | Where to write the project. The directory must not exist or must be empty, and its parent must exist. |
 | `--license` | `UNLICENSED` | Written into the files of the project. No `LICENSE` file is created. |
-| `--scopes` | `read:clients` | Comma-separated Management API scopes for the first command. Pass `--scopes ""` for none. Each scope gets a reason in `plugin.json` that says what the scope allows, which you should change to say what your plugin really does with it. The starter `dev-policy.json` is derived from the scopes, see [The dev policy](#the-dev-policy). A scope that is not `read`, `create`, `update` or `delete` followed by a lowercase resource, such as `blacklist:tokens`, gets no starter rule. |
+| `--scopes` | `read:clients` | Comma-separated Management API scopes. Every scope goes on both starter commands, the first command and `report show`. Pass `--scopes ""` for none. Empty and repeated entries are dropped. Each scope gets a generic reason in `plugin.json`, such as `Reads clients through the Management API for the example commands.`, which you should change to say what your plugin really does with it. The starter `dev-policy.json` is derived from the scopes, see [The dev policy](#the-dev-policy). A scope that is not `read`, `create`, `update` or `delete` followed by a lowercase resource, such as `blacklist:tokens`, gets no starter rule. |
 | `--from` | the starter projects in the CLI | A directory of your own starter projects, laid out like the built-in ones. See below. |
 | `--json`, `--json-compact` | off | Print the directory, the files, the ID, the language and any warnings as JSON. |
 
-With no scopes, `create` still writes the project and warns you that the sample call will be denied:
+With no scopes, `create` still writes the project and warns you that the sample call will be denied. If you pass scopes that do not include `read:clients`, it warns about the sample call to `/api/v2/clients` in the same way, and that warning is also in the `warnings` list of the `--json` result:
 
 ```text
- ▸    The first command declares no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json.
+ ▸    The starter commands declare no scopes, so the Management API call of the sample is denied. Add the scopes it needs under permissions.scopes in plugin.json.
 ```
 
 When the CLI that runs `create` has a version, the manifest also gets `engines.auth0-cli`, set to `>=` followed by the `MAJOR.MINOR.PATCH` of that CLI. A development build writes no `engines` block. See [Engines](#engines).
@@ -298,6 +300,8 @@ go mod tidy
 go build -o checkmate .
 ```
 
+On Windows, build with `go build -o checkmate.exe .` instead, so the executable is `checkmate.exe`.
+
 `go mod tidy` also writes `go.sum`. For TypeScript:
 
 ```sh
@@ -326,7 +330,7 @@ auth0 plugin dev link
 auth0 plugin dev link ./checkmate --bin ./checkmate/dist/checkmate
 ```
 
-`link` runs the same manifest checks as `plugin dev validate`, and it refuses a manifest with a problem with the reason `plugin_link_invalid`. It also refuses a missing executable, and a dev policy that cannot be used, which includes a `--policy` file that exists but is not valid. The dev policy is explained [below](#the-dev-policy).
+`link` runs the same manifest checks as `plugin dev validate`, and it refuses a manifest with a problem with the reason `plugin_link_invalid`. The ID must start with `auth0/`, and an ID for another registry is refused with the message `the ID <id> must start with auth0/, because the only registry this CLI knows is "auth0"`. The other commands that read a manifest, `validate`, `record` and `policy generate`, refuse such an ID with the same message. It also refuses a missing executable, and a dev policy that cannot be used, which includes a `--policy` file that exists but is not valid. The dev policy is explained [below](#the-dev-policy).
 
 The link is stored in `dev-links.json` in the plugins directory, which is listed in the [paths](reference.md#paths). The CLI reads `plugin.json` and the executable again on every run, so after a change you only rebuild. You link once. Linking the same plugin again replaces the link, and `auth0 plugin dev unlink checkmate` removes it and prints `Unlinked auth0/checkmate.`. The build itself is never touched.
 
@@ -352,7 +356,7 @@ An installed plugin is checked against the scope table in the signed registry in
 | `update:X` | `PATCH /api/v2/X/{id}` |
 | `delete:X` | `DELETE /api/v2/X/{id}` |
 
-An underscore in `X` becomes a hyphen in the path. A scope that does not have the form of a verb and a lowercase resource, for example `blacklist:tokens`, gets no rule. `plugin dev create` warns about such scopes, and `plugin dev validate` fails until you add a rule for each of them by hand. When none of the scopes is recognized, no `dev-policy.json` is written. Edit the file for routes that the starter does not cover, such as Management API routes that are not in the scope table yet. This example adds a route that starts a bulk import and one that reads the job. The scope names in it are illustrative, so use the scopes that your tenant needs:
+An underscore in `X` becomes a hyphen in the path. A scope that does not have the form of a verb and a lowercase resource, for example `blacklist:tokens`, gets no rule. `plugin dev create` warns about such scopes. When the project gets a `dev-policy.json`, `plugin dev validate` fails for a scope that has no rule in it. When it gets none, `validate` has nothing to check. Either way, a linked build is denied the calls that need the scope until a rule for it is added to `dev-policy.json`. When none of the scopes is recognized, no `dev-policy.json` is written. Edit the file for routes that the starter does not cover, such as Management API routes that are not in the scope table yet. This example adds a route that starts a bulk import and one that reads the job. The scope names in it are illustrative, so use the scopes that your tenant needs:
 
 ```json
 {
@@ -368,7 +372,7 @@ An underscore in `X` becomes a hyphen in the path. A scope that does not have th
 
 - `rules` uses the same `method`, `path` and `anyOf` as the registry scope table. A rule can also have `fieldScopes`, a list of scopes that allow the call because they show more fields of the answer. A call is allowed when the command declared at least one scope of `anyOf` or of that rule's `fieldScopes`. A field scope of another rule does not count. A `{param}` segment in the path matches any one segment. A call that no rule matches is denied. The file needs at least one rule.
 - `secretFields` is optional. It adds fields that the proxy removes from every response, on top of the built-in names: `client_secret`, `signing_keys`, `encryption_key` and `private_key`. The built-in names cannot be removed. It is either a list of names, as in the example, or an object with `anywhere` and `paths`, see [Secret fields by path](#secret-fields-by-path).
-- The file is read strictly. Field names are case-sensitive, and an unknown key, a repeated key, an empty or `null` `secretFields`, a `secretFields` object with a key other than `anywhere` and `paths`, more than one JSON document, a file that is not a regular file, or a file over 1 MiB is refused.
+- The file is read strictly. Field names are case-sensitive, and an unknown key, a repeated key, a `secretFields` that is `null` or lists nothing, or that has an empty `anywhere` or `paths` list, with a message to leave the key out, a `secretFields` object with a key other than `anywhere` and `paths`, more than one JSON document, a file that is not a regular file, or a file over 1 MiB is refused.
 - There is no default. A linked plugin with no dev policy does not run, and a file that cannot be used stops the run too. When the link was made with `--policy <file>`, that file is meant instead of `dev-policy.json`.
 
 #### Secret fields by path
@@ -434,7 +438,7 @@ The command needs a copy of the registry index that your CLI has already downloa
 
 Until the registry root is in the CLI, see [Status](index.md#status), write the file by hand or use the starter file from `plugin dev create`. These are the other things to know:
 
-- The file is written with the same content for the same input, and it is readable only by you.
+- The file is written with the same content for the same input, and it is readable only by you. `plugin dev create` writes its starter `dev-policy.json` the same way.
 - The command does not replace a `dev-policy.json` that exists, unless you pass `--force`. Without it, the command fails with the reason `plugin_policy_exists`. A change to the file needs a new `plugin approve`.
 - A declared scope that allows no call in the scope table gets a warning, such as `scope read:foo allows no route in the scope table or the dev policy`. When no declared scope allows a call, nothing is written.
 - `--json` and `--json-compact` print the path, the number of rules and the warnings.
@@ -454,7 +458,7 @@ A plugin runs on a tenant only after a person approves its permissions there. Ap
 auth0 plugin approve checkmate --tenant example.us.auth0.com
 ```
 
-The screen shows what the plugin asks for, and your answer is saved for that tenant. Each scope has a line of its own, with the reason that the manifest gives for it indented below. The screen wraps at the width of your terminal:
+The screen shows what the plugin asks for, and your answer is saved for that tenant. Each scope has a line of its own, with the reason that the manifest gives for it indented below. The screen wraps at the width of your terminal, and a file path is shown in full, up to the 1024 characters that the manifest allows, instead of being cut short:
 
 ```text
  ▸    auth0/checkmate 0.1.0  A plugin for the Auth0 CLI
@@ -580,7 +584,7 @@ The sections below describe what the CLI does between your command line and your
 
 ### Arguments
 
-The CLI removes its own flags from the arguments wherever they appear: `--tenant`, `--debug`, `--no-input`, `--no-color`, `--agent-mode`, `--json`, `--json-compact`, `--csv` and `--help`. Everything else reaches your plugin exactly as typed, in the original order, and the CLI does not check it. Everything after a bare `--` goes to your plugin untouched, including a later `--tenant`.
+The CLI removes its own flags from the arguments wherever they appear: `--agent-mode`, `--debug`, `--no-color`, `--no-input` and `--tenant`, then `--json`, `--json-compact`, `--csv` and `--help`. Everything else reaches your plugin exactly as typed, in the original order, and the CLI does not check it. Everything after a bare `--` goes to your plugin untouched, including a later `--tenant`.
 
 A manifest cannot declare a flag with one of those names, and it cannot use `-h` as a shorthand. `plugin dev validate` reports both.
 
@@ -704,9 +708,9 @@ The starter projects print `error: the CLI blocked this call.`, then the message
         GET /api/v2/hooks: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead."
 ```
 
-Each refused call shows the method, the path, the status, the error code and the message of Auth0, when the body has them. The [reference](reference.md#proxy-error-codes) lists every error code that the proxy returns.
+Each refused call shows the method, the path, the status, the error code and the message of Auth0, when the body has them. A call that the proxy rejected for another reason, such as a wrong `Host` header, has its own part of the summary, which says that it was rejected by the proxy and not a scope problem. The [reference](reference.md#proxy-error-codes) lists every error code that the proxy returns.
 
-If the session is a user login, the proxy cannot renew an expired token without the user. Your plugin then gets the error code `session_expired`. A session made with client credentials is renewed for you, up to three times in one run, or at most once a minute for a command with `timeout` set to `none`.
+If the session is a user login, the proxy cannot renew an expired token without the user. Your plugin then gets the error code `session_expired`. A session made with client credentials is renewed for you, up to three times in one run, or at most once a minute for a command with `timeout` set to `none`. Before a run, the CLI also warns when a user login ends before the command's timeout, or always for `timeout` set to `none`. The run goes on. In agent mode the warning is not printed by itself, but it is added to the error of a run that fails. See [Session limits](contract.md#session-limits) for what the plugin should do when the session ends.
 
 ### Denied calls
 
@@ -714,7 +718,7 @@ In JSON and agent mode, a failed run lists the same calls in `details.deniedCall
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, and `refused` for any other 401 or 403 answer of Auth0. |
+| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, `refused` for any other 401 or 403 answer of Auth0, and `rejected` for a call that the proxy rejected for another reason, such as a wrong `Host` header or a path that is not canonical. |
 | `method`, `path` | The call. |
 | `scope` | The scope that would have allowed the call, for `scope` entries when it is known. |
 | `status`, `errorCode`, `message` | What Auth0 answered, for a call that it refused. Not set for a call that the proxy denied. |
@@ -957,7 +961,6 @@ On failure the process exits with 1, and the error carries the reason `plugin_ma
 
 A warning does not make the manifest invalid, and the exit code stays 0. Warnings go to stderr, and with `--json` they are also in the `warnings` list of the result.
 
-- A scope that still has the placeholder reason `Replace this with the reason the plugin needs <scope>.` is reported once, as `scope <scope> still has the placeholder reason; replace it with why the plugin needs the scope`. The person who approves the plugin reads the reason, so replace it.
 - A declared scope that allows no route is reported as `scope <scope> allows no route in the scope table or the dev policy`. The check runs only when the directory has no usable dev policy and your CLI has a copy of the scope table that it downloaded before. Nothing goes to the network for it, and there is no warning when there is no copy.
 - A command that declares `permissions.secrets` gets one warning for the command, `<command>: permissions.secrets is experimental. The plugin catalog reviews or refuses plugins that ask to keep secret fields.`
 - A secret path that the secret fields that apply would not remove gets a warning, because keeping it has no effect: `commands[0].permissions.secrets[1].path: $.foo.bar is not removed by the secret fields that apply, so keeping it has no effect. The registry may remove other fields than the dev policy.` The fields that apply are the built-in names and those of the `dev-policy.json` next to `plugin.json`. The registry may remove other fields, so this is advice.

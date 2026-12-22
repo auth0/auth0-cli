@@ -222,7 +222,7 @@ func TestFirstApprovalScreen(t *testing.T) {
 				"\nInteractive  no\n" + firstFooter,
 		},
 		{
-			name: "a reason and a file path are cut after 200 runes, which are not bytes",
+			name: "a reason is cut after 200 runes, which are not bytes, and a file path is not cut",
 			request: func(r approvals.Request) approvals.Request {
 				r.New = plugins.Permissions{
 					Hosts: []plugins.HostPermission{{Host: "a.io", Reason: strings.Repeat("é", 201)}},
@@ -234,7 +234,7 @@ func TestFirstApprovalScreen(t *testing.T) {
 			want: firstHeader +
 				"Auth0 API scopes  none\n" +
 				"\nHosts\n" + item("a.io", "", strings.Repeat("é", 200)+"…") +
-				"\nFiles\n" + item("$CWD/"+strings.Repeat("y", 195)+"…", "(read)", strings.Repeat("é", 200)) +
+				"\nFiles\n" + item("$CWD/"+strings.Repeat("y", 300), "(read)", strings.Repeat("é", 200)) +
 				"\nInteractive  no\n" + firstFooter,
 		},
 		{

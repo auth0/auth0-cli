@@ -30,11 +30,48 @@ const (
 	maxRedirects = 10
 
 	// The timeouts that apply before the body of a download arrives. The body
-	// itself has no timeout of its own, because artifacts are big and the caller
-	// can cancel the context.
+	// itself has no limit on how long it takes, because artifacts are big and the
+	// caller can cancel the context, but it must not stall, see idleTimeout.
 	connectTimeout = 30 * time.Second
 	headerTimeout  = 60 * time.Second
 )
+
+// idleTimeout is how long a read of the body of a download may wait for data
+// before the download fails. A connection that stalls would otherwise keep the
+// store lock for as long as the caller lets it. It is a variable so that tests
+// can shorten it.
+var idleTimeout = 60 * time.Second
+
+// errStalled is the cause that ends a download whose body stopped arriving.
+var errStalled = errors.New("the server stopped sending data")
+
+// idleReader reads a body and ends the request when a read waits for longer than
+// the timeout, because a read that is blocked cannot be given a deadline
+// otherwise. The timer only runs while a read waits, so the time that the caller
+// needs to write what it read does not count.
+type idleReader struct {
+	body    io.Reader
+	timer   *time.Timer
+	timeout time.Duration
+}
+
+// newIdleReader returns a reader of the body that calls cancel with errStalled
+// when a read waits for data for longer than the timeout. The caller stops it
+// when it is done.
+func newIdleReader(body io.Reader, timeout time.Duration, cancel context.CancelCauseFunc) *idleReader {
+	timer := time.AfterFunc(timeout, func() { cancel(errStalled) })
+	timer.Stop()
+
+	return &idleReader{body: body, timer: timer, timeout: timeout}
+}
+
+// Read reads from the body, and gives it the timeout to deliver something.
+func (r *idleReader) Read(p []byte) (int, error) {
+	r.timer.Reset(r.timeout)
+	defer r.timer.Stop()
+
+	return r.body.Read(p)
+}
 
 // checkDownloadURL reports an error that wraps ErrDownloadHost unless raw is an
 // https URL, without credentials and on the standard port, on a download host.
@@ -106,7 +143,11 @@ func (s *Store) download(ctx context.Context, artifact registry.Artifact, dest s
 		return nil, err
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, artifact.URL, nil)
+	// The request is cancelled with a cause when the body stalls.
+	requestCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, artifact.URL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare the download of %s: %w", artifact.URL, err)
 	}
@@ -153,8 +194,14 @@ func (s *Store) download(ctx context.Context, artifact registry.Artifact, dest s
 
 	hasher := sha256.New()
 
-	written, err := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(response.Body, artifact.Size+1))
+	body := newIdleReader(response.Body, idleTimeout, cancel)
+
+	written, err := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(body, artifact.Size+1))
 	if err != nil {
+		if errors.Is(context.Cause(requestCtx), errStalled) {
+			err = fmt.Errorf("%w for %s", errStalled, idleTimeout)
+		}
+
 		return nil, fmt.Errorf("%w (%s: %w)", ErrDownloadFailed, artifact.URL, err)
 	}
 

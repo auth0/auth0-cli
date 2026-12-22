@@ -17,10 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -117,19 +115,23 @@ func (s SecretFields) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads a list of names or an object with anywhere and paths. An
-// object with a field that is not one of those is refused.
+// object with a field that is not one of those, or that is written in another
+// case, is refused. So is a value that lists nothing, because writing the fields
+// back would leave it out.
 func (s *SecretFields) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 
 	switch {
 	case bytes.Equal(trimmed, []byte("null")):
-		// Like any JSON null, this leaves the value as it is. Load refuses a null
-		// where a value that is not empty was written back.
-		return nil
+		return errors.New("secretFields: it is null, leave it out instead")
 	case len(trimmed) > 0 && trimmed[0] == '[':
 		var names []string
 		if err := json.Unmarshal(trimmed, &names); err != nil {
 			return fmt.Errorf("secretFields: %w", err)
+		}
+
+		if len(names) == 0 {
+			return errors.New("secretFields: it lists no name, leave it out instead")
 		}
 
 		*s = SecretFields{Anywhere: names, list: true}
@@ -138,11 +140,18 @@ func (s *SecretFields) UnmarshalJSON(data []byte) error {
 	case len(trimmed) > 0 && trimmed[0] == '{':
 		var object secretFieldsObject
 
-		decoder := json.NewDecoder(bytes.NewReader(trimmed))
-		decoder.DisallowUnknownFields()
-
-		if err := decoder.Decode(&object); err != nil {
+		if err := plugins.UnmarshalExact(trimmed, &object); err != nil {
 			return fmt.Errorf("secretFields: %w", err)
+		}
+
+		// A list that is empty is not written back, so a file that has one would
+		// not be the file that was read.
+		if len(object.Anywhere) == 0 && len(object.Paths) == 0 {
+			return errors.New("secretFields: it lists no name and no path, leave it out instead")
+		}
+
+		if object.Anywhere != nil && len(object.Anywhere) == 0 || object.Paths != nil && len(object.Paths) == 0 {
+			return errors.New("secretFields: a list is empty, leave it out instead")
 		}
 
 		*s = SecretFields{Anywhere: object.Anywhere, Paths: object.Paths}
@@ -170,7 +179,7 @@ func PathFor(linkDir, override string) string {
 // wraps ErrInvalid and names the path. Whether the rules are good is checked by
 // Index.
 func Load(path string) (*File, error) {
-	data, err := readRegularFile(path)
+	data, err := plugins.ReadRegularFile(path, plugins.ReadOptions{MaxBytes: maxFileBytes, FollowLinks: true})
 	if errors.Is(err, os.ErrNotExist) {
 		// A file with another name was given with --policy, so creating the default
 		// file next to plugin.json would not help.
@@ -185,43 +194,12 @@ func Load(path string) (*File, error) {
 		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
 	}
 
-	if err := plugins.RejectDuplicateKeys(data); err != nil {
-		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-
+	// Every key must be exactly one that the format has, in exactly that case,
+	// because the decoder of encoding/json would read "RULES" as "rules", which
+	// could hide a rule from a person who reads the file.
 	var file File
-	if err := decoder.Decode(&file); err != nil {
+	if err := plugins.UnmarshalExact(data, &file); err != nil {
 		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
-	}
-
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w (%s: it has more than one JSON document)", ErrInvalid, plugins.SafeText(path))
-	}
-
-	// Decoding matches the name of a field without regard to case, so that "RULES"
-	// would be read as "rules" and could hide a rule from a person who reads the
-	// file. The file is accepted only if writing what was read gives the same
-	// document back.
-	canonical, err := json.Marshal(file)
-	if err != nil {
-		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
-	}
-
-	var got, want any
-
-	if err := json.Unmarshal(data, &got); err != nil {
-		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
-	}
-
-	if err := json.Unmarshal(canonical, &want); err != nil {
-		return nil, fmt.Errorf("%w (%s: %w)", ErrInvalid, plugins.SafeText(path), err)
-	}
-
-	if !reflect.DeepEqual(got, want) {
-		return nil, fmt.Errorf("%w (%s: it has a field that is not written in the exact case, or an empty or null field. Use the names rules, method, path, anyOf and secretFields)", ErrInvalid, plugins.SafeText(path))
 	}
 
 	file.path = path
@@ -372,42 +350,4 @@ func secretNames(extra []string) []string {
 	}
 
 	return names
-}
-
-// readRegularFile reads a file of at most maxFileBytes that is a regular file
-// once links are followed. The path is checked before it is opened, because
-// opening a named pipe waits for a writer. The file is opened without waiting, so
-// that a pipe swapped in after that check cannot block the open, and the opened
-// file is checked again.
-func readRegularFile(path string) ([]byte, error) {
-	before, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-
-	if !before.Mode().IsRegular() {
-		return nil, errors.New("it is not a regular file")
-	}
-
-	file, err := openFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("it is not a regular file")
-	}
-
-	data, err := plugins.ReadCapped(file, maxFileBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	return data, nil
 }

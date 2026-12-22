@@ -49,6 +49,10 @@ const (
 	// dev policy are under.
 	apiPrefix = "/api/v2/"
 
+	// What the example commands use their scopes for, as it ends the reason of a
+	// scope. It is the same for both commands, because both declare every scope.
+	starterUse = "for the example commands"
+
 	// The name of the nested example command, relative to the plugin. It runs as
 	// auth0 <plugin> report show, and the plugin gets the two words as arguments.
 	nestedCommand = "report show"
@@ -64,6 +68,10 @@ const (
 
 	dirPerm  os.FileMode = 0o755
 	filePerm os.FileMode = 0o644
+
+	// The mode of dev-policy.json, which decides what a linked build may call, so
+	// only its owner reads it, as the file of plugin dev policy generate is.
+	policyPerm os.FileMode = 0o600
 )
 
 var (
@@ -170,15 +178,22 @@ func Create(opts Options, templates fs.FS) ([]string, error) {
 		return nil, err
 	}
 
-	files, err := opts.render(tree, manifest)
+	// The starter dev policy is made once, for the README and for the files, and
+	// not at all when the template tree has a dev policy of its own.
+	var starter []byte
+
+	if !hasOwnDevPolicy(tree) {
+		if starter, _, err = opts.devPolicy(); err != nil {
+			return nil, err
+		}
+	}
+
+	files, err := opts.render(tree, manifest, starter)
 	if err != nil {
 		return nil, err
 	}
 
-	files, err = opts.withDevPolicy(files)
-	if err != nil {
-		return nil, err
-	}
+	files = withDevPolicy(files, starter)
 
 	target, exists, err := checkTarget(opts.Dir)
 	if err != nil {
@@ -295,7 +310,7 @@ func (o Options) manifest() ([]byte, error) {
 				},
 				Timeout:     "5m",
 				Output:      &plugins.Output{JSON: true, AgentMode: true},
-				Permissions: o.starterPermissions("to run the example check"),
+				Permissions: o.starterPermissions(),
 			},
 			{
 				// A nested command: its name has two words, and it runs as
@@ -314,7 +329,7 @@ func (o Options) manifest() ([]byte, error) {
 				},
 				Timeout:     "5m",
 				Output:      &plugins.Output{JSON: true, AgentMode: true},
-				Permissions: o.starterPermissions("to show one client in the example report"),
+				Permissions: o.starterPermissions(),
 			},
 		},
 	}
@@ -336,14 +351,15 @@ func (o Options) manifest() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// starterPermissions returns the permissions of an example command, which uses
-// the scopes of the options. The lists that the command does not use are empty
+// starterPermissions returns the permissions of an example command. Both example
+// commands declare every scope of the options, so a reason names no command and
+// is true for each of them. The lists that the command does not use are empty
 // rather than nil, which the schema does not accept.
-func (o Options) starterPermissions(use string) *plugins.Permissions {
+func (o Options) starterPermissions() *plugins.Permissions {
 	scopes := make([]plugins.ScopePermission, 0, len(o.Scopes))
 
 	for _, name := range o.Scopes {
-		scopes = append(scopes, plugins.ScopePermission{Name: name, Reason: scopeReason(name, use)})
+		scopes = append(scopes, plugins.ScopePermission{Name: name, Reason: scopeReason(name, starterUse)})
 	}
 
 	return &plugins.Permissions{
@@ -363,7 +379,7 @@ func (o Options) starterPermissions(use string) *plugins.Permissions {
 func scopeReason(scope, use string) string {
 	const (
 		maxReason = 200
-		general   = "Allows the example command to call the Management API routes that need this scope."
+		general   = "Allows the example commands to call the Management API routes that need this scope."
 	)
 
 	match := scopePattern.FindStringSubmatch(scope)
@@ -381,27 +397,26 @@ func scopeReason(scope, use string) string {
 	return reason
 }
 
-// withDevPolicy adds the starter dev-policy.json to the files, unless the template
-// tree has a file of that name, which is the author's own and is kept as it is, or
-// the scopes give no rule.
-func (o Options) withDevPolicy(files []file) ([]file, error) {
-	if slices.ContainsFunc(files, func(f file) bool { return strings.EqualFold(f.path, devpolicy.FileName) }) {
-		return files, nil
+// hasOwnDevPolicy reports whether the template tree has a dev-policy.json, which
+// is the author's own and is kept as it is.
+func hasOwnDevPolicy(tree []file) bool {
+	return slices.ContainsFunc(tree, func(f file) bool {
+		return strings.EqualFold(strings.TrimSuffix(f.path, templateSuffix), devpolicy.FileName)
+	})
+}
+
+// withDevPolicy adds the starter dev-policy.json to the files. The starter is nil
+// when the template tree has a file of that name or the scopes give no rule, and
+// then the files are returned as they are.
+func withDevPolicy(files []file, starter []byte) []file {
+	if starter == nil {
+		return files
 	}
 
-	policy, ok, err := o.devPolicy()
-	if err != nil {
-		return nil, err
-	}
-
-	if !ok {
-		return files, nil
-	}
-
-	files = append(files, file{path: devpolicy.FileName, data: policy})
+	files = append(files, file{path: devpolicy.FileName, data: starter})
 	slices.SortFunc(files, func(a, b file) int { return strings.Compare(a.path, b.path) })
 
-	return files, nil
+	return files
 }
 
 // SkippedScopes returns the scopes that get no starter rule in dev-policy.json,
@@ -602,12 +617,10 @@ func readFile(root fs.FS, path string) ([]byte, error) {
 }
 
 // render replaces the tokens in the files, drops the template suffix from their
-// names, adds plugin.json and sorts the result by path.
-func (o Options) render(tree []file, manifest []byte) ([]file, error) {
-	section, err := o.devPolicySection(tree)
-	if err != nil {
-		return nil, err
-	}
+// names, adds plugin.json and sorts the result by path. The starter is the content
+// of the starter dev-policy.json, which is nil when the project gets none.
+func (o Options) render(tree []file, manifest, starter []byte) ([]file, error) {
+	section := o.devPolicySection(tree, starter)
 
 	pairs := []string{
 		"__PLUGIN_NAME__", o.Name,
@@ -673,25 +686,14 @@ func (o Options) render(tree []file, manifest []byte) ([]file, error) {
 // devPolicySection returns the README section about dev-policy.json, or an empty
 // text when the project has no such file: the one of the template tree, or the
 // starter one that Create writes when a scope gives a rule.
-func (o Options) devPolicySection(tree []file) (string, error) {
-	own := slices.ContainsFunc(tree, func(f file) bool {
-		return strings.EqualFold(strings.TrimSuffix(f.path, templateSuffix), devpolicy.FileName)
-	})
-
-	if !own {
-		_, ok, err := o.devPolicy()
-		if err != nil {
-			return "", err
-		}
-
-		if !ok {
-			return "", nil
-		}
+func (o Options) devPolicySection(tree []file, starter []byte) string {
+	if !hasOwnDevPolicy(tree) && starter == nil {
+		return ""
 	}
 
 	return "## Local development policy\n\n" +
-		"`dev-policy.json` lists the Management API calls that each scope allows. It holds starter rules for the scopes the CLI recognizes, which are read, create, update and delete of a resource. A scope it does not recognize needs a rule that you add by hand. Run `auth0 plugin dev validate` to check that every scope in `plugin.json` has a rule. " +
-		"The file is not signed, and only a linked build in dev mode reads it, so a published plugin never uses it. Edit it when the plugin calls a route the starter rules do not cover. Any change needs a new `auth0 plugin approve " + o.Name + "`.", nil
+		"`dev-policy.json` lists the Management API calls that each scope allows. It holds starter rules for the scopes the CLI recognizes, which are read, create, update and delete of a resource. A scope it does not recognize needs a rule that you add by hand. Run `auth0 plugin dev validate` to check that every scope in `plugin.json` has a rule, because a linked build is denied the calls of a scope that has none. " +
+		"The file is not signed, and only a linked build in dev mode reads it, so a published plugin never uses it. Edit it when the plugin calls a route the starter rules do not cover. Any change needs a new `auth0 plugin approve " + o.Name + "`."
 }
 
 // checkTarget returns the absolute path of the directory to write, and whether it
@@ -764,6 +766,37 @@ func manifestFirst(files []file) []file {
 	return ordered
 }
 
+// targetMode returns the mode of the finished project directory: the mode of the
+// empty directory that it replaces, or else 0755 less the umask, which is what a
+// directory that mkdir makes has. The scratch directory is a place to try that in,
+// and it is private, so nothing else sees the probe.
+func targetMode(target string, exists bool, scratch string) (os.FileMode, error) {
+	if exists {
+		info, err := os.Stat(target)
+		if err != nil {
+			return 0, err
+		}
+
+		return info.Mode().Perm(), nil
+	}
+
+	probe := filepath.Join(scratch, ".mode")
+	if err := os.Mkdir(probe, dirPerm); err != nil {
+		return 0, err
+	}
+
+	info, err := os.Stat(probe)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := os.Remove(probe); err != nil {
+		return 0, err
+	}
+
+	return info.Mode().Perm(), nil
+}
+
 // writeTree writes the files into a temporary directory beside the target and
 // renames it to the target. The temporary directory is removed when anything
 // fails. An empty target is removed first, because Windows cannot rename a
@@ -789,13 +822,24 @@ func writeTree(target string, exists bool, files []file) error {
 			return err
 		}
 
-		if err := writeFile(path, f.data, filePerm); err != nil {
+		perm := filePerm
+		if strings.EqualFold(f.path, devpolicy.FileName) {
+			perm = policyPerm
+		}
+
+		if err := writeFile(path, f.data, perm); err != nil {
 			return err
 		}
 	}
 
-	// MkdirTemp makes a private directory, and the project is not.
-	if err := os.Chmod(temp, dirPerm); err != nil {
+	// MkdirTemp makes a private directory, and the project is not: it gets the mode
+	// of the empty directory it replaces, or the mode a new directory has.
+	mode, err := targetMode(target, exists, temp)
+	if err != nil {
+		return err
+	}
+
+	if err := os.Chmod(temp, mode); err != nil {
 		return err
 	}
 
@@ -808,7 +852,7 @@ func writeTree(target string, exists bool, files []file) error {
 	if err := renameDir(temp, target); err != nil {
 		if exists {
 			// Put the empty directory back, so the target is as it was.
-			_ = os.Mkdir(target, dirPerm)
+			_ = os.Mkdir(target, mode)
 		}
 
 		return err

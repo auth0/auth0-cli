@@ -266,6 +266,18 @@ func TestTrackPlugin_OptOut(t *testing.T) {
 	})
 }
 
+func TestPluginErrorReason_KnownReasons(t *testing.T) {
+	for _, reason := range []string{
+		"plugin_secret_invalid", "credentials_refresh_failed", "session_expired", "stored_token_unavailable",
+		"plugin_exit", "plugin_timeout", "plugin_not_approved",
+	} {
+		assert.Equal(t, reason, pluginErrorReason(reason), reason)
+		assert.True(t, IsPluginReason(reason), reason)
+	}
+
+	assert.False(t, IsPluginReason("plugin_unknown"))
+}
+
 func TestPluginErrorReason(t *testing.T) {
 	for _, reason := range []string{"", "other", "none", "unclassified", "auth_failed", "PLUGIN_EXIT", "plugin_exit ", "plugin_unknown", "exit status 3"} {
 		assert.Equal(t, "other", pluginErrorReason(reason), reason)

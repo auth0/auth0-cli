@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -98,4 +100,62 @@ func TestCurrentPlatform_IsAKnownPlatformOnSupportedMachines(t *testing.T) {
 
 	assert.Contains(t, AllPlatforms(), platform)
 	assert.Equal(t, runtime.GOOS, platform.OS())
+}
+
+func TestDetectLibcFrom(t *testing.T) {
+	dir := t.TempDir()
+	touch := func(name string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("loader"), 0o600))
+	}
+
+	touch("ld-musl-x86_64.so.1")
+	touch("ld-linux-x86-64.so.2")
+
+	notElf := filepath.Join(dir, "sh")
+	require.NoError(t, os.WriteFile(notElf, []byte("#!/bin/sh\n"), 0o700))
+
+	missing := filepath.Join(dir, "missing")
+	muslLoader := filepath.Join(dir, "ld-musl-*.so.1")
+	glibcLoader := filepath.Join(dir, "ld-linux-*.so.2")
+	absentLoader := filepath.Join(dir, "ld-absent-*.so.9")
+
+	tests := []struct {
+		name          string
+		sources       []string
+		glibcPatterns []string
+		muslPatterns  []string
+		want          string
+		wantErr       error
+	}{
+		{name: "finds the loader of musl when the shell is missing", sources: []string{missing}, glibcPatterns: []string{absentLoader}, muslPatterns: []string{muslLoader}, want: "musl"},
+		{name: "finds the loader of musl when the shell is not an ELF file", sources: []string{notElf}, glibcPatterns: []string{absentLoader}, muslPatterns: []string{muslLoader}, want: "musl"},
+		{name: "tries every musl pattern", muslPatterns: []string{absentLoader, muslLoader}, want: "musl"},
+		{name: "finds the loader of glibc when the shell is missing", sources: []string{missing}, glibcPatterns: []string{glibcLoader}, muslPatterns: []string{absentLoader}, want: "glibc"},
+		{name: "tries every glibc pattern", glibcPatterns: []string{absentLoader, glibcLoader}, want: "glibc"},
+		{name: "prefers glibc when both loaders are installed", sources: []string{missing}, glibcPatterns: []string{glibcLoader}, muslPatterns: []string{muslLoader}, want: "glibc"},
+		{name: "prefers glibc when the shell is not an ELF file and both loaders are installed", sources: []string{notElf}, glibcPatterns: []string{absentLoader, glibcLoader}, muslPatterns: []string{muslLoader}, want: "glibc"},
+		{name: "reports an unknown library when nothing matches", sources: []string{missing}, glibcPatterns: []string{absentLoader}, muslPatterns: []string{absentLoader}, wantErr: errLibcUnknown},
+		{name: "reports an unknown library without sources or patterns", wantErr: errLibcUnknown},
+		{name: "ignores a pattern that is not valid", glibcPatterns: []string{filepath.Join(dir, "[")}, muslPatterns: []string{filepath.Join(dir, "[")}, wantErr: errLibcUnknown},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := detectLibcFrom(test.sources, test.glibcPatterns, test.muslPatterns)
+
+			assert.ErrorIs(t, err, test.wantErr)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestLoaderPatterns_AreValid(t *testing.T) {
+	for _, pattern := range append(append([]string{}, glibcLoaderPatterns...), muslLoaderPatterns...) {
+		_, err := filepath.Match(pattern, "")
+		assert.NoError(t, err, pattern)
+	}
+}
+
+func TestCurrentPlatform_IsStable(t *testing.T) {
+	assert.Equal(t, CurrentPlatform(), CurrentPlatform())
 }

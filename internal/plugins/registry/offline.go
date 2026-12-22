@@ -69,7 +69,7 @@ func (c *Client) verifiedRoot() (rootChain, error) {
 		version := chain.Root.Signed.Version + 1
 		name := rootFilePath(version)
 
-		data, err := c.readCacheFile(name, maxMetadataBytes)
+		data, err := c.readCacheFile(name, maxRootBytes)
 		if errors.Is(err, fs.ErrNotExist) {
 			break
 		}
@@ -163,7 +163,7 @@ func (c *Client) loadCached() (*Index, state, error) {
 		return nil, state{}, invalid("the cached %s does not match %s: %v", indexFileName, targetsFileName, err)
 	}
 
-	index, err := ParseIndex(indexData)
+	index, err := c.parseIndex(indexData)
 	if err != nil {
 		return nil, state{}, err
 	}

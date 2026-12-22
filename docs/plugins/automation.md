@@ -92,7 +92,7 @@ A plugin that runs past its timeout is stopped along with its child processes, a
 {"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 5s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}}}
 ```
 
-In agent mode the CLI does not print the line about denied API calls. A failed run carries those calls in `details.deniedCalls` instead. Each entry has a `kind`, the `method` and `path` of the call, and a `count`. A `scope` entry is a call that the proxy denied, or that Auth0 refused because the login lacks a scope, and it names the `scope` that would have allowed it. A `refused` entry is any other 401 or 403 answer of Auth0, with its `status`, `errorCode` and `message`, which declaring a scope does not fix. The list is empty when nothing was denied, and the key is missing when no proxy ran. This is what an agent needs to tell a missing scope from a refusal of Auth0:
+In agent mode the CLI does not print the line about denied API calls. A failed run carries those calls in `details.deniedCalls` instead. Each entry has a `kind`, the `method` and `path` of the call, and a `count`. A `scope` entry is a call that the proxy denied, or that Auth0 refused because the login lacks a scope, and it names the `scope` that would have allowed it. A `refused` entry is any other 401 or 403 answer of Auth0, with its `status`, `errorCode` and `message`, which declaring a scope does not fix. A `rejected` entry is a call that the proxy rejected for another reason, such as a wrong `Host` header. It has the `errorCode` of the proxy and no scope, and declaring a scope does not fix it. The list is empty when nothing was denied, and the key is missing when no proxy ran. This is what an agent needs to tell a missing scope from a refusal of Auth0:
 
 ```json
 {"kind":"scope","method":"GET","path":"/api/v2/users","scope":"read:users","count":1}
@@ -108,7 +108,7 @@ If you type the name of a plugin that is in the registry but not installed, the 
 
 ### Finding plugin commands
 
-`auth0 commands --json` lists plugin commands next to the core ones. A plugin command has `"source": "plugin"`, its `pluginId` and `pluginVersion`, the `requiredScopes` of the command, and an `output` object. The `output` object says which of `json`, `csv` and `agentMode` the command supports. A nested command such as `auth0 checkmate report show` is listed below its parent, and a parent that has no command of its own is listed without `runnable`. With `--detailed`, each command also lists its flags with their `type` and, when the manifest has them, their `default`, `enum` and `required` values. The CLI shows these values and does not check them before the plugin starts. An agent can pick a command and see which flags it may use without parsing the help text.
+`auth0 commands --json` lists plugin commands next to the core ones. A plugin command has `"source": "plugin"`, its `pluginId` and `pluginVersion`, the `requiredScopes` of the command, and an `output` object. The `output` object says which of `json`, `csv` and `agentMode` the command supports. A nested command such as `auth0 checkmate report show` is listed below its parent, and a parent that has no command of its own is listed without `runnable`. With `--detailed`, each command also lists its flags with their `type` and, when the manifest has them, their `default`, `enum` and `required` values. The CLI shows these values and does not check them before the plugin starts. An agent can pick a command and see which flags it may use without parsing the help text. When plugins are turned off with `AUTH0_CLI_PLUGINS_DISABLED=true`, the plugin commands are still listed, with `"unavailable": true`, and they cannot run.
 
 ## Exit codes
 
@@ -170,7 +170,7 @@ An exact version install pins the plugin. So `auth0 plugin install checkmate@1.0
 
 | Variable | Effect |
 | --- | --- |
-| `AUTH0_CLI_PLUGIN_UPDATE_HINT=false` | Turns off the hint about a newer plugin version, which shows at most once a day. The hint never shows in agent mode, with `--no-input`, with `--json`, `--json-compact` or `--csv`, or when the output is not a terminal. |
+| `AUTH0_CLI_PLUGIN_UPDATE_HINT=false` | Turns off the hint about a newer plugin version, which shows at most once a day for each plugin. The hint never shows in agent mode, with `--no-input`, with `--json`, `--json-compact` or `--csv`, or when the output is not a terminal. |
 | `AUTH0_CLI_ANALYTICS=false` | Turns off usage events, including the plugin events. See [Security and trust model](security.md). |
 
 ## Next

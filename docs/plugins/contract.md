@@ -19,7 +19,7 @@ Every field of `plugin.json` is described in the [reference](reference.md), and 
 
 ## Arguments and command names
 
-The CLI removes its own flags from the arguments wherever they appear: `--tenant`, `--debug`, `--no-input`, `--no-color`, `--agent-mode`, `--json`, `--json-compact`, `--csv` and `--help`. It passes their values in the environment, as the next section shows. Everything else reaches your plugin as the user typed it, in the same order. Everything after a bare `--` is passed on untouched. [Building a plugin](building.md#arguments) has the details, including the rule about a command name that comes after a flag.
+The CLI removes its own flags from the arguments wherever they appear: `--agent-mode`, `--debug`, `--no-color`, `--no-input` and `--tenant`, then `--json`, `--json-compact`, `--csv` and `--help`. It passes their values in the environment, as the next section shows. Everything else reaches your plugin as the user typed it, in the same order. Everything after a bare `--` is passed on untouched. [Building a plugin](building.md#arguments) has the details, including the rule about a command name that comes after a flag.
 
 A command name has one to three words, such as `scan` or `scan secrets`. The root command, which has the name of the plugin, is always one word and runs as `auth0 <name>`. Every other command runs as `auth0 <name> <command>`. The plugin receives all the words of the command as its first arguments, so `auth0 checkmate scan secrets --format json` starts the plugin with the arguments `scan secrets --format json`. The root command receives no command word.
 
@@ -44,8 +44,8 @@ The plugin gets a small environment. Nothing else is inherited from the user.
 | --- | --- |
 | `AUTH0_PLUGIN_DOMAIN` | The address of the proxy, as `host:port`. It is not the tenant domain. |
 | `AUTH0_PLUGIN_MANAGEMENT_TOKEN` | A secret for this run only. The proxy accepts it in place of a token. It is not an Auth0 token. |
-| `AUTH0_PLUGIN_CA_CERT` | The path of a PEM file with the certificate of the proxy. |
-| `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` | The same file, for runtimes that read these variables. |
+| `AUTH0_PLUGIN_CA_CERT` | The path of a PEM file with the certificate of the proxy alone. |
+| `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` | If one of them is set to a certificate file of yours, a file with your certificates followed by the certificate of the proxy. Otherwise, the same file as `AUTH0_PLUGIN_CA_CERT`. |
 | `NO_PROXY`, `no_proxy` | The value of the user, with the loopback addresses added, so that calls to the proxy skip a proxy of the user. |
 | `AUTH0_PLUGIN_TENANT` | The tenant that the run is for. |
 | `AUTH0_PLUGIN_GRANTED_SCOPES` | The scopes of the running command that the session has, separated by spaces. It is advice only. It is unset when the CLI does not know the scopes of the session, and empty when the session has none of them. It names only scopes that the command declared, and it never carries a token. |
@@ -74,8 +74,9 @@ When the proxy does not forward a call, it answers with a JSON body that has `st
 | `bad_request`, `method_not_allowed`, `uri_too_long`, `payload_too_large` | 400, 405, 414, 413 | The request is not one that the proxy accepts. Fix the request. |
 | `forbidden_path`, `no_scope_rule` | 403 | The path is not allowed, or no rule of the scope table covers the call. Declaring a scope does not help unless the table lists the route. |
 | `insufficient_scope` | 403 | The command did not declare a scope that allows the call. The message names the scope to add. |
-| `session_expired` | 401 | The session ended and the proxy cannot renew it. Tell the user to log in again. |
-| `unsupported_response`, `upstream_redirect`, `upstream_failed` | 502, or 503 with `Retry-After` for a command with no time limit whose token was renewed less than a minute ago, or whose renewal failed and may pass | The proxy could not use the answer of Auth0 or could not reach Auth0. |
+| `session_expired` | 401 | The session ended and the proxy cannot renew it. It also comes at once when Auth0 answers 401 again for a token that the proxy has just renewed, in any run. Tell the user to log in again. |
+| `unsupported_response`, `upstream_redirect` | 502, or the status of an error answer that is not JSON | The proxy could not use the answer of Auth0. For an error answer that is not JSON, the plugin gets its status, with `Retry-After` and the `X-RateLimit-*` headers. |
+| `upstream_failed` | 502 in a run with a time limit, or 503 with `Retry-After` in a run with no time limit | The proxy could not reach Auth0, or could not renew a token that Auth0 rejected. In a run with no time limit, a 503 means that the renewal was too recent, or that it failed in a way that may pass. |
 
 ### Answers of Auth0
 
@@ -89,7 +90,7 @@ The [reference](reference.md#answers-of-auth0) has the table, and [Exit codes](#
 
 ### Session limits
 
-A session that comes from `auth0 login` as a user cannot be renewed by the proxy without the person. When Auth0 rejects its token, the plugin gets `session_expired`, and the plugin should map it to a clear message and a non-zero exit code. A session that uses client credentials is renewed when Auth0 answers 401, up to three times in one run. A command that has no `timeout` gets the default of the registry index, which is 10 minutes unless the index says otherwise. A long scan should set its own `timeout` in the manifest and should expect `session_expired` on a user session that runs longer than the token lasts. A command with `timeout` set to `none` has no time limit, and its client credentials session is renewed at most once a minute in that run instead of up to three times. When Auth0 rejects the token again within that minute, or when a renewal fails, such as with a network error, the plugin gets a `503` with the code `upstream_failed` and a `Retry-After` header that says how many seconds are left. That answer is not `session_expired`, so the plugin should wait and retry the call. After five renewals in a row have failed, the plugin gets `session_expired`, and it does so at once when the session needs the user to log in again. A user login still cannot be renewed, so a run that lasts longer than the token has to stop cleanly on `session_expired` and tell the user the job or run identifier that it needs to continue. For runs of many hours or days, the user should log in with client credentials instead.
+A session that comes from `auth0 login` as a user cannot be renewed by the proxy without the person. When Auth0 rejects its token, the plugin gets `session_expired`, and the plugin should map it to a clear message and a non-zero exit code. A session that uses client credentials is renewed when Auth0 answers 401, up to three times in one run. A command that has no `timeout` gets the default of the registry index, which is 10 minutes unless the index says otherwise. A long scan should set its own `timeout` in the manifest and should expect `session_expired` on a user session that runs longer than the token lasts. A command with `timeout` set to `none` has no time limit, and its client credentials session is renewed at most once a minute in that run instead of up to three times. When a call is rejected less than a minute after the last renewal, the proxy does not renew the token again. When a renewal fails, such as with a network error, the plugin gets a `503` with the code `upstream_failed` and a `Retry-After` header that says how many seconds are left. That answer is not `session_expired`, so the plugin should wait and retry the call. When Auth0 still rejects a token that the proxy has just renewed, the plugin gets `session_expired` at once, in any run. After five renewals in a row have failed, the plugin gets `session_expired`, and it does so at once when the session needs the user to log in again. A user login still cannot be renewed, so a run that lasts longer than the token has to stop cleanly on `session_expired` and tell the user the job or run identifier that it needs to continue. For runs of many hours or days, the user should log in with client credentials instead. Before a run, when the login is a user session that the CLI cannot renew, the CLI warns when that session ends before the command's timeout, and it always warns for a command with `timeout` set to `none`. The run is not blocked. In agent mode the warning is not printed by itself, but it is added to the error of a run that fails. In a run with a time limit, a renewal that fails gets a `502` with the code `upstream_failed`. [Errors you can get back](building.md#errors-you-can-get-back) in the building guide explains what the plugin should do with these answers.
 
 ## Secret fields are removed
 
@@ -127,7 +128,7 @@ A scope is an object with a `name`, a required `reason` and an optional `optiona
 - All lists under `permissions` can be left out. A command with no scopes cannot call the Management API.
 - An optional scope is one the plugin works without. When the session was not granted it, the run does not fail and the CLI does not start a login. The hint with the login line that adds the scope is printed when you install, update or approve the plugin, not during a run. A call that needs the scope gets `insufficient_scope` from Auth0, and it is listed as a denied call.
 - A field scope, such as `read:connections_options`, shows more fields of a call that another scope already allows. You declare it like any scope. The scope table lists, per route, the scopes that allow it and the field scopes. A field scope allows only the routes that list it.
-- The approval covers the name, the reason and the `optional` value of every scope, so a changed reason asks for a new approval.
+- The approval covers the name, the reason and the `optional` value of every scope, so a changed reason asks for a new approval. `output.agentMode` is not part of the approval, because it only decides whether the plugin may run in agent mode. Changing it in an update does not ask for a new approval.
 
 The [reference](reference.md#scope) has the rules, and [Scopes and permissions](building.md#scopes-and-permissions) explains how to choose them.
 
@@ -144,7 +145,7 @@ The exit code of your plugin is the exit code of the command.
 - A code that cannot be an exit code is mapped into 1 to 255 with `((code - 1) mod 255) + 1`, so 300 becomes 45. A failure with the code 0 or -1 gives 1. A failure never becomes 0.
 - A timeout, a plugin that could not start, and any failure of the CLI itself give 1. Ctrl-C gives 130.
 
-When the user asked for `--json`, `--json-compact` or agent mode, the CLI also prints an error object on stderr. For a plugin that exited, `reason` is `plugin_exit` and `details.exitCode` is the raw code of the plugin, so 300 shows as 300 while the process exits with 45. For other failures of a run, `details.exitCode` is the exit code of the CLI. `details.deniedCalls` lists the calls that the proxy denied or that Auth0 refused, with a `kind` of `scope` or `refused`. It is an empty list when nothing was denied. [Exit codes and errors](reference.md#exit-codes-and-errors) has the example and every key.
+When the user asked for `--json`, `--json-compact` or agent mode, the CLI also prints an error object on stderr. For a plugin that exited, `reason` is `plugin_exit` and `details.exitCode` is the raw code of the plugin, so 300 shows as 300 while the process exits with 45. For other failures of a run, `details.exitCode` is the exit code of the CLI. `details.deniedCalls` lists the calls that the proxy denied or rejected, or that Auth0 refused, with a `kind` of `scope`, `refused` or `rejected`. It is an empty list when nothing was denied. [Exit codes and errors](reference.md#exit-codes-and-errors) has the example and every key.
 
 In human output, the CLI prints nothing of its own when a plugin exits with a non-zero code, because the plugin has already printed its message. Print your own error text, and use the `exitCodes` list of the manifest to document what each code means. The CLI does not use that list to decide anything, but it shows it: `auth0 plugin info` prints it under `COMMANDS`, the help of the command has an `Exit codes:` section, and `auth0 commands --json` has an `exitCodes` list for the command. `auth0 plugin info` shows the exit codes only for an installed version or a linked build, because they come from `plugin.json` and not from the registry.
 
@@ -160,7 +161,7 @@ When the timeout ends, or when the user presses Ctrl-C once, the CLI asks the pl
 
 ## Approval
 
-The CLI asks for approval in a prompt only when standard input, standard output and standard error are all terminals, and `--no-input` is not set. In every other case, including agent mode, it prints the `auth0 plugin approve` command to run in a terminal. [Agent mode and automation](automation.md) explains how to approve a plugin in CI.
+The CLI asks for approval in a prompt only when standard input, standard output and standard error are all terminals, and `--no-input` is not set. In every other case, including agent mode, it prints the `auth0 plugin approve` command to run in a terminal. [Agent mode and automation](automation.md) explains how to approve a plugin in CI. The CLI refuses an approvals file, or a `dev-links.json` file, that a group or other users can write to, or that another user owns (Unix). A file owned by root is accepted too.
 
 ## Next
 

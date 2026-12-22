@@ -182,17 +182,18 @@ func installedChoices(installed []store.Installed, manifests map[string]*plugins
 	return choices
 }
 
-// canPickPlugin reports whether a picker can be shown for the command, before
-// the plugin service is built for it. A service that cannot be built is the
+// canPickPlugin reports whether a picker can be shown for the command, and
+// returns the plugin service that it was decided with, so that the command goes
+// on with it and does not build another. A service that cannot be built is the
 // error of the command, such as plugins being turned off, so it is returned and
 // not hidden behind a message about a missing name.
-func canPickPlugin(cmd *cobra.Command, cli *cli) (bool, error) {
+func canPickPlugin(cmd *cobra.Command, cli *cli) (*pluginService, bool, error) {
 	svc, err := cli.getPlugins()
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 
-	return svc.canPick(cmd, cli), nil
+	return svc, svc.canPick(cmd, cli), nil
 }
 
 // pickInfoPlugin lets the person choose a plugin of the registry to show, or a

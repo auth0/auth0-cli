@@ -153,6 +153,12 @@ func sortedUnique[T comparable](items []T, compare func(a, b T) int) []T {
 // ConsentCommand is the per-command part of the consent hash. Unlimited is true
 // for a command whose timeout is TimeoutNone, and is left out of the JSON when
 // it is false.
+//
+// It deliberately has no field for output.agentMode. The hash says what a
+// plugin can touch, and agentMode only says whether the plugin may be run in
+// agent mode, which the user chose when they turned that mode on. A plugin
+// that turns agentMode on in an update reaches nothing new, so it does not ask
+// for consent again.
 type ConsentCommand struct {
 	Name        string `json:"name"`
 	Interactive bool   `json:"interactive"`
@@ -161,7 +167,8 @@ type ConsentCommand struct {
 
 // PermissionsHash returns the consent hash of the manifest. It is ConsentHash
 // applied to the permissions union returned by Permissions and to the name,
-// interactive value and unlimited value of every command.
+// interactive value and unlimited value of every command. Like ConsentHash, it
+// does not cover output.agentMode, so flipping that value never changes it.
 func (m *Manifest) PermissionsHash() string {
 	return ConsentHash(m.Permissions(), m.ConsentCommands())
 }
@@ -214,6 +221,15 @@ func (m *Manifest) ConsentCommands() []ConsentCommand {
 // of any command. Everything else, such as descriptions, flags, output settings
 // and the plugin version, is not part of the hash. Timeouts are not part of it
 // either, except that the value "none" is, as the unlimited value of its command.
+//
+// The output setting agentMode is left out of the hash on purpose, and a change
+// to it must stay that way. The hash records what a plugin can reach: the
+// scopes, hosts, files, environment variables and secrets, and whether a
+// command asks questions or runs without a time limit. The setting only decides
+// whether the plugin may be launched while the CLI is in agent mode, and the
+// user chose that mode for the session. Putting it in the hash would only add
+// a consent prompt for an update that can reach nothing new, and would change
+// the hash of every approval that exists today.
 //
 // The JSON is written by hand rather than by encoding/json. That keeps the hash
 // free of an error path, and keeps it from depending on the encoding rules of

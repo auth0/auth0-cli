@@ -98,7 +98,9 @@ func (p *pluginCommand) hintUpdate(svc *pluginService, index *registry.Index, in
 	file := filepath.Join(svc.store.Dir, pluginHintFile)
 	now := time.Now()
 
-	if last, ok := readPluginHint(file); ok && !last.After(now) && now.Sub(last) <= pluginHintInterval {
+	hint, _ := readPluginHint(file)
+
+	if last, ok := hint.lastShown(p.id); ok && !last.After(now) && now.Sub(last) <= pluginHintInterval {
 		return
 	}
 
@@ -109,7 +111,7 @@ func (p *pluginCommand) hintUpdate(svc *pluginService, index *registry.Index, in
 
 	c.renderer.Infof("%s", line)
 
-	writePluginHint(file, now)
+	writePluginHint(file, p.id, now)
 }
 
 // outputsAreTerminals reports whether stdout and stderr are terminals.
@@ -230,47 +232,86 @@ func runnableLatest(index *registry.Index, cliVersion, id string) (string, bool)
 	return "", false
 }
 
-// pluginHint is the content of the hint file.
+// pluginHint is the content of the hint file: when the hint was shown for each
+// plugin, so that the hint about one plugin does not hide the one about another.
 type pluginHint struct {
-	Shown time.Time `json:"shown"`
+	// Plugins has the time of the last hint of each plugin, by plugin ID.
+	Plugins map[string]time.Time `json:"plugins,omitempty"`
+
+	// Shown is the time of the last hint of any plugin. Earlier versions of the CLI
+	// wrote only this. It is still read, and it counts for a plugin that has no time
+	// of its own as long as the file has none for any plugin. It is not written.
+	Shown time.Time `json:"shown,omitzero"`
 }
 
-// readPluginHint returns the time of the last hint. A file that is missing, is not
-// a regular file, is too big or is not what the CLI wrote means no hint was shown,
-// and a hint cannot block a command: only a regular file is opened, so a named pipe
-// does not hold the command up.
-func readPluginHint(path string) (time.Time, bool) {
+// lastShown returns when the hint of the plugin was last shown.
+func (h pluginHint) lastShown(id string) (time.Time, bool) {
+	if len(h.Plugins) > 0 {
+		shown, ok := h.Plugins[id]
+
+		return shown, ok && !shown.IsZero()
+	}
+
+	return h.Shown, !h.Shown.IsZero()
+}
+
+// readPluginHint returns the content of the hint file. A file that is missing, is
+// not a regular file, is too big or is not what the CLI wrote means no hint was
+// shown, and a hint cannot block a command: only a regular file is opened, so a
+// named pipe does not hold the command up.
+func readPluginHint(path string) (pluginHint, bool) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return time.Time{}, false
+		return pluginHint{}, false
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return time.Time{}, false
+		return pluginHint{}, false
 	}
 
 	defer file.Close()
 
 	data, err := io.ReadAll(io.LimitReader(file, pluginHintMaxBytes+1))
 	if err != nil || len(data) > pluginHintMaxBytes {
-		return time.Time{}, false
+		return pluginHint{}, false
 	}
 
 	var hint pluginHint
-	if json.Unmarshal(data, &hint) != nil || hint.Shown.IsZero() {
-		return time.Time{}, false
+	if json.Unmarshal(data, &hint) != nil || (hint.Shown.IsZero() && len(hint.Plugins) == 0) {
+		return pluginHint{}, false
 	}
 
-	return hint.Shown, true
+	return hint, true
 }
 
-// writePluginHint saves the time of a hint. The file is replaced as a whole, so a
-// reader never sees half of it, and a failure is ignored.
-func writePluginHint(path string, shown time.Time) {
-	data, err := json.Marshal(pluginHint{Shown: shown.UTC()})
-	if err != nil {
-		return
+// writePluginHint saves the time of a hint of a plugin, next to the times of the
+// hints of the other plugins that are still within the interval. The file is
+// replaced as a whole, so a reader never sees half of it, and a failure is
+// ignored.
+func writePluginHint(path, id string, shown time.Time) {
+	shown = shown.UTC()
+	kept := map[string]time.Time{}
+
+	// The times that are over, or are in the future, no longer hide a hint, so they
+	// are not kept. A time of the earlier shape, which has no plugin, is not kept
+	// either.
+	if hint, ok := readPluginHint(path); ok {
+		for other, at := range hint.Plugins {
+			if !at.IsZero() && !at.After(shown) && shown.Sub(at) <= pluginHintInterval {
+				kept[other] = at
+			}
+		}
+	}
+
+	kept[id] = shown
+
+	data, err := json.Marshal(pluginHint{Plugins: kept})
+	if err != nil || len(data) > pluginHintMaxBytes {
+		// Too many plugins for the file: only this one is kept.
+		if data, err = json.Marshal(pluginHint{Plugins: map[string]time.Time{id: shown}}); err != nil {
+			return
+		}
 	}
 
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".hint-*.tmp")

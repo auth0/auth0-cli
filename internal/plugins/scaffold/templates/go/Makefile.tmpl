@@ -1,7 +1,7 @@
 .PHONY: build test lint release release-snapshot
 
 build: ## Build the plugin for this machine.
-	go build -trimpath -o __PLUGIN_NAME__ .
+	go build -trimpath -o __PLUGIN_NAME__$(shell go env GOEXE) .
 
 test: ## Run the tests.
 	go test ./...

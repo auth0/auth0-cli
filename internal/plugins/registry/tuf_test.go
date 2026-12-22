@@ -102,7 +102,7 @@ func TestTUF_SigningKeyRotation(t *testing.T) {
 	assert.Equal(t, 2, index.Version)
 
 	files := f.cache()
-	assert.Equal(t, string(f.repo.File("4.root.json")), files["metadata/root.json"])
+	assert.NotContains(t, files, "metadata/root.json")
 
 	for _, name := range []string{"2.root.json", "3.root.json", "4.root.json"} {
 		assert.Equal(t, string(f.repo.File(name)), files["roots/"+name])
@@ -154,6 +154,101 @@ func TestTUF_KeyTypes(t *testing.T) {
 	}
 }
 
+func TestTUF_LargeRootRotation(t *testing.T) {
+	// A root whose rotation is signed by many ML-DSA keys is far bigger than the
+	// limit for the other metadata.
+	const (
+		metadataLimit = 64 << 10
+		rootLimit     = 512 << 10
+	)
+
+	t.Run("a root over the limit for other metadata is followed", func(t *testing.T) {
+		f := newFixture(t)
+		f.repo.GrowRootKeys(12)
+		f.publish(f.builder().SetVersion(2))
+
+		size := len(f.repo.File("2.root.json"))
+		require.Greater(t, size, metadataLimit)
+		require.Less(t, size, rootLimit)
+
+		client := f.client()
+		index, err := client.Refresh(context.Background())
+
+		require.NoError(t, err, "a refresh that rotates to a root of %d bytes", size)
+		assert.Equal(t, 2, index.Version)
+		assert.Equal(t, string(f.repo.File("2.root.json")), f.cache()["roots/2.root.json"])
+
+		_, _, err = client.Load(t.Context())
+		require.NoError(t, err, "the cached root is read back")
+
+		_, err = client.Refresh(context.Background())
+		require.NoError(t, err, "the next refresh starts from the cached root")
+	})
+
+	t.Run("a root over its own limit is rejected", func(t *testing.T) {
+		f := newFixture(t)
+		f.repo.GrowRootKeys(75)
+		f.publish(f.builder().SetVersion(2))
+
+		require.Greater(t, len(f.repo.File("2.root.json")), rootLimit)
+
+		_, err := f.client().Refresh(context.Background())
+
+		require.ErrorIs(t, err, registry.ErrSignatureInvalid)
+		assert.Empty(t, f.cache())
+	})
+}
+
+func TestTUF_ForbiddenEndOfTheRootChain(t *testing.T) {
+	t.Run("the first root after the embedded one", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.Fail("/2.root.json", http.StatusForbidden)
+
+		index, err := f.client().Refresh(context.Background())
+
+		require.NoError(t, err, "a mirror that answers 403 for a file that does not exist ends the chain")
+		assert.Equal(t, 1, index.Version)
+	})
+
+	t.Run("after a rotation", func(t *testing.T) {
+		f := newFixture(t)
+		f.repo.RotateKey(registrytest.RoleTargets)
+		f.publish(f.builder().SetVersion(2))
+		f.server.Fail("/3.root.json", http.StatusForbidden)
+
+		client := f.client()
+		_, err := client.Refresh(context.Background())
+
+		require.NoError(t, err)
+		assert.Contains(t, f.cache(), "roots/2.root.json")
+
+		_, _, err = client.Load(t.Context())
+		assert.NoError(t, err)
+	})
+
+	t.Run("a root that exists but is forbidden does not let a rotated key through", func(t *testing.T) {
+		f := newFixture(t)
+		f.repo.RotateKey(registrytest.RoleTargets)
+		f.publish(f.builder().SetVersion(2))
+		f.server.Fail("/2.root.json", http.StatusForbidden)
+
+		_, err := f.client().Refresh(context.Background())
+
+		require.ErrorIs(t, err, registry.ErrSignatureInvalid, "the chain ends early, and metadata signed by the new key fails")
+		assert.Empty(t, f.cache())
+	})
+
+	t.Run("another status is not the end of the chain", func(t *testing.T) {
+		f := newFixture(t)
+		f.server.Fail("/2.root.json", http.StatusInternalServerError)
+
+		_, err := f.client().Refresh(context.Background())
+
+		require.ErrorIs(t, err, registry.ErrOffline)
+		assert.Contains(t, err.Error(), "500 Internal Server Error")
+	})
+}
+
 func TestTUF_RootChain(t *testing.T) {
 	f := newFixture(t)
 	f.repo.RotateKey(registrytest.RoleRoot)
@@ -167,7 +262,7 @@ func TestTUF_RootChain(t *testing.T) {
 	assert.Equal(t, 2, index.Version)
 
 	files := f.cache()
-	assert.Equal(t, string(f.repo.File("3.root.json")), files["metadata/root.json"])
+	assert.NotContains(t, files, "metadata/root.json")
 	assert.Equal(t, string(f.repo.File("2.root.json")), files["roots/2.root.json"])
 	assert.Equal(t, string(f.repo.File("3.root.json")), files["roots/3.root.json"])
 

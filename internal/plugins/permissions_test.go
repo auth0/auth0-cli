@@ -640,6 +640,15 @@ func TestManifest_PermissionsHash_TimeoutNone(t *testing.T) {
 	assert.False(t, plain.Commands[0].Unlimited())
 }
 
+func TestManifest_PermissionsHash_IgnoresAgentMode(t *testing.T) {
+	for _, agentMode := range []bool{true, false} {
+		manifest := parseMutated(t, setCommand(agentMode, "output", "agentMode"))
+
+		assert.Equal(t, agentMode, manifest.Commands[0].Output.AgentMode)
+		assert.Equal(t, goldenPermissionsHash, manifest.PermissionsHash(), "output.agentMode is not part of the consent hash")
+	}
+}
+
 func TestManifest_PermissionsHash_MatchesEncodingJSON(t *testing.T) {
 	manifest := &Manifest{
 		Commands: []Command{

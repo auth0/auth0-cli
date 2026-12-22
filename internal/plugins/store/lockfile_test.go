@@ -135,3 +135,23 @@ func TestLockfile_IsRefusedWhenItIsNotTrustworthy(t *testing.T) {
 		assert.DirExists(t, f.versionDir("1.0.0"), "the installed files were not touched")
 	})
 }
+
+func TestLockfile_IsRefusedWithAnotherHardLink(t *testing.T) {
+	skipOnWindows(t)
+
+	f := installed(t)
+
+	_, err := f.store.Verify(testID)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Link(f.lockfilePath(), f.lockfilePath()+".link"))
+
+	_, listErr := f.store.List()
+	_, verifyErr := f.store.Verify(testID)
+	_, manifestErr := f.store.Manifest(testID)
+
+	for _, err := range []error{listErr, verifyErr, manifestErr} {
+		require.ErrorIs(t, err, store.ErrLockfileDamaged)
+		assert.Contains(t, err.Error(), "has more than one hard link")
+	}
+}

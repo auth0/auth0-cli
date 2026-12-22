@@ -51,10 +51,11 @@ type Request struct {
 }
 
 // Consenter asks a person to approve plugins on one tenant. The fields must all
-// be set, except FieldScopes, which is optional. It is not safe for concurrent use. Use one Consenter for each install
-// or update operation, because what the person approved through ConsentFunc is
-// only kept until the next Record, which writes it for the tenant and version
-// that the person was asked about, and only for what was installed.
+// be set, except FieldScopes, which is optional. It is not safe for concurrent
+// use. Use one Consenter for each install or update operation, because what the
+// person approved through ConsentFunc is only kept until the next Record, which
+// writes it for the tenant and version that the person was asked about, and only
+// for what was installed.
 type Consenter struct {
 	Tenant    string
 	Approvals *Approvals

@@ -3,6 +3,9 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"net/http"
@@ -10,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -290,9 +294,17 @@ func TestPluginRunTelemetry(t *testing.T) {
 			want: map[string]string{"success": "false", "error_reason": "plugin_output_unsupported"},
 		},
 		{
-			name: "a failure that is not one of the reasons of the plugin",
+			name: "a session that expired",
 			setup: func(_ *testing.T, r *runEnv) {
 				r.loginErr = authError{err: assert.AnError, reason: "session_expired"}
+			},
+			args: []string{"checkmate"},
+			want: map[string]string{"success": "false", "error_reason": "session_expired"},
+		},
+		{
+			name: "a failure that is not one of the reasons of the plugin",
+			setup: func(_ *testing.T, r *runEnv) {
+				r.loginErr = authError{err: assert.AnError, reason: "login_failed"}
 			},
 			args: []string{"checkmate"},
 			want: map[string]string{"success": "false", "error_reason": "other"},
@@ -408,7 +420,7 @@ func TestPluginRunTelemetry_NothingTheUserTyped(t *testing.T) {
 			recorder := newEventRecorder(t, r.cli)
 			r.approve()
 
-			args := []string{"checkmate", "--tenant", pluginTestTenant, "--validators=sk_live_SECRETVALUE", "customer-xyz.eu.auth0.com", "hunter2-password", "--json", "--csv", "secret.txt"}
+			args := []string{"checkmate", "--tenant", pluginTestTenant, "--validators=sk_live_SECRETVALUE", "customer-xyz.eu.auth0.com", "hunter2-password", "--json", "secret.txt"}
 			if test.mode != "" {
 				args = append(args, test.mode, "--code=7")
 			}
@@ -908,4 +920,68 @@ func TestPluginRunTelemetry_LinkedRunsAreNotTracked(t *testing.T) {
 		assert.Equal(t, "CLI - Plugin - Run", events[0].Event)
 		assert.Equal(t, "1.0.0", events[0].Properties["plugin_version"])
 	})
+}
+
+// TestPluginRunReasonsAreCounted fails when a reason that the run of a plugin
+// raises after the plugin was verified is not on the allowlist of the analytics
+// package, because such a run would be counted as "other".
+func TestPluginRunReasonsAreCounted(t *testing.T) {
+	// These are raised before the plugin is verified, so the run is not counted.
+	notCounted := map[string]bool{"plugin_ambiguous_subcommand": true}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "plugin_run.go", nil, 0)
+	require.NoError(t, err)
+
+	found := map[string]bool{}
+
+	literal := func(expr ast.Expr) (string, bool) {
+		basic, ok := expr.(*ast.BasicLit)
+		if !ok || basic.Kind != token.STRING {
+			return "", false
+		}
+
+		value, err := strconv.Unquote(basic.Value)
+
+		return value, err == nil
+	}
+
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.KeyValueExpr:
+			if key, ok := n.Key.(*ast.Ident); ok && key.Name == "reason" {
+				if reason, ok := literal(n.Value); ok {
+					found[reason] = true
+				}
+			}
+		case *ast.AssignStmt:
+			for i, left := range n.Lhs {
+				selector, ok := left.(*ast.SelectorExpr)
+				if !ok || selector.Sel.Name != "reason" || i >= len(n.Rhs) {
+					continue
+				}
+
+				if reason, ok := literal(n.Rhs[i]); ok {
+					found[reason] = true
+				}
+			}
+		}
+
+		return true
+	})
+
+	// The sources must have been read: these reasons are in plugin_run.go.
+	require.True(t, found["plugin_exit"] && found["plugin_secret_invalid"] && found["credentials_refresh_failed"], "%v", slices.Sorted(maps.Keys(found)))
+
+	for _, reason := range slices.Sorted(maps.Keys(found)) {
+		if notCounted[reason] {
+			continue
+		}
+
+		assert.True(t, analytics.IsPluginReason(reason), "the reason %q is raised by a plugin run and is not on the allowlist of the analytics events", reason)
+	}
+
+	// The login that the run opens can fail with these as well.
+	for _, reason := range []string{"session_expired", "stored_token_unavailable"} {
+		assert.True(t, analytics.IsPluginReason(reason), reason)
+	}
 }

@@ -225,6 +225,19 @@ type entry struct {
 	name   string
 	marker string
 	reason string
+
+	// Whether the name is text of the publisher that has no fixed form, such as a
+	// file path. A word of it that is wider than a line is cut, as one of a
+	// reason is, so that it cannot run past the edge of the screen.
+	freeName bool
+}
+
+// nameSpan returns the span of the name of the entry.
+func (e entry) nameSpan() span {
+	sp := cyanSpan(e.name)
+	sp.free = e.freeName
+
+	return sp
 }
 
 // screen builds a consent screen.
@@ -266,7 +279,7 @@ func (s *screen) item(e entry) {
 		spans = append(spans, faintSpan(e.kind))
 	}
 
-	spans = append(spans, cyanSpan(e.name))
+	spans = append(spans, e.nameSpan())
 	if e.marker != "" {
 		spans = append(spans, faintSpan(e.marker).apart())
 	}
@@ -312,7 +325,7 @@ const changeLabelCells = 7
 // change adds an item of the screen of an update: the kind of change, the kind of
 // item and its name on a line, then the reason indented below.
 func (s *screen) change(label, kind string, e entry, trail string) {
-	spans := []span{faintSpan(kind), cyanSpan(e.name)}
+	spans := []span{faintSpan(kind), e.nameSpan()}
 	if e.marker != "" {
 		spans = append(spans, faintSpan(e.marker).apart())
 	}
@@ -399,9 +412,10 @@ func secretKey(path string) string {
 	}, path)
 }
 
-// secretPathText cleans a secret path for the screen. Unlike freeText it never
-// cuts the path, because the person has to see all of the field they allow, and
-// a manifest already limits a path to 300 characters.
+// secretPathText cleans a secret path or a file path for the screen. Unlike
+// freeText it never cuts the path, because the person has to see all of the field
+// or file they allow, and a manifest already limits a path to 300 characters for
+// a secret and 1024 for a file.
 func secretPathText(path string) string {
 	return strings.Join(strings.Fields(plugins.SafeText(path)), " ")
 }
@@ -834,8 +848,11 @@ func hostEntry(h plugins.HostPermission) entry {
 	return entry{name: h.Host, reason: freeText(h.Reason)}
 }
 
+// fileEntry returns the entry of a file. The path is never cut, because the
+// person has to see all of the path they allow, and the end of it is what says
+// which file it is. A manifest already limits a path to 1024 characters.
 func fileEntry(f plugins.FilePermission) entry {
-	return entry{name: freeText(f.Path), marker: "(" + string(f.Access) + ")", reason: freeText(f.Reason)}
+	return entry{name: secretPathText(f.Path), marker: "(" + string(f.Access) + ")", reason: freeText(f.Reason), freeName: true}
 }
 
 func envEntry(e plugins.EnvPermission) entry {

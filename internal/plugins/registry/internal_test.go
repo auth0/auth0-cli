@@ -161,6 +161,8 @@ func TestTUFError(t *testing.T) {
 	}{
 		{name: "offline", err: fmt.Errorf("download: %w", ErrOffline), want: ErrOffline},
 		{name: "cancelled", err: fmt.Errorf("download: %w", context.Canceled), want: context.Canceled},
+		{name: "a deadline that passed", err: fmt.Errorf("check: %w", context.DeadlineExceeded), want: context.DeadlineExceeded},
+		{name: "a deadline that passed is an unreachable registry", err: fmt.Errorf("check: %w", context.DeadlineExceeded), want: ErrOffline},
 		{name: "insecure url", err: fmt.Errorf("download: %w", ErrInsecureURL), want: ErrInsecureURL},
 		{name: "a wrong version", err: &metadata.ErrBadVersionNumber{Msg: "bad version"}, want: ErrRollback},
 		{name: "an equal version", err: &metadata.ErrEqualVersionNumber{Msg: "equal version"}, want: ErrSignatureInvalid},

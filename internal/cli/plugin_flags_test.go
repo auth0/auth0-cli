@@ -167,6 +167,64 @@ func TestPluginFlags_Completion(t *testing.T) {
 	})
 }
 
+func TestPluginFlags_CompletionIsTheSameWithAndWithoutAllowedValues(t *testing.T) {
+	t.Setenv(agentModeEnvVar, "false")
+
+	r := newRunEnv(t, metadataFixtureCommands())
+	tree := r.tree()
+
+	// The command of the plugin has no allowed values, and scan has. A flag of the CLI
+	// that is marked the way the CLI marks them makes cobra leave the flags of a
+	// plugin out, and both must offer them.
+	require.NoError(t, tree.PersistentFlags().SetAnnotation("debug", cobra.BashCompOneRequiredFlag, []string{"false"}))
+
+	plain, _, err := tree.Find([]string{"checkmate"})
+	require.NoError(t, err)
+
+	enum, _, err := tree.Find([]string{"checkmate", "scan"})
+	require.NoError(t, err)
+
+	for _, cmd := range []*cobra.Command{plain, enum} {
+		cmd.InitDefaultHelpFlag()
+		require.NotNil(t, cmd.ValidArgsFunction, cmd.CommandPath())
+	}
+
+	t.Run("the flags that cobra left out", func(t *testing.T) {
+		offered, directive := enum.ValidArgsFunction(enum, nil, "--")
+
+		assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+		assert.Contains(t, offered, "--format\tOutput format (one of: table, json)")
+		assert.Contains(t, offered, "--depth\tHow deep")
+
+		offered, directive = plain.ValidArgsFunction(plain, nil, "--")
+
+		assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+		assert.Contains(t, offered, "--validators\tThe validators to run")
+	})
+
+	t.Run("the values still come first", func(t *testing.T) {
+		offered, directive := enum.ValidArgsFunction(enum, []string{"--format"}, "")
+
+		assert.Equal(t, []cobra.Completion{"table", "json"}, offered)
+		assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+	})
+
+	t.Run("an argument of the plugin falls back the same way", func(t *testing.T) {
+		for _, cmd := range []*cobra.Command{plain, enum} {
+			offered, directive := cmd.ValidArgsFunction(cmd, []string{"first"}, "sec")
+
+			assert.Empty(t, offered, cmd.CommandPath())
+			assert.Equal(t, cobra.ShellCompDirectiveDefault, directive, cmd.CommandPath())
+		}
+	})
+
+	t.Run("the names of subcommands are not completed with files", func(t *testing.T) {
+		_, directive := plain.ValidArgsFunction(plain, nil, "")
+
+		assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
+	})
+}
+
 func TestPluginFlags_CommandsJSON(t *testing.T) {
 	r := newRunEnv(t, metadataFixtureCommands())
 

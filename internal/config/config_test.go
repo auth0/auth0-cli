@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -22,6 +23,29 @@ func TestDefaultPath(t *testing.T) {
 	actualPath := defaultPath()
 
 	assert.Equal(t, expectedPath, actualPath)
+}
+
+func TestDefaultPathFor(t *testing.T) {
+	known := func() (string, error) { return "/users/kunal", nil }
+	unknown := func() (string, error) { return "", errors.New("$HOME is not defined") }
+
+	tests := []struct {
+		name string
+		home string
+		fn   func() (string, error)
+		want string
+	}{
+		{"HOME is used first", "/home/me", known, "/home/me/.config/auth0/config.json"},
+		{"HOME is used when the system knows no home", "/home/me", unknown, "/home/me/.config/auth0/config.json"},
+		{"an empty HOME falls back to the home of the system", "", known, "/users/kunal/.config/auth0/config.json"},
+		{"no home at all stays relative", "", unknown, ".config/auth0/config.json"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, defaultPathFor(test.home, test.fn))
+		})
+	}
 }
 
 func TestConfig_PluginsDir(t *testing.T) {

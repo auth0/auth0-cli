@@ -292,7 +292,7 @@ func (v *pluginChangeView) AsTableHeader() []string {
 }
 
 func (v *pluginChangeView) AsTableRow() []string {
-	return []string{v.ID, v.Version, v.Action}
+	return []string{plugins.SafeText(v.ID), plugins.SafeText(v.Version), plugins.SafeText(v.Action)}
 }
 
 func (v *pluginChangeView) Object() any {

@@ -276,5 +276,20 @@ func (c *Config) saveToDisk() error {
 }
 
 func defaultPath() string {
-	return path.Join(os.Getenv("HOME"), ".config", "auth0", "config.json")
+	return defaultPathFor(os.Getenv("HOME"), os.UserHomeDir)
+}
+
+// defaultPathFor returns the default path of the config file under the home
+// directory. An empty HOME falls back to userHomeDir, which helps on Windows
+// only, where it reads the USERPROFILE variable. On Unix it reads HOME too, so
+// it finds nothing more. When no home directory is known, the path is relative
+// to the current directory.
+func defaultPathFor(home string, userHomeDir func() (string, error)) string {
+	if home == "" {
+		if dir, err := userHomeDir(); err == nil {
+			home = dir
+		}
+	}
+
+	return path.Join(home, ".config", "auth0", "config.json")
 }

@@ -295,34 +295,6 @@ func (s secretPath) complete(reached uint32) bool {
 	return reached&(1<<len(s)) != 0
 }
 
-// matches reports whether the path leads to the member that the pattern points
-// at: every step has to match, and there can be no more and no fewer steps. A
-// descendant step matches one or more steps of the path, the last of which is the
-// member it names, so the same path can match a pattern in more than one way.
-//
-// It follows the pattern with the set of the places in it that the steps so far
-// can have reached, so the work is bound by the length of the path times the
-// length of the pattern, and a body nested deeply cannot make it explode. It is
-// the same as registry.MatchSecretPath, which the contract vectors check, and
-// the stripper does the same one step at a time with advance.
-func (s secretPath) matches(path []pathStep) bool {
-	// The pattern ends in a name, so the member must be called that. This keeps
-	// most of the members from reaching the loop below.
-	if len(path) == 0 || !s[len(s)-1].matches(path[len(path)-1]) {
-		return false
-	}
-
-	reached := startOfPath
-
-	for _, actual := range path {
-		if reached = s.advance(reached, actual); reached == 0 {
-			return false
-		}
-	}
-
-	return s.complete(reached)
-}
-
 // matches reports whether one step of a path is the step of a pattern: an item
 // for an item, and a member of the same name, without regard to case, for a
 // member.
@@ -370,21 +342,6 @@ func (p *Policy) KeepSecrets(patterns []string) (*Policy, error) {
 	copied.keptPaths = kept
 
 	return &copied, nil
-}
-
-// isSecret reports whether the member at the path is one that responses must not
-// carry. The last step of the path is the member. It is one of the fields that
-// are removed at any depth, or it is at one of the paths, and it is not at one of
-// the kept paths.
-func (p *Policy) isSecret(path []pathStep) bool {
-	if len(path) == 0 || path[len(path)-1].item {
-		return false
-	}
-
-	_, secret := p.anywhere[foldName(path[len(path)-1].name)]
-	secret = secret || slices.ContainsFunc(p.secretPaths, func(s secretPath) bool { return s.matches(path) })
-
-	return secret && !slices.ContainsFunc(p.keptPaths, func(s secretPath) bool { return s.matches(path) })
 }
 
 // foldName returns the name with every letter replaced by the smallest letter

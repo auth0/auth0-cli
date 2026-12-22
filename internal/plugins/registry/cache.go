@@ -2,6 +2,8 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,14 +21,16 @@ import (
 )
 
 // The files and directories in the cache directory of a registry. The
-// directory metadata holds the latest root, timestamp, snapshot and targets
-// metadata, and the directory roots holds every root after the one that is
-// embedded in the CLI, as <version>.root.json.
+// directory metadata holds the latest timestamp, snapshot and targets metadata,
+// the directory roots holds every root after the one that is embedded in the CLI,
+// as <version>.root.json, and the directory refs holds the files that list the
+// versions of a plugin, as <sha256>.json.
 const (
 	indexFileName   = "index.json"
 	stateFileName   = "state.json"
 	metadataDirName = "metadata"
 	rootsDirName    = "roots"
+	refsDirName     = "refs"
 )
 
 // The names of the roles of the signed metadata, and of their files.
@@ -117,7 +121,9 @@ type verified struct {
 	FinalRoot int64
 
 	// The latest metadata of each role, and the index that the targets metadata
-	// vouches for.
+	// vouches for. The latest root is not stored as a file of its own, because it
+	// is the embedded root or one of the files in roots, and Root is only kept to
+	// find FinalRoot.
 	Root, Timestamp, Snapshot, Targets, Index []byte
 }
 
@@ -143,6 +149,83 @@ func rootFilePath(version int64) string {
 	return path.Join(rootsDirName, strconv.FormatInt(version, 10)+".root.json")
 }
 
+// refFilePath returns the path, relative to the cache directory, of the cached
+// file that lists the versions of a plugin and has the hash.
+func refFilePath(hash string) string {
+	return path.Join(refsDirName, hash+".json")
+}
+
+// validHash reports whether hash is a lowercase hex SHA-256 digest, which makes
+// it safe to use as a file name.
+func validHash(hash string) bool {
+	if len(hash) != sha256.Size*2 {
+		return false
+	}
+
+	_, err := hex.DecodeString(hash)
+
+	return err == nil && strings.ToLower(hash) == hash
+}
+
+// readCachedRef returns the cached file of a ref, when there is one and it still
+// has the hash that the index pins. The cache is not trusted, so a file that
+// does not match is the same as no file.
+func (c *Client) readCachedRef(ref *Ref) ([]byte, bool) {
+	if c.Dir == "" || !validHash(ref.SHA256) {
+		return nil, false
+	}
+
+	data, err := c.readCacheFile(refFilePath(ref.SHA256), maxIndexBytes)
+	if err != nil {
+		return nil, false
+	}
+
+	sum := sha256.Sum256(data)
+
+	return data, hex.EncodeToString(sum[:]) == ref.SHA256
+}
+
+// storeRef keeps the file of a ref, which has the hash that the index pins, in
+// the cache. It reports nothing when that fails, because the file can always be
+// downloaded again. The name is the hash, so the file is never replaced by
+// different content, and it needs no lock.
+func (c *Client) storeRef(ref *Ref, data []byte) {
+	if c.Dir == "" || !validHash(ref.SHA256) {
+		return
+	}
+
+	if err := os.MkdirAll(c.cachePath(refsDirName), cacheDirPerm); err != nil {
+		return
+	}
+
+	_ = writeFileAtomic(c.cachePath(refFilePath(ref.SHA256)), data)
+}
+
+// pruneRefs deletes the cached files of refs that the index no longer lists, so
+// that the directory does not grow with every version of a plugin. The caller
+// holds the lock. It reports nothing when it fails.
+func (c *Client) pruneRefs(index *Index) {
+	entries, err := os.ReadDir(c.cachePath(refsDirName))
+	if err != nil {
+		return
+	}
+
+	pinned := make(map[string]bool, len(index.Plugins))
+
+	for _, plugin := range index.Plugins {
+		if plugin.Ref != nil {
+			pinned[plugin.Ref.SHA256] = true
+		}
+	}
+
+	for _, entry := range entries {
+		hash, found := strings.CutSuffix(entry.Name(), ".json")
+		if found && validHash(hash) && !pinned[hash] {
+			_ = os.Remove(c.cachePath(path.Join(refsDirName, entry.Name())))
+		}
+	}
+}
+
 // metadataFilePath returns the path, relative to the cache directory, of the
 // cached metadata of a role.
 func metadataFilePath(fileName string) string {
@@ -162,7 +245,7 @@ func metadataFilePath(fileName string) string {
 // Every state that a crash between two renames can leave behind must fail
 // closed, which is why the order is: the state, then the roots from the lowest
 // version up, then the removal of the cached roots above the last one, then the
-// root, timestamp, snapshot and targets metadata, and the index last. The roots
+// timestamp, snapshot and targets metadata, and the index last. The roots
 // above the last one only exist when a refresh replaced a cached chain that did
 // not verify, and they have to go because a reader walks every root it finds.
 // With only the new state in place, the index is older than the highest version.
@@ -183,17 +266,16 @@ func (c *Client) persist(accepted verified, current state) error {
 	files := []cacheFile{{name: stateFileName, data: encoded, limit: maxStateBytes}}
 
 	for _, version := range slices.Sorted(maps.Keys(accepted.Roots)) {
-		files = append(files, cacheFile{name: rootFilePath(version), data: accepted.Roots[version], limit: maxMetadataBytes})
+		files = append(files, cacheFile{name: rootFilePath(version), data: accepted.Roots[version], limit: maxRootBytes})
 	}
 
 	if accepted.FinalRoot > 0 {
 		for _, version := range c.cachedRootsAbove(accepted.FinalRoot) {
-			files = append(files, cacheFile{name: rootFilePath(version), limit: maxMetadataBytes, remove: true})
+			files = append(files, cacheFile{name: rootFilePath(version), limit: maxRootBytes, remove: true})
 		}
 	}
 
 	files = append(files,
-		cacheFile{name: metadataFilePath(rootFileName), data: accepted.Root, limit: maxMetadataBytes},
 		cacheFile{name: metadataFilePath(timestampFileName), data: accepted.Timestamp, limit: maxMetadataBytes},
 		cacheFile{name: metadataFilePath(snapshotFileName), data: accepted.Snapshot, limit: maxMetadataBytes},
 		cacheFile{name: metadataFilePath(targetsFileName), data: accepted.Targets, limit: maxMetadataBytes},

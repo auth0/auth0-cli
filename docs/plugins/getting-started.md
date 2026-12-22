@@ -224,7 +224,7 @@ When the plugin exits with a code other than zero, `auth0` exits with the same c
 
 ### Flags and arguments
 
-The CLI reads its own flags wherever you put them: `--tenant`, `--debug`, `--no-input`, `--no-color`, `--agent-mode`, `--json`, `--json-compact`, `--csv` and `--help`. It passes every other argument to the plugin as you typed it, without checking it. Everything after a bare `--` goes to the plugin untouched. The help and shell completion of a plugin show the default, the allowed values and the required mark of its flags. They are for you to read, and the CLI does not check them. The plugin does.
+The CLI reads its own flags wherever you put them: `--agent-mode`, `--debug`, `--no-color`, `--no-input` and `--tenant`, then `--json`, `--json-compact`, `--csv` and `--help`. It passes every other argument to the plugin as you typed it, without checking it. Everything after a bare `--` goes to the plugin untouched. The help and shell completion of a plugin show the default, the allowed values and the required mark of its flags. They are for you to read, and the CLI does not check them. The plugin does.
 
 A plugin can have commands of several words, such as `auth0 checkmate report show`. Type the words one after the other, directly after the plugin name. A word that is only a heading for the commands below it shows its list of commands when you run it.
 
@@ -294,7 +294,7 @@ If you decline, the old version stays active and the command says so:
 
 If there is no terminal to ask in, or you use `--no-input` or agent mode, the old version also stays active. The command then fails and says why. See [Agent mode and automation](automation.md).
 
-Once a day, after a plugin runs, the CLI can print a hint when a newer version is available or when the installed version is deprecated:
+Once a day for each plugin, after the plugin runs, the CLI can print a hint when a newer version is available or when the installed version is deprecated:
 
 ```text
  ▸    checkmate 1.1.0 is available. Run: auth0 plugin update checkmate

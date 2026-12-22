@@ -239,6 +239,20 @@ func (r *Repo) replaceRootKeys(keep int, old bool) {
 	r.nextRoot(r.roleKeys[RoleRoot])
 }
 
+// GrowRootKeys publishes a new root of the next version that has n more root
+// keys, signed by every root key. The threshold stays what it was. It makes the
+// root big, because with ML-DSA keys every key and every signature adds a few
+// kilobytes, which is what a root looks like after many rotations.
+func (r *Repo) GrowRootKeys(n int) {
+	r.t.Helper()
+
+	for range n {
+		r.addKey(RoleRoot)
+	}
+
+	r.nextRoot(r.roleKeys[RoleRoot])
+}
+
 // SignWithRetiredKey makes the repository sign the next metadata of the role
 // with the key that was retired last instead of its current key, which a client
 // must reject once the root says that key is no longer the one.

@@ -235,9 +235,9 @@ func (a *Approvals) RemoveTenant(tenant string) error {
 }
 
 // remove changes the approvals with drop, which reports whether it changed
-// anything. It does nothing when there is no approvals file. A file that cannot be trusted is deleted instead: consent can only
-// shrink here, and removing a plugin or logging out must not be blocked by a bad
-// file. A directory that has content, in the place of the file, is not deleted
+// anything. It does nothing when there is no approvals file. A file that cannot
+// be trusted is deleted instead: consent can only shrink here, and removing a
+// plugin or logging out must not be blocked by a bad file. A directory that has content, in the place of the file, is not deleted
 // recursively, so removing it fails with the error of the operating system, and
 // the CLI never empties a directory it did not create.
 func (a *Approvals) remove(drop func(current table) bool) error {
@@ -256,7 +256,7 @@ func (a *Approvals) remove(drop func(current table) bool) error {
 		return nil
 	}
 
-	release, err := a.lock(context.Background())
+	release, err := a.lockToRemove(context.Background())
 	if err != nil {
 		return err
 	}

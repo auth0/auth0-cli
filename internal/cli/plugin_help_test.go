@@ -11,6 +11,7 @@ import (
 
 	"github.com/auth0/auth0-cli/internal/ansi"
 	"github.com/auth0/auth0-cli/internal/plugins"
+	"github.com/auth0/auth0-cli/internal/plugins/runner"
 )
 
 // setHelpColors turns the colors of the ansi package on or off for one test.
@@ -24,6 +25,15 @@ func setHelpColors(t *testing.T, on bool) {
 		ansi.ForceColors, ansi.EnvironmentOverrideColors = force, override
 		ansi.Initialize(disable)
 	})
+}
+
+// helpOwnedFlags returns the flags that the CLI owns, as the help of a plugin
+// lists them.
+func helpOwnedFlags() []runner.OwnedFlag {
+	root := buildRootCmd(&cli{})
+	addPersistentFlags(root, &cli{})
+
+	return ownedFlags(root)
 }
 
 // helpFixture is a command that has everything the help shows.
@@ -50,10 +60,10 @@ func helpFixture() (*plugins.Manifest, *plugins.Command) {
 
 func TestPluginHelp_Render(t *testing.T) {
 	manifest, command := helpFixture()
-	help := pluginHelp{id: manifest.ID, manifest: manifest, command: command}
+	help := pluginHelp{id: manifest.ID, manifest: manifest, command: command, owned: helpOwnedFlags()}
 
 	const rest = "\n\n" +
-		"- The CLI reads its own flags (--tenant, --debug, --no-input, --no-color, --agent-mode, --json, --json-compact, --csv and --help) wherever they are.\n" +
+		"- The CLI reads its own flags (--agent-mode, --debug, --no-color, --no-input, --tenant, --json, --json-compact, --csv and --help) wherever they are.\n" +
 		"- Every other argument goes to the plugin as it was typed. The CLI does not check the flags of the plugin.\n" +
 		"- Everything after a bare -- goes to the plugin untouched. Type a subcommand directly after the name of the plugin."
 
@@ -84,8 +94,8 @@ func TestPluginHelp_Render(t *testing.T) {
 				"Output: --json, --json-compact, --csv, agent mode\n\n" +
 				"Exit codes:\n  1   Failed.\n  10  Findings were reported for at least one resource of the tenant, so the\n      scan is not clean.\n\n" +
 				"This command comes from the plugin auth0/checkmate 1.2.3. It runs only on a\ntenant where you approved the permissions of the plugin: see them and approve\nthem with `auth0 plugin approve checkmate`.\n\n" +
-				"- The CLI reads its own flags (--tenant, --debug, --no-input, --no-color,\n" +
-				"  --agent-mode, --json, --json-compact, --csv and --help) wherever they are.\n" +
+				"- The CLI reads its own flags (--agent-mode, --debug, --no-color, --no-input,\n" +
+				"  --tenant, --json, --json-compact, --csv and --help) wherever they are.\n" +
 				"- Every other argument goes to the plugin as it was typed. The CLI does not\n" +
 				"  check the flags of the plugin.\n" +
 				"- Everything after a bare -- goes to the plugin untouched. Type a subcommand\n" +
@@ -112,8 +122,8 @@ func TestPluginHelp_Render(t *testing.T) {
 	t.Run("the plain long help is the unwrapped text, without escapes", func(t *testing.T) {
 		setHelpColors(t, true)
 
-		assert.Equal(t, tests[0].want, pluginLong(manifest.ID, manifest, command))
-		assert.NotContains(t, pluginLong(manifest.ID, manifest, command), "\x1b")
+		assert.Equal(t, tests[0].want, pluginLong(manifest.ID, manifest, command, helpOwnedFlags()))
+		assert.NotContains(t, pluginLong(manifest.ID, manifest, command, helpOwnedFlags()), "\x1b")
 	})
 
 	t.Run("a command without scopes", func(t *testing.T) {
@@ -154,7 +164,7 @@ func TestPluginHelp_Styles(t *testing.T) {
 	setHelpColors(t, true)
 
 	manifest, command := helpFixture()
-	got := pluginHelp{id: manifest.ID, manifest: manifest, command: command}.render(80, terminalPluginStyle)
+	got := pluginHelp{id: manifest.ID, manifest: manifest, command: command, owned: helpOwnedFlags()}.render(80, terminalPluginStyle)
 
 	require.NotEqual(t, "x", ansi.Bold("x"), "colors are on")
 
@@ -307,7 +317,7 @@ func TestPluginHelp_CommandsListingStaysPlain(t *testing.T) {
 	description, _ := nodes[0]["description"].(string)
 
 	manifest := &plugins.Manifest{ID: pluginTestID, Version: "1.0.0", Description: "Checks", Commands: fixtureCommands()}
-	plain := pluginLong(pluginTestID, manifest, &manifest.Commands[1])
+	plain := pluginLong(pluginTestID, manifest, &manifest.Commands[1], ownedFlags(r.tree()))
 
 	assert.NotContains(t, out, "\x1b")
 	assert.NotContains(t, description, "\x1b")

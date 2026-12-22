@@ -33,9 +33,12 @@ func (*tree) started() error {
 	return nil
 }
 
-// terminate asks the plugin, and its group when it has one, to stop.
+// terminate asks the plugin, and its group when it has one, to stop. A process
+// that was stopped, by a signal of the terminal or of the plugin itself, holds
+// the request until it continues, so the signal to continue follows it.
 func (t *tree) terminate() {
 	t.send(syscall.SIGTERM)
+	t.send(syscall.SIGCONT)
 }
 
 // kill ends the plugin, and its group when it has one, without a chance to clean
