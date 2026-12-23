@@ -15,9 +15,17 @@ const asidePrefix = ".aside-"
 
 // moveAside renames the version directory to a name next to it, so that it can
 // be put back, and returns that name. It returns an empty string when there is
-// no such directory. The caller holds the store lock and has removed the
-// leftovers of earlier installs, so the name is free.
-func moveAside(dir, version string) (string, error) {
+// no such directory. The caller holds the store lock, has already removed the
+// leftovers of earlier installs that it could, and has downloaded and verified
+// the replacement, so the copies that are in the way are no longer needed.
+//
+// A leftover under the name is deleted first: it is a copy that did not verify,
+// or one that an earlier install could not delete. The exception is a leftover
+// that verifies while the directory does not, which is the copy that has to be
+// kept. The directory is deleted instead, and the leftover takes its place as the
+// copy that was set aside. A deletion that fails, as it does on Windows for a
+// running executable, is an error, and nothing else is changed.
+func (s *Store) moveAside(id string, e *entry, dir, version string) (string, error) {
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	} else if err != nil {
@@ -26,11 +34,45 @@ func moveAside(dir, version string) (string, error) {
 
 	aside := filepath.Join(filepath.Dir(dir), asidePrefix+version)
 
+	if _, err := os.Lstat(aside); err == nil {
+		if s.asideReplaces(id, e, version, dir, aside) {
+			if err := os.RemoveAll(dir); err != nil {
+				return "", fmt.Errorf("failed to remove %s, which does not verify and must make way for the copy in %s: %w", dir, aside, err)
+			}
+
+			return aside, nil
+		}
+
+		if err := os.RemoveAll(aside); err != nil {
+			return "", fmt.Errorf("failed to remove %s, which an earlier install left behind: %w", aside, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("failed to look at %s: %w", aside, err)
+	}
+
 	if err := renameFile(dir, aside); err != nil {
 		return "", fmt.Errorf("failed to move %s aside: %w", dir, err)
 	}
 
 	return aside, nil
+}
+
+// asideReplaces reports whether the aside directory holds the copy of the version
+// that the lockfile lists while the directory in place does not verify, which is
+// the one case where the aside directory must not be deleted. The entry is the
+// plugin as the lockfile has it, or nil.
+func (s *Store) asideReplaces(id string, e *entry, version, dir, aside string) bool {
+	if e == nil || e.Versions[version] == nil || !isCanonicalVersion(version) {
+		return false
+	}
+
+	if _, err := s.verifyIn(id, e, version, dir); err == nil {
+		return false
+	}
+
+	_, err := s.verifyIn(id, e, version, aside)
+
+	return err == nil
 }
 
 // putBack undoes the move of a new directory to final: it removes whatever is at
@@ -65,8 +107,9 @@ func putBack(cause error, final, aside string) error {
 // directory may never have been committed, but it may also fail for a reason that
 // has nothing to do with a crash, such as a directory that others can write to,
 // so it is only replaced when the copy that was set aside verifies. When neither
-// verifies both are left as they are, and the install or Verify that follows
-// reports the problem. In any other case the copy is deleted. The entry is the plugin as the
+// verifies both are left as they are, and an install that follows replaces them
+// once it has downloaded the version, see moveAside, while Verify reports the
+// problem. In any other case the copy is deleted. The entry is the plugin as the
 // lockfile has it, or nil, and the caller holds the store lock.
 func (s *Store) removeAsides(id string, e *entry) {
 	dir, err := s.pluginPath(id)
@@ -89,10 +132,15 @@ func (s *Store) removeAsides(id string, e *entry) {
 
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
-				if renameFile(aside, final) == nil {
-					continue
-				}
-			case err == nil:
+				// The copy stays when it cannot be moved back, because it is the only
+				// one. An install that follows puts a new one in place, and the next one
+				// removes this one.
+				_ = renameFile(aside, final)
+
+				continue
+			case err != nil:
+				continue
+			default:
 				if _, err := s.verifyVersion(id, e, version); err != nil {
 					if _, err := s.verifyIn(id, e, version, aside); err != nil {
 						continue

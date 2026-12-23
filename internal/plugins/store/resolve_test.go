@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
@@ -282,6 +283,41 @@ func TestInstall_Engines(t *testing.T) {
 			assert.Equal(t, test.cli, engines.CLIVersion)
 			assert.Equal(t, "checkmate 1.0.0 requires auth0-cli "+test.constraint+". You have "+test.cli+".", err.Error())
 			assert.Zero(t, f.requests("1.0.0"))
+		})
+	}
+}
+
+func TestCheckEngines(t *testing.T) {
+	tests := []struct {
+		name    string
+		engines *plugins.Engines
+		cli     string
+		wantErr string
+	}{
+		{"no engines needs nothing", nil, "1.39.0", ""},
+		{"a CLI that is new enough", &plugins.Engines{Auth0CLI: ">=1.39.0 <2.0.0"}, "1.39.0", ""},
+		{"a dev build skips the check", &plugins.Engines{Auth0CLI: ">=9.0.0"}, "dev", ""},
+		{"an empty version skips the check", &plugins.Engines{Auth0CLI: ">=9.0.0"}, "", ""},
+		{"a CLI that is too old", &plugins.Engines{Auth0CLI: ">=1.40.0"}, "1.39.0", "checkmate 1.0.0 requires auth0-cli >=1.40.0. You have 1.39.0."},
+		{"a CLI that is too new", &plugins.Engines{Auth0CLI: ">=1.39.0 <2.0.0"}, "2.0.0", "checkmate 1.0.0 requires auth0-cli >=1.39.0 <2.0.0. You have 2.0.0."},
+		{"a constraint that cannot be read is not met", &plugins.Engines{Auth0CLI: "newer"}, "1.39.0", "invalid engines constraint"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := store.CheckEngines(testID, "1.0.0", test.engines, test.cli)
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, test.wantErr)
+
+			var unmet *store.EnginesError
+
+			assert.Equal(t, strings.HasPrefix(test.wantErr, "checkmate"), errors.As(err, &unmet))
 		})
 	}
 }

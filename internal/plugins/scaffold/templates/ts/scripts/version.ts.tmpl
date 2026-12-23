@@ -1,14 +1,23 @@
 // The version rules of the release command.
 
-// A semantic version without build metadata.
+// The longest version that the Auth0 CLI accepts in plugin.json.
+const maxVersionLength = 64;
+
+// The versions that the Auth0 CLI accepts in plugin.json: numbers of at most 19
+// digits and a lowercase prerelease, without build metadata. It follows the
+// version pattern of the plugin schema.
 const semver =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+  /^(0|[1-9]\d{0,18})\.(0|[1-9]\d{0,18})\.(0|[1-9]\d{0,18})(-(0|[1-9]\d*|\d*[a-z-][0-9a-z-]*)(\.(0|[1-9]\d*|\d*[a-z-][0-9a-z-]*))*)?$/;
+
+const validVersion = (text: string): boolean => text.length <= maxVersionLength && semver.test(text);
 
 /** Returns the version that request leads to: patch, minor, major or an exact version. */
 export function nextVersion(current: string, request: string): string {
-  const parts = semver.exec(current);
+  const parts = current.length <= maxVersionLength ? semver.exec(current) : null;
   if (!parts) {
-    throw new Error(`the version "${current}" is not a semantic version such as 1.2.3`);
+    throw new Error(
+      `the version "${current}" is not a semantic version such as 1.2.3 (lowercase, no build metadata, at most ${maxVersionLength} characters)`,
+    );
   }
   const [, major = "", minor = "", patch = "", prerelease = ""] = parts;
 
@@ -24,9 +33,11 @@ export function nextVersion(current: string, request: string): string {
     return `${major}.${minor}.${up(patch)}`;
   }
 
-  if (!semver.test(request)) {
-    const hint = request.startsWith("v") && semver.test(request.slice(1)) ? ` Write ${request.slice(1)} without the v.` : "";
-    throw new Error(`"${request}" is not patch, minor, major or a semantic version such as 1.2.3 (no build metadata).${hint}`);
+  if (!validVersion(request)) {
+    const hint = request.startsWith("v") && validVersion(request.slice(1)) ? ` Write ${request.slice(1)} without the v.` : "";
+    throw new Error(
+      `"${request}" is not patch, minor, major or a semantic version such as 1.2.3 (lowercase, no build metadata, at most ${maxVersionLength} characters).${hint}`,
+    );
   }
   if (request === current) {
     throw new Error(`${current} is already the current version`);
@@ -74,7 +85,7 @@ export function readVersion(text: string): string | undefined {
 
 /** Replaces the top-level "version" and leaves every other character as it was. */
 export function setVersion(text: string, version: string): string {
-  if (!semver.test(version)) {
+  if (!validVersion(version)) {
     throw new Error(`"${version}" is not a semantic version`);
   }
   const span = versionSpan(text);

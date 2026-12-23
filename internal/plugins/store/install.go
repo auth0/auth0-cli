@@ -204,8 +204,10 @@ func (s *Store) install(ctx context.Context, index *registry.Index, id, requeste
 	// Whatever is at the final path stays where it is until the lockfile points at
 	// the new directory. It is a version that failed verification, a leftover, or
 	// a different build of this version that the registry published again, and
-	// the lockfile may still list it, so it is only moved aside.
-	aside, err := moveAside(final, p.version)
+	// the lockfile may still list it, so it is only moved aside. The new directory
+	// is verified at this point, so a copy that an earlier install left aside
+	// does not stand in the way.
+	aside, err := s.moveAside(id, e, final, p.version)
 	if err != nil {
 		return Result{}, err
 	}

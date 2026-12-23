@@ -1058,6 +1058,8 @@ func TestClient_Status(t *testing.T) {
 		{name: "exactly at the default offline grace", age: 7 * 24 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "7 days ago"},
 		{name: "past the default offline grace", age: 7*24*time.Hour + time.Second, wantStale: true, wantWarning: "installed plugins cannot run"},
 		{name: "past a short check interval", policy: registry.Policy{CheckIntervalHours: 1}, age: 90 * time.Minute, wantStale: true, wantRunnable: true, wantWarning: "1 hour ago"},
+		{name: "within a check interval above the longest one", policy: registry.Policy{CheckIntervalHours: 8760, OfflineGraceDays: 30}, age: 7 * 24 * time.Hour, wantRunnable: true},
+		{name: "past the longest check interval", policy: registry.Policy{CheckIntervalHours: 8760, OfflineGraceDays: 30}, age: 7*24*time.Hour + time.Second, wantStale: true, wantRunnable: true, wantWarning: "7 days ago"},
 		{name: "within a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 47 * time.Hour, wantStale: true, wantRunnable: true, wantWarning: "47 hours ago"},
 		{name: "past a short offline grace", policy: registry.Policy{OfflineGraceDays: 2}, age: 49 * time.Hour, wantStale: true, wantWarning: "installed plugins cannot run"},
 		{name: "a refresh a little in the future", age: -time.Minute, wantRunnable: true},

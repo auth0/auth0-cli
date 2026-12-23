@@ -10,7 +10,7 @@
         user: { name: 'User / Agent', sub: 'person or AI agent', trust: 'neutral', zone: 'machine', col: 0, row: 0 },
         project: { name: 'Plugin project', sub: 'plugin.json + build', trust: 'untrusted', zone: 'machine', col: 0, row: 1 },
         cli: { name: 'auth0 CLI', trust: 'trusted', zone: 'machine', col: 1, container: true },
-        cache: { name: 'Registry cache', sub: 'index.json + .sig', trust: 'trusted', zone: 'machine', col: 2, row: 0 },
+        cache: { name: 'Registry cache', sub: 'signed metadata + index', trust: 'trusted', zone: 'machine', col: 2, row: 0 },
         approvals: { name: 'Approvals file', sub: 'approvals.json', trust: 'trusted', zone: 'machine', col: 2, row: 1 },
         store: { name: 'Store + lockfile', sub: 'store/ + plugins.lock.json', trust: 'trusted', zone: 'machine', col: 2, row: 2 },
         devlinks: { name: 'Dev links file', sub: 'dev-links.json', trust: 'trusted', zone: 'machine', col: 2, row: 3 },
@@ -19,7 +19,7 @@
         repo: { name: 'Plugin repo', sub: 'GitHub', trust: 'untrusted', zone: 'services', col: 3, row: 1 },
         actions: { name: 'Release workflow', sub: 'GitHub Actions', trust: 'untrusted', zone: 'services', col: 4, row: 1 },
         release: { name: 'GitHub release', sub: 'archives + checksums', trust: 'untrusted', zone: 'services', col: 5, row: 1 },
-        registry: { name: 'Signed registry', sub: 'index.json + .sig', trust: 'trusted', zone: 'services', col: 5, row: 0 },
+        registry: { name: 'Signed registry', sub: 'signed metadata + index', trust: 'trusted', zone: 'services', col: 5, row: 0 },
         mgmt: { name: 'Management API', sub: 'acme.us.auth0.com', trust: 'neutral', zone: 'auth0', col: 6, row: 0 },
         'c-prescan': { name: 'Pre-scan flags', parent: 'cli', trust: 'trusted', chip: true },
         'c-verify': { name: 'Verify binary', parent: 'cli', trust: 'trusted', chip: true },
@@ -124,12 +124,12 @@
       var RUN_REGISTRY = {
         actors: ['c-registry', 'cache'], from: 'cli', to: 'cache', label: 'load the verified index',
         title: 'Index check: not revoked, still usable',
-        text: 'The CLI reads its cached index, which was verified when it was saved. Revocation is checked here, so a withdrawn version stops as soon as the CLI has seen the new index.',
+        text: 'The CLI reads its cached index and verifies it again, without the network. Revocation is checked here, so a withdrawn version stops as soon as the CLI has seen the new index.',
         data: [{
           label: 'Checks', lines: [
             ok('auth0/checkmate 1.0.0 is not on the revocation list'),
             ok('the index is not expired and is inside the 7 day offline grace period'),
-            note('A copy older than 24 hours is refreshed for up to 10 seconds. If that fails, the saved copy runs with a warning while it is still inside the grace period.')]
+            note('A copy older than 24 hours, an expired copy and a missing copy are refreshed for up to 10 seconds. If the registry cannot be reached, a copy that is still usable runs with a warning inside the grace period. The run is refused only when the refresh fails and no usable copy is left.')]
         }]
       };
       var RUN_CALLCHECK = {
@@ -237,33 +237,38 @@
               data: [{ label: 'Command', lines: ['$ auth0 plugin install checkmate', 'tenant: ' + TENANT + ' (default tenant, or --tenant)'] }]
             },
             {
-              actors: ['c-registry', 'registry'], from: 'cli', to: 'registry', label: 'GET index.json and index.json.sig',
-              title: 'Fetch the signed index and its signature',
-              text: 'The CLI downloads the registry index and the signature from the registry. It trusts neither yet. Plugin records can sit in files that the index pins by hash, and those are checked against that hash as well.',
+              actors: ['c-registry', 'registry'], from: 'cli', to: 'registry', label: 'GET the signed metadata and the index',
+              title: 'Fetch the signed metadata and the index',
+              text: 'The registry is a TUF repository. The CLI downloads its signed metadata, then the index that the metadata names. It trusts none of it yet. Plugin records can sit in files that the index pins by hash, and those are checked against that hash as well.',
               data: [{
                 label: 'Requests (default registry URL)', lines: [
-                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/index.json',
-                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/index.json.sig',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/<N>.root.json',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/timestamp.json',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/<N>.snapshot.json',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/<N>.targets.json',
+                  'GET https://raw.githubusercontent.com/auth0/cli-plugins-registry/registry/targets/<sha256>.index.json',
+                  note('<N> is a version number and <sha256> is the hash of the index. The root request looks for a newer root than the one the CLI has, and it normally finds none. The index is downloaded only when the saved one is not the one that the targets file names.'),
                   note(FETCH_NOTE)]
               }]
             },
             {
               actors: ['c-registry'], from: 'c-registry', to: 'c-registry',
-              title: 'Verify the signature, the expiry and rollback',
-              text: 'The Ed25519 signature is checked against public keys compiled into the CLI. No environment variable or config file can add a key. An expired index, or one older than the newest the CLI has accepted, is refused.',
+              title: 'Verify the metadata, the expiry and rollback',
+              text: 'The metadata is checked against the root that is built into the CLI, and against any newer roots that the root chain leads to. No environment variable or config file can add or replace that root. Expired metadata is refused. So is metadata or an index that is older than what the CLI accepted before, so an old copy cannot be replayed. A registry that has stopped re-signing shows as an expired timestamp, so a frozen registry is noticed.',
               data: [{
                 label: 'Checks', lines: [
-                  ok('signature valid for the keyId in index.json.sig'),
-                  ok('the index is not expired'),
-                  ok('the index is not older than the newest one accepted before (state.json)'),
+                  ok('the metadata has enough valid signatures for the root, and its files fit together'),
+                  ok('the index has the length and hash that the targets file gives'),
+                  ok('nothing is expired, and the index has not expired'),
+                  ok('nothing is older than the newest the CLI accepted before (state.json)'),
                   no('never falls back to an index that was not verified'),
                   note('On failure: "The auth0 registry index failed signature verification."')]
               }]
             },
             {
-              actors: ['c-registry', 'cache'], from: 'c-registry', to: 'cache', label: 'index + signature + state.json',
-              title: 'Cache the verified index and pick the version',
-              text: 'Only a verified index is written to the registry cache. The CLI then picks the latest version of checkmate that is not revoked, has a build for this machine, and accepts this CLI version.',
+              actors: ['c-registry', 'cache'], from: 'c-registry', to: 'cache', label: 'metadata + index + state.json',
+              title: 'Cache the verified index and choose the version',
+              text: 'Only verified metadata and a verified index are written to the registry cache. The CLI then takes the latest version of checkmate, or the one that was asked for, and stops when that version is revoked, has no build for this machine, or does not accept this CLI version.',
               data: [{
                 label: 'Resolution', lines: [
                   ok('auth0/checkmate 1.0.0 is not on the revocation list'),
@@ -781,7 +786,7 @@
             {
               actors: ['cli', 'plugin'], from: 'cli', to: 'plugin', label: 'SIGTERM to the process group', status: 'fail',
               title: 'Timeout reached: ask the whole group to stop',
-              text: 'The CLI asks the plugin and everything it started to stop. Ctrl-C or SIGTERM sent to the CLI is passed on the same way. A second Ctrl-C kills the plugin and everything it started, and the CLI exits at once.',
+              text: 'The CLI asks the plugin and everything it started to stop. Ctrl-C or SIGTERM sent to the CLI is passed on the same way, and the plugin can still call the API during its grace period. A second Ctrl-C kills the plugin and everything it started, and the CLI exits at once.',
               data: [{ label: 'Signal', lines: ['SIGTERM, to the process group', note('On Windows the request is a Ctrl-Break to the group, on a best effort basis.')] }]
             },
             {
@@ -805,7 +810,7 @@
             {
               actors: ['cli', 'user'], from: 'cli', to: 'user', label: 'error, exit 1', status: 'fail',
               title: 'A structured error with a reason',
-              text: 'The CLI exits 1 after a timeout, and 130 after Ctrl-C. The error class is "plugin" and the reason says what happened, so scripts can tell a plugin failure from a CLI failure.',
+              text: 'The CLI exits 1 after a timeout, and 130 after Ctrl-C, where JSON and agent mode print the plugin_interrupted error too. The error class is "plugin" and the reason says what happened, so scripts can tell a plugin failure from a CLI failure.',
               data: [
                 { label: 'Human mode (stderr)', lines: ['Checkmate 1.0.0 did not finish within 10m0s and was stopped.'] },
                 { label: 'Agent mode (stderr)', lines: ['{"error":{"code":"plugin","reason":"plugin_timeout","message":"checkmate 1.0.0 did not finish within 10m0s and was stopped","details":{"pluginId":"auth0/checkmate","version":"1.0.0","exitCode":1,"deniedCalls":[]}}}'] },
@@ -1184,7 +1189,8 @@
                   'Next:',
                   '  cd checkmate',
                   '  go mod tidy && go build -o checkmate .',
-                  '  AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link',
+                  '  export AUTH0_CLI_PLUGIN_DEV_MODE=true',
+                  '  auth0 plugin dev link',
                   '  auth0 plugin approve checkmate',
                   '  auth0 checkmate',
                   'dev-policy.json holds the scope rules of the linked build. Edit it when the plugin calls routes the starter does not cover, and run auth0 plugin approve checkmate again after any change.',

@@ -40,6 +40,12 @@ const (
 // stale.
 const clockSkew = 5 * time.Minute
 
+// maxCheckInterval is the longest that an index counts as fresh, whatever its
+// policy says. The policy is part of the index, so whoever signs an index with a
+// stolen key could otherwise keep clients from asking for the next one, and with
+// it from the recovery of the registry, for as long as the format allows.
+const maxCheckInterval = 7 * 24 * time.Hour
+
 // lockFileName is the name of the file in the cache directory that processes
 // lock while they refresh the registry.
 const lockFileName = ".lock"
@@ -195,11 +201,32 @@ func (c *Client) refresh(ctx context.Context) (*Index, state, error) {
 		return nil, state{}, expiredError(index.Expires)
 	}
 
-	if index.Version < before.HighestVersion {
+	// A root that was seen is never forgotten, even when the file with it was lost.
+	// Without this, whoever hides the newer roots could have the keys that they
+	// replaced accepted again, and make the exception below apply a second time.
+	if accepted.FinalRoot < before.RootVersion {
+		return nil, state{}, rootRollbackError(accepted.FinalRoot, before.RootVersion)
+	}
+
+	// An index is never older than the highest version accepted before, with one
+	// exception. A key that signs the index can be stolen, and the thief can sign
+	// an index with a version so high that no honest index is ever newer. The
+	// registry recovers by replacing the online keys in a new root, which is
+	// signed by the root keys, so only the owners of the root keys can make one,
+	// and the thief of an online key cannot. The highest version on record was accepted under keys
+	// that the registry no longer vouches for, so it does not apply to an index
+	// that the new keys sign. Metadata that the replaced keys signed does not
+	// verify against the new root, so it cannot be served again.
+	if index.Version < before.HighestVersion && !before.keysReplacedBy(accepted) {
 		return nil, state{}, rollbackError(index.Version, before.HighestVersion)
 	}
 
-	current := state{HighestVersion: index.Version, LastRefresh: now}
+	current := state{
+		HighestVersion: index.Version,
+		LastRefresh:    now,
+		TargetsKeys:    accepted.TargetsKeys,
+		RootVersion:    accepted.FinalRoot,
+	}
 
 	if err := c.persist(accepted, current); err != nil {
 		return nil, state{}, err
@@ -390,7 +417,7 @@ func (c *Client) status(index *Index, current state) Status {
 	now := c.now()
 	age := now.Sub(current.LastRefresh)
 	grace := time.Duration(policy.OfflineGraceDays) * 24 * time.Hour
-	interval := time.Duration(policy.CheckIntervalHours) * time.Hour
+	interval := min(time.Duration(policy.CheckIntervalHours)*time.Hour, maxCheckInterval)
 
 	// A refresh that lies in the future would make the index look fresh for as
 	// long as the clock stays behind it, so it counts as stale.
@@ -584,6 +611,12 @@ func expiredError(expires time.Time) error {
 // rollbackError returns an error that wraps ErrRollback.
 func rollbackError(version, highest int) error {
 	return fmt.Errorf("%w (version %d is older than version %d)", ErrRollback, version, highest)
+}
+
+// rootRollbackError returns an error that wraps ErrRollback for a chain of roots
+// that ends before the root that an index was accepted under.
+func rootRollbackError(version, seen int64) error {
+	return fmt.Errorf("%w (root version %d is older than root version %d)", ErrRollback, version, seen)
 }
 
 // describeAge describes a duration in whole days or hours.

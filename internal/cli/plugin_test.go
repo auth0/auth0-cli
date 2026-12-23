@@ -661,6 +661,41 @@ func TestPluginCommands_IndexFreshness(t *testing.T) {
 	}
 }
 
+// A build that embeds no trusted registry root cannot verify any index. The error
+// has a class and a reason of its own, and says that the CLI has to be updated,
+// not that the registry has to be reached.
+func TestPluginCommands_NoTrustedRegistryRoot(t *testing.T) {
+	commands := [][]string{
+		{"plugin", "search"},
+		{"plugin", "info", "checkmate"},
+		{"plugin", "install", "checkmate"},
+		{"plugin", "update", "checkmate"},
+		{"plugin", "update", "--all"},
+	}
+
+	for _, args := range commands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			e := newPluginEnv(t)
+			e.publish(e.index(e.release("1.0.0")))
+
+			// A root that is not usable, which is what a build without one has.
+			e.svc.client.Root = []byte("{}")
+
+			err := e.run(args...)
+
+			require.ErrorIs(t, err, registry.ErrNoTrustedKeys)
+
+			class, reason := reasonOf(err)
+			assert.Equal(t, "validation", class)
+			assert.Equal(t, "plugin_registry_no_root", reason)
+			assert.Contains(t, err.Error(), "this build of the auth0 CLI cannot use the plugin registry yet")
+			assert.Contains(t, err.Error(), "Update the auth0 CLI")
+			assert.NotContains(t, err.Error(), "Reconnect")
+			assert.Empty(t, e.stdout.String())
+		})
+	}
+}
+
 func TestWithRegistryNextAction(t *testing.T) {
 	const command = "auth0 plugin search"
 
@@ -1103,7 +1138,7 @@ func TestNewPluginService(t *testing.T) {
 		dir := filepath.Join(home, ".config", "auth0", "plugins")
 
 		assert.Equal(t, dir, svc.store.Dir)
-		assert.Equal(t, buildinfo.Version, svc.store.CLIVersion)
+		assert.Equal(t, buildinfo.EnginesVersion(), svc.store.CLIVersion)
 		assert.Equal(t, dir, svc.approvals.Dir)
 		assert.Same(t, svc.approvals, svc.store.Approvals)
 		assert.Same(t, svc.client, svc.store.Versions)
@@ -3728,7 +3763,9 @@ func TestApprovePluginCmd_Linked(t *testing.T) {
 		build.writePolicy(t, `{"rules":[
 			{"method":"GET","path":"/api/v2/clients","anyOf":["read:clients"]},
 			{"method":"DELETE","path":"/api/v2/users/{id}","anyOf":["read:users"]},
-			{"method":"POST","path":"/api/v2/clients","anyOf":["read:clients","create:clients"]}
+			{"method":"POST","path":"/api/v2/clients","anyOf":["read:clients","create:clients"]},
+			{"method":"PATCH","path":"/api/v2/clients/{id}","anyOf":["update:clients"],"fieldScopes":["read:client_keys"]},
+			{"method":"PUT","path":"/api/v2/roles/{id}","anyOf":["update:roles"],"fieldScopes":["update:role_members"]}
 		]}`)
 		e.link(build)
 		e.answer("y\n")
@@ -3739,7 +3776,48 @@ func TestApprovePluginCmd_Linked(t *testing.T) {
 
 		assert.Contains(t, out, "The rule DELETE /api/v2/users/{id} lets the plugin make a DELETE call with only read scopes (read:users). Check that this is what you expect.")
 		assert.NotContains(t, out, "The rule GET /api/v2/clients lets the plugin")
-		assert.NotContains(t, out, "The rule POST /api/v2/clients lets the plugin")
+		assert.Contains(t, out, "The rule POST /api/v2/clients lets the plugin make a POST call with only read scopes (read:clients). Check that this is what you expect.", "any one scope that allows the call is enough")
+		assert.Contains(t, out, "The rule PATCH /api/v2/clients/{id} lets the plugin make a PATCH call with only read scopes (read:client_keys). Check that this is what you expect.", "a field scope allows the call too")
+		assert.NotContains(t, out, "The rule PUT /api/v2/roles/{id} lets the plugin")
+	})
+
+	t.Run("shows the field scopes of a rule and the extra secret fields", func(t *testing.T) {
+		e := newDevEnv(t)
+		build := writeDevBuild(t, "2.0.0", fixtureCommands(), stubExecutable)
+		build.writePolicy(t, `{"rules":[
+			{"method":"GET","path":"/api/v2/clients","anyOf":["read:clients"],"fieldScopes":["read:client_keys","read:client_credentials"]},
+			{"method":"GET","path":"/api/v2/{a}/{b}","anyOf":["read:users"],"fieldScopes":["read:logs"]}
+		],"secretFields":{"anywhere":["api_key"],"paths":["$[*].options.bindPassword"]}}`)
+		e.link(build)
+		e.answer("y\n")
+
+		require.NoError(t, e.run("plugin", "approve", "checkmate", "--tenant", pluginTestTenant))
+
+		out := e.stderr.String()
+
+		assert.Contains(t, out, "GET /api/v2/clients  allows: read:clients  field scopes: read:client_keys, read:client_credentials\n")
+		assert.Contains(t, out, "GET /api/v2/{a}/{b}  allows: read:users  field scopes: read:logs\n")
+		assert.Contains(t, out, "The rule GET /api/v2/{a}/{b} matches any resource, so it would let the plugin make any GET call with the scopes read:users, read:logs.")
+		assert.Contains(t, out, "Removed from every response, at any depth, besides the default fields: api_key")
+		assert.Contains(t, out, "Removed from every response, at these paths, besides the default fields: $[*].options.bindPassword")
+		assert.Less(t, strings.Index(out, "field scopes: read:logs"), strings.Index(out, "Approve for "+pluginTestTenant+"?"), "the rules come before the question")
+
+		file, err := devpolicy.Load(filepath.Join(build.Dir, devpolicy.FileName))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{pluginTestTenant: devpolicy.ConsentHash(build.Manifest.PermissionsHash(), file)}, e.approvedHashes(pluginTestID), "what is shown does not change what is approved")
+	})
+
+	t.Run("shows no line for secret fields when the dev policy lists none", func(t *testing.T) {
+		e := newDevEnv(t)
+		build := writeDevBuild(t, "2.0.0", fixtureCommands(), stubExecutable)
+		build.writePolicy(t, fixturePolicy)
+		e.link(build)
+		e.answer("y\n")
+
+		require.NoError(t, e.run("plugin", "approve", "checkmate", "--tenant", pluginTestTenant))
+
+		assert.NotContains(t, e.stderr.String(), "Removed from every response")
+		assert.NotContains(t, e.stderr.String(), "field scopes:")
 	})
 
 	t.Run("a dev policy that the registry would refuse is said so, and the manifest is still approved", func(t *testing.T) {

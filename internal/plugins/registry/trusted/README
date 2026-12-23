@@ -11,5 +11,14 @@ that embeds it walks forward to the current root by itself, so root keys and the
 keys of the other roles can be rotated without a new CLI release, as long as
 each new root is signed by a threshold of the keys of the root before it.
 
-No production root is embedded yet, see the TODO in ../root.go. Until then every
-verification fails with ErrNoTrustedKeys, which is the safe default.
+No production root is embedded yet, see the TODO in ../build_default.go. Until
+then every verification fails with ErrNoTrustedKeys, which is the safe default.
+
+The tests named TestEmbeddedRoot guard this directory. When root.json is missing
+they check that the client fails closed, unless AUTH0_CLI_REQUIRE_REGISTRY_ROOT
+is "true", which makes a missing root fail the test. The beta release workflow
+does not set it for now and only warns about a missing root. When root.json exists they check that it is version 1,
+signed by its own keys, has 3 root keys with a
+threshold of 2 and one key for each of the targets, snapshot and timestamp
+roles, shares no key between roles, uses consistent snapshots, and has nothing
+in common with the test root.

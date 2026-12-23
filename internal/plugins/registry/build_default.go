@@ -17,9 +17,10 @@ const allowLoopbackHTTP = false
 // add the production root as trusted/root.json. It is the version 1 root of the
 // registry: 3 root keys with a threshold of 2, and one key each for the targets,
 // snapshot and timestamp roles, with consistent snapshots. Document the key
-// ceremony in the release process, and check that the root is present and
-// verifies in a release build. Until then every verification fails with
-// ErrNoTrustedKeys, which is the safe default.
+// ceremony in the release process. The beta release workflow warns while the root
+// is missing, and checks it with the tests named TestEmbeddedRoot once it is
+// there. Set AUTH0_CLI_REQUIRE_REGISTRY_ROOT there to block instead. Until then
+// every verification fails with ErrNoTrustedKeys, which is the safe default.
 //
 //go:embed trusted
 var trustedFS embed.FS

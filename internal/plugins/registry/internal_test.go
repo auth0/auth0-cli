@@ -23,6 +23,12 @@ import (
 // test can wrap it.
 var StageTempFile = plugins.StageTempFile
 
+// EmbeddedRoot returns the root that this build embeds, which is empty when it
+// embeds none.
+func EmbeddedRoot() []byte {
+	return embeddedRoot()
+}
+
 // SetStageFile replaces the function that writes a file of the cache to a
 // temporary file, and returns a function that puts the original back.
 func SetStageFile(stage func(dir, name string, data []byte) (string, error)) (restore func()) {
@@ -289,6 +295,65 @@ func TestRejectCaseVariants(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			assert.Equal(t, test.want, rejectCaseVariants(test.document, reflect.TypeFor[outer]()))
+		})
+	}
+}
+
+func TestStateKeysReplacedBy(t *testing.T) {
+	tests := []struct {
+		name     string
+		state    state
+		accepted verified
+		want     bool
+	}{
+		{
+			name:     "a state without keys",
+			state:    state{RootVersion: 1},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"b"}},
+		},
+		{
+			name:     "the same root",
+			state:    state{TargetsKeys: []string{"a"}, RootVersion: 2},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"b"}},
+		},
+		{
+			name:     "an older root",
+			state:    state{TargetsKeys: []string{"a"}, RootVersion: 3},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"b"}},
+		},
+		{
+			name:     "a later root with the same keys",
+			state:    state{TargetsKeys: []string{"a", "b"}, RootVersion: 1},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"a", "b"}},
+		},
+		{
+			name:     "a later root that adds a key",
+			state:    state{TargetsKeys: []string{"a"}, RootVersion: 1},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"a", "b"}},
+		},
+		{
+			name:     "a later root that replaces the key",
+			state:    state{TargetsKeys: []string{"a"}, RootVersion: 1},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"b"}},
+			want:     true,
+		},
+		{
+			name:     "a later root that removes one of two keys",
+			state:    state{TargetsKeys: []string{"a", "b"}, RootVersion: 1},
+			accepted: verified{FinalRoot: 3, TargetsKeys: []string{"a"}},
+			want:     true,
+		},
+		{
+			name:     "a later root that replaces one of two keys",
+			state:    state{TargetsKeys: []string{"a", "b"}, RootVersion: 1},
+			accepted: verified{FinalRoot: 2, TargetsKeys: []string{"a", "c"}},
+			want:     true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, test.state.keysReplacedBy(test.accepted))
 		})
 	}
 }

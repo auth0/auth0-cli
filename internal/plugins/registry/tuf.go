@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,7 @@ func (c *Client) fetchMetadata(ctx context.Context, chain rootChain, now time.Ti
 	}
 
 	accepted.FinalRoot = final.Signed.Version
+	accepted.TargetsKeys = slices.Sorted(slices.Values(final.Signed.Roles[metadata.TARGETS].KeyIDs))
 
 	for _, data := range fetch.roots {
 		root, err := metadata.Root().FromBytes(data)

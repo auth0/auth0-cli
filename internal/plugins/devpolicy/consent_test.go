@@ -91,6 +91,43 @@ func TestFile_CopyRules(t *testing.T) {
 	assert.Equal(t, []string{"read:clients"}, file.Rules[0].AnyOf, "the copy shares nothing with the file")
 }
 
+func TestFile_WriteWithReadScopes(t *testing.T) {
+	tests := []struct {
+		name    string
+		rule    registry.ScopeRule
+		flagged bool
+		read    []string
+	}{
+		{"a change with a read scope", registry.ScopeRule{Method: "DELETE", Path: "/api/v2/users/{id}", AnyOf: []string{"read:users"}}, true, []string{"read:users"}},
+		{"a change with a read scope among others", registry.ScopeRule{Method: "POST", Path: "/api/v2/clients", AnyOf: []string{"read:clients", "create:clients"}}, true, []string{"read:clients"}},
+		{"a change with a read field scope", registry.ScopeRule{Method: "PATCH", Path: "/api/v2/clients/{id}", AnyOf: []string{"update:clients"}, FieldScopes: []string{"read:client_keys"}}, true, []string{"read:client_keys"}},
+		{"a change with read scopes of both kinds", registry.ScopeRule{Method: "PUT", Path: "/api/v2/x", AnyOf: []string{"read:a"}, FieldScopes: []string{"read:b"}}, true, []string{"read:a", "read:b"}},
+		{"a change with no read scope", registry.ScopeRule{Method: "PATCH", Path: "/api/v2/clients/{id}", AnyOf: []string{"update:clients"}, FieldScopes: []string{"update:client_keys"}}, false, nil},
+		{"a read call with a read scope", registry.ScopeRule{Method: "GET", Path: "/api/v2/clients", AnyOf: []string{"read:clients"}}, false, []string{"read:clients"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			file := &File{Rules: []registry.ScopeRule{test.rule}}
+
+			if test.flagged {
+				assert.Equal(t, file.Rules, file.WriteWithReadScopes())
+			} else {
+				assert.Empty(t, file.WriteWithReadScopes())
+			}
+
+			assert.Equal(t, test.read, ReadScopes(test.rule))
+		})
+	}
+}
+
+func TestAllowingScopes(t *testing.T) {
+	rule := registry.ScopeRule{AnyOf: []string{"read:a", "read:b"}, FieldScopes: []string{"read:c"}}
+
+	assert.Equal(t, []string{"read:a", "read:b", "read:c"}, AllowingScopes(rule))
+	assert.Equal(t, []string{"read:a"}, AllowingScopes(registry.ScopeRule{AnyOf: []string{"read:a"}}))
+}
+
 func TestFile_BroadRules(t *testing.T) {
 	tests := []struct {
 		path  string

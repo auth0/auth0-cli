@@ -295,7 +295,7 @@ func (c *cli) pluginStore() *store.Store {
 
 	dir := c.Config.PluginsDir()
 
-	installed := &store.Store{Dir: dir, CLIVersion: buildinfo.Version, Approvals: &approvals.Approvals{Dir: dir}}
+	installed := &store.Store{Dir: dir, CLIVersion: buildinfo.EnginesVersion(), Approvals: &approvals.Approvals{Dir: dir}}
 	if installed.CheckDir() != nil {
 		return nil
 	}
@@ -1356,6 +1356,19 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		}
 	}
 
+	// The CLI may have changed since the plugin was installed, so the engines of the
+	// installed version are checked on every run, before anyone logs in. A linked
+	// build is not held to them, as it is in no registry.
+	if p.link == nil {
+		if err := store.CheckEngines(p.id, verified.Version, verified.Manifest.Engines, svc.store.CLIVersion); err != nil {
+			if _, unmet := errors.AsType[*store.EnginesError](err); unmet {
+				err = fmt.Errorf("%w Use a version of the auth0 CLI in that range, or look for another version of the plugin with: auth0 plugin update %s", err, plugins.NameOf(p.id))
+			}
+
+			return validationError{err: err, reason: "plugin_engines_unmet"}
+		}
+	}
+
 	// A linked build is in no registry, so the rules it runs against come from its
 	// dev policy and the registry is not asked.
 	var index *registry.Index
@@ -1485,7 +1498,11 @@ func (p *pluginCommand) run(cmd *cobra.Command, spec plugins.Command, lead []str
 		cfg.DevPolicyFile = devpolicy.PathFor(p.link.Path, p.link.Policy)
 	}
 
-	gate, err := proxy.Start(runCtx, cfg)
+	// The proxy does not stop with the run context. An interrupt, SIGTERM or SIGHUP
+	// asks the plugin to stop, and it gets its grace period for that, in which it
+	// may still call the API to save its work. The proxy is closed after the
+	// runner has returned, by the deferred Close below.
+	gate, err := proxy.Start(context.WithoutCancel(runCtx), cfg)
 	if err != nil {
 		return err
 	}
@@ -1688,6 +1705,10 @@ func commandOf(manifest *plugins.Manifest, name string) (plugins.Command, bool) 
 // warning, as long as it is still good enough.
 func (p *pluginCommand) loadIndex(ctx context.Context, svc *pluginService, version string) (*registry.Index, error) {
 	unusable := func(why error) error {
+		if errors.Is(why, registry.ErrNoTrustedKeys) {
+			return noRegistryRootError(why)
+		}
+
 		return validationError{
 			err:    fmt.Errorf("%s %s was not run, because the registry index cannot be trusted: %w. Reconnect and run: auth0 plugin search", plugins.NameOf(p.id), version, why),
 			reason: "plugin_registry_unavailable",
@@ -1696,7 +1717,14 @@ func (p *pluginCommand) loadIndex(ctx context.Context, svc *pluginService, versi
 
 	index, status, err := svc.client.Load(ctx)
 
-	if err == nil && status.Stale {
+	// A saved index that is due for a refresh is refreshed. So is one that cannot be
+	// used as it is, because it expired, is older than one that was accepted before,
+	// fails its signature, cannot be read or is not there: a registry that can be reached may have
+	// a new one, and a person who is online would otherwise be told to reconnect.
+	// When the refresh fails, the error says why the run was refused.
+	if (err == nil && status.Stale) || errors.Is(err, registry.ErrExpired) || errors.Is(err, registry.ErrRollback) ||
+		errors.Is(err, registry.ErrSignatureInvalid) || errors.Is(err, registry.ErrNotCached) ||
+		errors.Is(err, registry.ErrInvalidIndex) || errors.Is(err, registry.ErrUnsupportedFormat) {
 		fresh, cancel := context.WithTimeout(ctx, pluginRefreshTimeout)
 		index, status, err = svc.client.EnsureFresh(fresh)
 
@@ -2036,7 +2064,7 @@ func (c *cli) newPluginSession() (*pluginSession, error) {
 
 	if tenant.IsAuthenticatedWithClientCredentials() {
 		session.renew = c.savedCredentialsRenewal(tenant, func(ctx context.Context, tenant *config.Tenant) error {
-			return tenant.RegenerateAccessToken(ctx)
+			return tenant.FetchAccessToken(ctx)
 		})
 	} else {
 		session.expiresAt = tenant.ExpiresAt
@@ -2048,23 +2076,48 @@ func (c *cli) newPluginSession() (*pluginSession, error) {
 // savedCredentialsRenewal returns how to renew the token of a tenant that is
 // logged in with client credentials: it gets a new token with the saved secret
 // and saves it, as setupWithAuthentication does when the token has expired.
-func (c *cli) savedCredentialsRenewal(tenant config.Tenant, regenerate func(ctx context.Context, tenant *config.Tenant) error) func(ctx context.Context) (string, error) {
+//
+// The renewal runs on a goroutine of the proxy while the run goes on, so other
+// commands may have changed the config file since this run read it. Only the
+// token of this tenant is saved, with Config.UpdateTenantToken, and not the whole
+// config that this run holds. When the tenant logged out or logged in as someone
+// else in the meantime, also while the token was fetched, the keyring and the
+// config are left alone and the plugin gets session_expired.
+func (c *cli) savedCredentialsRenewal(tenant config.Tenant, fetch func(ctx context.Context, tenant *config.Tenant) error) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		if err := regenerate(ctx, &tenant); err != nil {
+		if err := c.Config.EnsureLoginOnDisk(tenant); err != nil {
+			return "", renewalConfigError(tenant.Domain, err)
+		}
+
+		if err := fetch(ctx, &tenant); err != nil {
 			return "", authError{err: fmt.Errorf("failed to fetch access token using client credentials: %w", err), reason: "credentials_refresh_failed"}
 		}
 
-		if err := c.Config.AddTenant(tenant); err != nil {
-			return "", configPersistError(err)
+		token := tenant.AccessToken
+
+		if err := c.Config.EnsureLoginOnDisk(tenant); err != nil {
+			return "", renewalConfigError(tenant.Domain, err)
 		}
 
-		token := tenant.GetAccessToken()
-		if token == "" {
-			return "", authError{err: errors.New("the new access token could not be read back"), reason: "stored_token_unavailable"}
+		tenant.StoreAccessToken()
+
+		if err := c.Config.UpdateTenantToken(tenant); err != nil {
+			return "", renewalConfigError(tenant.Domain, err)
 		}
 
 		return token, nil
 	}
+}
+
+// renewalConfigError is the error of a renewal that could not use the config
+// file. A tenant that is no longer in the file logged out, and only the user can
+// start a session again, so the proxy is told to answer session_expired.
+func renewalConfigError(domain string, err error) error {
+	if errors.Is(err, config.ErrTenantNotFound) {
+		return fmt.Errorf("%w (%s is no longer logged in)", proxy.ErrReloginRequired, domain)
+	}
+
+	return configPersistError(err)
 }
 
 // Token returns the current access token.

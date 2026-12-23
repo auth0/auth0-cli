@@ -5,15 +5,18 @@
 # workflow finishes it. Needs the git tags, and gh with GH_TOKEN and GH_REPO.
 set -euo pipefail
 
-# A semantic version without build metadata: the tag and the archive names carry it.
-semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+# The versions that the Auth0 CLI accepts in plugin.json, which follow the version
+# pattern of the plugin schema: numbers of at most 19 digits and a lowercase
+# prerelease, without build metadata, in at most 64 characters. The tag and the
+# archive names carry it.
+semver='^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(-(0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*))*)?$'
 
 version=$(jq -er '.version | strings' plugin.json) || {
   echo "plugin.json has no version." >&2
   exit 1
 }
-[[ $version =~ $semver ]] || {
-  echo "The version in plugin.json is not a semantic version such as 1.2.3 (no build metadata)." >&2
+[[ $version =~ $semver && ${#version} -le 64 ]] || {
+  echo "The version in plugin.json is not a semantic version such as 1.2.3 (lowercase, no build metadata, at most 64 characters)." >&2
   exit 1
 }
 tag="v$version"

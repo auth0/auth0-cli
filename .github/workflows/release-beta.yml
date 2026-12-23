@@ -28,6 +28,16 @@ jobs:
           go-version-file: auth0-cli/go.mod
           check-latest: true
 
+      # A missing root is only a warning for now. Set AUTH0_CLI_REQUIRE_REGISTRY_ROOT
+      # to "true" here to block the release. A root that is not fit to ship always does.
+      - name: Check the embedded registry root
+        working-directory: auth0-cli
+        run: |
+          if [ ! -f internal/plugins/registry/trusted/root.json ]; then
+            echo "::warning title=No plugin registry root::This beta embeds no production registry root, so plugin commands that need the registry will not work."
+          fi
+          go test -count=1 -run '^TestEmbeddedRoot' ./internal/plugins/registry
+
       # GoReleaser marks SemVer prerelease tags (those with a "-suffix") as GitHub
       # prereleases. The beta formula and manifest are separate from the stable
       # auth0 package, so the stable formula and manifest are not touched.

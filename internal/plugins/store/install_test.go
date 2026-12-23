@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -385,6 +386,30 @@ func TestInstall_PutsBackAVersionAnInterruptedInstallLeftOnlyAside(t *testing.T)
 		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
 	})
 
+	t.Run("the only copy is kept when it cannot be moved back", func(t *testing.T) {
+		skipOnWindows(t)
+
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		require.NoError(t, os.Rename(f.versionDir("1.0.0"), aside(f, "1.0.0")))
+		f.server.Fail(artifactPath("1.0.0"), http.StatusInternalServerError)
+
+		restore := store.SetRenameFile(func(string, string) error { return errors.New("injected failure") })
+		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+
+		restore()
+		require.Error(t, err)
+		assert.FileExists(t, filepath.Join(aside(f, "1.0.0"), testBin))
+
+		result := f.install(index, "1.0.0")
+		assert.Equal(t, store.ActionUnchanged, result.Action)
+
+		_, err = f.store.Verify(testID)
+		require.NoError(t, err)
+	})
+
 	t.Run("a version the lockfile does not list is deleted", func(t *testing.T) {
 		f := newFixture(t)
 		index := f.index(f.release("1.0.0"), f.release("2.0.0"))
@@ -453,7 +478,7 @@ func TestInstall_OnlySwapsAnAsideCopyThatVerifies(t *testing.T) {
 		return filepath.Join(filepath.Dir(f.versionDir("1.0.0")), ".aside-1.0.0")
 	}
 
-	t.Run("neither copy verifies, so both are left alone", func(t *testing.T) {
+	t.Run("neither copy verifies, so the install replaces both", func(t *testing.T) {
 		f := newFixture(t)
 		index := f.index(f.release("1.0.0"))
 		f.install(index, "1.0.0")
@@ -464,14 +489,14 @@ func TestInstall_OnlySwapsAnAsideCopyThatVerifies(t *testing.T) {
 		require.NoError(t, os.Chmod(f.versionDir("1.0.0"), 0o770))
 		require.NoError(t, os.Chmod(aside(f), 0o770))
 
-		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
-		require.Error(t, err, "the problem is left to the install")
+		result := f.install(index, "1.0.0")
 
-		for _, dir := range []string{f.versionDir("1.0.0"), aside(f)} {
-			assert.DirExists(t, dir, "nothing is deleted")
-			assert.FileExists(t, filepath.Join(dir, testBin))
-			assert.FileExists(t, filepath.Join(dir, "plugin.json"))
-		}
+		assert.Equal(t, store.ActionInstalled, result.Action)
+		assert.Equal(t, 2, f.requests("1.0.0"), "the version is downloaded again")
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+
+		_, err := f.store.Verify(testID)
+		require.NoError(t, err)
 	})
 
 	t.Run("the copy in place fails and the aside copy does not verify either", func(t *testing.T) {
@@ -485,13 +510,17 @@ func TestInstall_OnlySwapsAnAsideCopyThatVerifies(t *testing.T) {
 		require.NoError(t, os.Link(filepath.Join(f.versionDir("1.0.0"), testBin), filepath.Join(t.TempDir(), "linked")))
 		require.NoError(t, os.WriteFile(filepath.Join(aside(f), testBin), []byte("changed"), 0o755))
 
-		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
-		require.Error(t, err)
+		result := f.install(index, "1.0.0")
 
-		changed, err := os.ReadFile(filepath.Join(aside(f), testBin))
+		assert.Equal(t, store.ActionInstalled, result.Action)
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+
+		binary, err := os.ReadFile(filepath.Join(f.versionDir("1.0.0"), testBin))
 		require.NoError(t, err)
-		assert.Equal(t, "changed", string(changed), "the aside copy was not replaced or deleted")
-		assert.FileExists(t, filepath.Join(f.versionDir("1.0.0"), testBin), "the copy in place was not deleted")
+		assert.NotEqual(t, "changed", string(binary))
+
+		_, err = f.store.Verify(testID)
+		require.NoError(t, err)
 	})
 
 	t.Run("the copy in place fails and the aside copy verifies, so the aside copy comes back", func(t *testing.T) {
@@ -512,6 +541,159 @@ func TestInstall_OnlySwapsAnAsideCopyThatVerifies(t *testing.T) {
 		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
 
 		_, err = f.store.Verify(testID)
+		require.NoError(t, err)
+	})
+}
+
+// lockDir puts a directory with a file into dir that cannot be deleted until the
+// returned function is called, as a running executable cannot be on Windows. It
+// is also called when the test ends, so that the directory can be cleaned up.
+func lockDir(t *testing.T, dir string) (unlock func()) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete the directory")
+	}
+
+	locked := filepath.Join(dir, "locked")
+
+	require.NoError(t, os.MkdirAll(locked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "file"), []byte("x"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o500))
+
+	unlock = func() { _ = os.Chmod(locked, 0o700) }
+	t.Cleanup(unlock)
+
+	return unlock
+}
+
+// Deleting a directory can fail part of the way, and the next install must get
+// past what that left behind.
+func TestInstall_GetsPastADirectoryThatCouldNotBeDeleted(t *testing.T) {
+	skipOnWindows(t)
+
+	aside := func(f *fixture) string {
+		return filepath.Join(filepath.Dir(f.versionDir("1.0.0")), ".aside-1.0.0")
+	}
+
+	// The helper "unlockWhenDownloading" frees the locked directory when the
+	// archive is requested, which is after the install tried to delete it and
+	// before it needs it gone.
+	unlockWhenDownloading := func(f *fixture, unlock func()) {
+		f.server.OnRequest(func(path string, _ int) {
+			if path == artifactPath("1.0.0") {
+				unlock()
+			}
+		})
+	}
+
+	t.Run("a leftover aside directory that is incomplete is replaced", func(t *testing.T) {
+		f := newFixture(t)
+		f.install(f.index(f.release("1.0.0")), "1.0.0")
+
+		require.NoError(t, os.MkdirAll(aside(f), 0o700))
+		unlockWhenDownloading(f, lockDir(t, aside(f)))
+
+		result := f.install(f.index(f.release("1.0.0", otherBuild)), "1.0.0")
+
+		assert.Equal(t, store.ActionInstalled, result.Action)
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+
+		verified, err := f.store.Verify(testID)
+		require.NoError(t, err)
+
+		binary, err := os.ReadFile(verified.Bin)
+		require.NoError(t, err)
+		assert.Equal(t, string(otherBinary), string(binary))
+	})
+
+	t.Run("a leftover aside directory that cannot be deleted is reported and nothing changes", func(t *testing.T) {
+		f := newFixture(t)
+		f.install(f.index(f.release("1.0.0")), "1.0.0")
+
+		require.NoError(t, os.MkdirAll(aside(f), 0o700))
+		lockDir(t, aside(f))
+
+		lockfile, err := os.ReadFile(f.lockfilePath())
+		require.NoError(t, err)
+
+		_, err = f.store.Install(t.Context(), f.index(f.release("1.0.0", otherBuild)), testID, "1.0.0", store.Options{})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "failed to remove "+aside(f))
+		assert.ErrorContains(t, err, "left behind")
+
+		after, err := os.ReadFile(f.lockfilePath())
+		require.NoError(t, err)
+		assert.Equal(t, string(lockfile), string(after), "the lockfile is as it was")
+
+		_, err = f.store.Verify(testID)
+		require.NoError(t, err, "the installed copy was not touched")
+	})
+
+	t.Run("a copy in place that fails and cannot be deleted does not cost the aside copy", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+
+		good, err := os.ReadFile(filepath.Join(aside(f), testBin))
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(f.versionDir("1.0.0"), testBin), []byte("changed"), 0o755))
+		lockDir(t, f.versionDir("1.0.0"))
+
+		_, err = f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "failed to remove "+f.versionDir("1.0.0"))
+
+		kept, err := os.ReadFile(filepath.Join(aside(f), testBin))
+		require.NoError(t, err, "the aside copy is still there")
+		assert.Equal(t, string(good), string(kept))
+	})
+
+	t.Run("a copy in place that fails makes way for the aside copy, which comes back when the install fails", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+		require.NoError(t, os.WriteFile(filepath.Join(f.versionDir("1.0.0"), testBin), []byte("changed"), 0o755))
+		unlockWhenDownloading(f, lockDir(t, f.versionDir("1.0.0")))
+
+		restore := store.SetRenameFile(func(oldPath, newPath string) error {
+			if filepath.Base(newPath) == "plugins.lock.json" {
+				return errors.New("injected failure")
+			}
+
+			return os.Rename(oldPath, newPath)
+		})
+
+		_, err := f.store.Install(t.Context(), index, testID, "1.0.0", store.Options{})
+
+		restore()
+
+		require.ErrorContains(t, err, "injected failure")
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is back in place")
+
+		_, err = f.store.Verify(testID)
+		require.NoError(t, err, "the copy that verified is the one in place")
+	})
+
+	t.Run("a copy in place that fails makes way for the aside copy, which is replaced when the install succeeds", func(t *testing.T) {
+		f := newFixture(t)
+		index := f.index(f.release("1.0.0"))
+		f.install(index, "1.0.0")
+
+		copyVersionDir(t, f.versionDir("1.0.0"), aside(f))
+		require.NoError(t, os.WriteFile(filepath.Join(f.versionDir("1.0.0"), testBin), []byte("changed"), 0o755))
+		unlockWhenDownloading(f, lockDir(t, f.versionDir("1.0.0")))
+
+		f.install(index, "1.0.0")
+
+		assert.Equal(t, []string{"1.0.0"}, f.installedVersions(), "the aside directory is gone")
+
+		_, err := f.store.Verify(testID)
 		require.NoError(t, err)
 	})
 }

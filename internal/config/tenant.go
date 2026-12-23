@@ -165,6 +165,18 @@ func (t *Tenant) CheckAuthenticationStatus() (string, error) {
 
 // RegenerateAccessToken regenerates the access token for the tenant.
 func (t *Tenant) RegenerateAccessToken(ctx context.Context) error {
+	if err := t.FetchAccessToken(ctx); err != nil {
+		return err
+	}
+
+	t.StoreAccessToken()
+
+	return nil
+}
+
+// FetchAccessToken gets a new access token with the saved client secret, and sets
+// it on the tenant without storing it.
+func (t *Tenant) FetchAccessToken(ctx context.Context) error {
 	clientSecret, err := keyring.GetClientSecret(t.Domain)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve client secret from keyring: %w", err)
@@ -185,9 +197,13 @@ func (t *Tenant) RegenerateAccessToken(ctx context.Context) error {
 	t.AccessToken = token.AccessToken
 	t.ExpiresAt = token.ExpiresAt
 
+	return nil
+}
+
+// StoreAccessToken moves the access token of the tenant to the keyring. When the
+// keyring cannot be used the token stays on the tenant, to be saved in the config.
+func (t *Tenant) StoreAccessToken() {
 	if err := keyring.StoreAccessToken(t.Domain, t.AccessToken); err == nil {
 		t.AccessToken = ""
 	}
-
-	return nil
 }

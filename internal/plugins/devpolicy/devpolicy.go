@@ -257,10 +257,32 @@ func (f *File) BroadRules() []registry.ScopeRule {
 	return broad
 }
 
+// AllowingScopes returns the scopes that allow the calls of a rule: the
+// alternatives followed by the field scopes. The proxy lets a call through when
+// the command declared any one of them.
+func AllowingScopes(rule registry.ScopeRule) []string {
+	return slices.Concat(rule.AnyOf, rule.FieldScopes)
+}
+
+// ReadScopes returns the scopes of AllowingScopes that start with "read:".
+func ReadScopes(rule registry.ScopeRule) []string {
+	var read []string
+
+	for _, scope := range AllowingScopes(rule) {
+		if strings.HasPrefix(scope, "read:") {
+			read = append(read, scope)
+		}
+	}
+
+	return read
+}
+
 // WriteWithReadScopes returns a copy of the rules that allow a POST, PUT, PATCH or
-// DELETE call with scopes that all start with "read:". Such a rule lets a plugin
-// change something while it holds only read access, which is rarely what the
-// person who wrote it meant.
+// DELETE call with a scope that starts with "read:", whether it is one of the
+// alternatives or a field scope. The proxy allows a call when the command
+// declared any one of the scopes of the rule, so such a rule lets a plugin change
+// something while it holds only read access, which is rarely what the person who
+// wrote it meant.
 func (f *File) WriteWithReadScopes() []registry.ScopeRule {
 	var flagged []registry.ScopeRule
 
@@ -271,11 +293,7 @@ func (f *File) WriteWithReadScopes() []registry.ScopeRule {
 			continue
 		}
 
-		if len(rule.AnyOf) == 0 {
-			continue
-		}
-
-		if slices.ContainsFunc(rule.AnyOf, func(scope string) bool { return !strings.HasPrefix(scope, "read:") }) {
+		if len(ReadScopes(rule)) == 0 {
 			continue
 		}
 

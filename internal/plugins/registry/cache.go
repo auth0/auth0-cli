@@ -56,6 +56,28 @@ type state struct {
 
 	// LastRefresh is when the cached index was last replaced by a verified one.
 	LastRefresh time.Time `json:"lastRefresh"`
+
+	// TargetsKeys are the sorted IDs of the keys of the targets role in the root
+	// that the index was accepted under, and RootVersion is the version of that
+	// root. They let a refresh tell that the keys that signed the index have been
+	// replaced by a new root, see refresh. A state that was written without them
+	// has neither, and a refresh stores them.
+	TargetsKeys []string `json:"targetsKeys,omitempty"`
+	RootVersion int64    `json:"rootVersion,omitempty"`
+}
+
+// keysReplacedBy reports whether the root that a refresh ended on replaced a key
+// of the targets role that the index was accepted under: it is a later root than
+// the one on record, and at least one recorded key is no longer in its targets
+// role. A state without recorded keys never says so.
+func (s state) keysReplacedBy(accepted verified) bool {
+	if len(s.TargetsKeys) == 0 || accepted.FinalRoot <= s.RootVersion {
+		return false
+	}
+
+	return slices.ContainsFunc(s.TargetsKeys, func(id string) bool {
+		return !slices.Contains(accepted.TargetsKeys, id)
+	})
 }
 
 // readCacheFile reads a file of the cache directory.
@@ -119,6 +141,10 @@ type verified struct {
 	// cache above it are removed, because they would be walked as part of the
 	// chain by whoever reads the cache. It is 0 when persist must not remove any.
 	FinalRoot int64
+
+	// TargetsKeys are the sorted IDs of the keys of the targets role in the last
+	// root.
+	TargetsKeys []string
 
 	// The latest metadata of each role, and the index that the targets metadata
 	// vouches for. The latest root is not stored as a file of its own, because it
@@ -248,7 +274,9 @@ func metadataFilePath(fileName string) string {
 // timestamp, snapshot and targets metadata, and the index last. The roots
 // above the last one only exist when a refresh replaced a cached chain that did
 // not verify, and they have to go because a reader walks every root it finds.
-// With only the new state in place, the index is older than the highest version.
+// With only the new state in place, the index is older than the highest version,
+// or the last root is older than the root in the state, which is what refuses the
+// cache when the keys were replaced and the versions start over.
 // With new roots in place the metadata and the index are checked against the
 // keys of the newest root, and metadata or an index that those keys no longer
 // vouch for do not verify. New targets metadata next to the old index does not

@@ -236,12 +236,12 @@ The exit code of a plugin is the exit code of the command. A plugin that finishe
 | You pressed Ctrl-C. | 130 |
 | The CLI refused or failed before the plugin started, such as a missing approval or a login that is needed. | 1 |
 
-In human output, the CLI prints no line of its own when a plugin exits with a non-zero code, because the plugin printed its own message. Failures that belong to the CLI are printed as before. A plugin exit is not sent to crash reporting. The usage event of the command records `outcome` as `plugin_exit` and the exit code of the process as `exit_code`.
+In human output, the CLI prints no line of its own when a plugin exits with a non-zero code, because the plugin printed its own message. Failures that belong to the CLI are printed as before. A plugin exit is not sent to crash reporting. The usage event of the plugin run records that the run failed and the reason `plugin_exit`. It does not carry the exit code. See [Telemetry](security.md#telemetry).
 
 With `--json`, `--json-compact` or agent mode, a failure prints one object on stderr, and the process still exits with the code in the table. The example below is the failure of an installed plugin in the current build, which does not embed a trusted registry root yet:
 
 ```json
-{"error":{"code":"validation","reason":"plugin_registry_unavailable","message":"checkmate 0.1.0 was not run, because the registry index cannot be trusted: no trusted registry keys are embedded in this build. Reconnect and run: auth0 plugin search"}}
+{"error":{"code":"validation","reason":"plugin_registry_no_root","message":"this build of the auth0 CLI cannot use the plugin registry yet. Update the auth0 CLI to a release that supports plugins: no trusted registry keys are embedded in this build"}}
 ```
 
 The `code` is a class of failure: `usage`, `validation`, `auth`, `not_found`, `plugin` or `unknown`. The `reason` says which failure it was. A failure of the plugin run itself, which has the reason `plugin_exit`, `plugin_timeout`, `plugin_interrupted` or `plugin_start_failed`, also carries `details`:
@@ -292,14 +292,16 @@ The human summary that the CLI prints after a run is not changed. [Plugin contra
 | `plugin_update_target` | validation | `plugin update` got neither a plugin name nor `--all`, or it got both. |
 | `plugin_not_installed` | validation, or `not_found` | The plugin named in the command is not installed. When a command name matches a plugin of the saved registry index that is not installed, the class is `not_found`, and the details name the install command. |
 | `plugin_no_tenant` | validation | The command has no tenant. Pass `--tenant`, or log in. |
-| `plugin_tenant_mismatch` | validation | The session belongs to another tenant than the one the plugin is approved for. |
+| `plugin_tenant_mismatch` | auth | The session belongs to another tenant than the one the plugin is approved for. |
 | `plugin_command_missing` | validation | The command is not in the manifest of the installed or linked plugin. The manifest changed since the run started. |
 | `plugin_changed` | validation | The plugin changed while the session was being opened. For a linked build this includes `dev-policy.json`, which must be the file that was approved. Run it again. |
 | `plugin_verification_failed` | validation | The installed files do not match what was installed. Reinstall the plugin. |
 | `plugin_registry_unavailable` | validation | The registry index cannot be verified or cannot be used, so the installed plugin did not start. A linked build does not use the registry index. |
+| `plugin_registry_no_root` | validation | This build of the CLI embeds no root of trust for the registry, so it cannot verify any index. Reconnecting does not help. Update the CLI to a release that supports plugins. |
+| `plugin_engines_unmet` | validation | The CLI is not in the `engines.auth0-cli` range of the installed version. It is checked on every run, before anyone logs in, and a linked build is not checked. Use a CLI in that range, or update the plugin. |
 | `plugin_revoked` | validation | The installed version was revoked in the registry. Update the plugin. |
-| `plugin_interactive` | validation | An interactive command ran with `--no-input`, in agent mode, or without a terminal. |
-| `plugin_output_unsupported` | validation | The command was asked for an output mode that its manifest does not declare. |
+| `plugin_interactive` | usage | An interactive command ran with `--no-input`, in agent mode, or without a terminal. |
+| `plugin_output_unsupported` | usage | The command was asked for an output mode that its manifest does not declare. |
 | `interactive_approval_required` | validation | `plugin approve` ran where nobody can answer: in agent mode, with `--no-input`, or without a terminal. Only a person approves a plugin. The message has the command to run in a terminal. |
 | `plugin_not_approved` | validation | The plugin is not approved for the tenant, or its permissions changed since the last approval. For a linked build, a change to `dev-policy.json` counts too. |
 | `plugin_approvals_damaged` | validation | The approvals file cannot be read. |
@@ -313,7 +315,7 @@ The human summary that the CLI prints after a run is not changed. [Plugin contra
 | `plugin_session_unavailable` | auth | The run has no login session. Run `auth0 login`. |
 | `plugin_exit` | plugin | The plugin exited with a non-zero code. The CLI exits with the same code, as [Exit codes and errors](#exit-codes-and-errors) says, and the raw code is in `details.exitCode`. |
 | `plugin_timeout` | plugin | The plugin ran past its timeout, and the CLI stopped it. |
-| `plugin_interrupted` | plugin | The run was stopped by Ctrl-C, `SIGTERM` or `SIGHUP`. |
+| `plugin_interrupted` | plugin | The run was stopped by Ctrl-C, `SIGTERM` or `SIGHUP`. After Ctrl-C in JSON or agent mode, the CLI prints this error with `exitCode` 130 and the `deniedCalls`. |
 | `plugin_start_failed` | plugin | The CLI could not start the plugin process. |
 
 Some errors have no reason of their own. They carry the reason `unclassified` with the code `unknown`, and the message names the cause. The table for running a plugin in [Troubleshooting](troubleshooting.md#running-a-plugin) lists the refusal caused by `AUTH0_CLI_PLUGINS_DISABLED`. The other messages without a reason are listed in [Install and update](troubleshooting.md#install-and-update) and in [Other messages](troubleshooting.md#other-messages).
@@ -332,7 +334,7 @@ The proxy answers a call that it does not forward with the HTTP status below. Th
 | `no_scope_rule` | 403 | The endpoint is not in the scope table of the registry index. For a linked build, no rule of its dev policy matches the call. |
 | `insufficient_scope` | 403 | The command did not declare a scope that allows the call. The message names the scope to add. Auth0 can answer a call with the same code when the session was not granted a scope that the command declared. |
 | `payload_too_large` | 413 | The request body is too large. |
-| `session_expired` | 401 | The session needs a login, or the proxy cannot renew it. For a user login, run `auth0 login`. It also comes when the run has reached its refresh limit, and, in a run with no time limit, after five failed renewals in a row. It comes at once, in any run, when Auth0 answers 401 again for a token that the proxy has just renewed. |
+| `session_expired` | 401 | The session needs a login, or the proxy cannot renew it. For a user login, run `auth0 login`. It also comes when the run has reached its refresh limit, and, in a run with no time limit, after five failed renewals in a row. It comes at once, in any run, when Auth0 answers 401 again for a token that the proxy has just renewed, and when you log out of the tenant during the run. |
 | `unsupported_response` | 502, or the status of an error answer | The response from Auth0 is not JSON, or it is too large for the proxy to check. For an error status from 400 to 599, the plugin gets that status, see [Answers of Auth0](#answers-of-auth0). |
 | `upstream_redirect` | 502 | Auth0 answered with a redirect, which the proxy does not follow. |
 | `upstream_failed` | 502, or 503 with `Retry-After` | The proxy could not reach Auth0, could not read its response, or could not renew a token that Auth0 rejected. In a run with a time limit, a failed renewal is a 502. In a run with no time limit, a 503 means that the token could not be renewed right now, or that the renewal failed and may pass, so the plugin should wait and retry. |
@@ -343,12 +345,13 @@ The proxy adds a product token to the `User-Agent` of each call, after the value
 
 ### Answers of Auth0
 
-The proxy gives the plugin the answer of Auth0 as it is, with its status, headers and body, except for the secret fields that it removes. It sorts the 4xx answers into two kinds for the summary that the CLI prints after the run and for `details.deniedCalls`.
+The proxy gives the plugin the answer of Auth0 as it is, with its status, headers and body, except for the secret fields that it removes and for a 401, which it does not pass on. It sorts the 4xx answers into two kinds for the summary that the CLI prints after the run and for `details.deniedCalls`.
 
 | Answer of Auth0 | What the plugin gets | What the CLI says |
 | --- | --- | --- |
 | 403 with the `errorCode` `insufficient_scope` | The answer of Auth0. | A scope problem. The summary names the scope to review in `permissions.scopes`, and the entry has the `kind` `scope`. |
-| Any other 401 or 403 answer, such as a 403 with `hooks_not_allowed` or a 403 with a code the CLI does not know | The answer of Auth0. | A call that Auth0 refused and that is not a scope problem. The summary names the call, the status, and the code and message of Auth0, and gives no advice about scopes, because declaring a scope would not change it. The entry has the `kind` `refused`. |
+| Any other 403 answer, such as a 403 with `hooks_not_allowed` or a 403 with a code the CLI does not know | The answer of Auth0. | A call that Auth0 refused and that is not a scope problem. The summary names the call, the status, and the code and message of Auth0, and gives no advice about scopes, because declaring a scope would not change it. The entry has the `kind` `refused`. |
+| 401 | Not the answer of Auth0. The proxy renews the token and sends the call again once, and the plugin gets the answer to that call. When the renewal does not work, it gets `session_expired` or `upstream_failed`, see [Proxy error codes](#proxy-error-codes). | A 401 is never listed as a refused call. |
 | 429 | The answer of Auth0, with `Retry-After` and the `X-RateLimit-*` headers unchanged. | The proxy never retries a call that was limited, so the plugin decides whether to wait and try again. It is a normal answer that the plugin handles, so it is not listed in the summary. |
 
 An answer of Auth0 that is not JSON cannot be checked for secret fields, so the proxy does not pass its body on. When the answer is an error with a status from 400 to 599, the plugin gets that status, with the `Retry-After` and `X-RateLimit-*` headers and a JSON body whose `code` is `unsupported_response`. Any other answer that is not JSON becomes a 502 with that code.

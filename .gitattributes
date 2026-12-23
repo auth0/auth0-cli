@@ -1,1 +1,3 @@
+# LF on every platform. Tests read these files, and the CLI embeds the templates.
+* text=auto eol=lf
 vendor/* linguist-generated=true

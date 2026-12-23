@@ -69,7 +69,8 @@ A few values need explaining:
 - `VERSIONS` marks `(latest)` and `(revoked)`. A revoked version cannot be installed or run. A prerelease version also shows its tag, such as `1.2.0-beta.1 [beta]`, and so do `VERSION` and `INSTALLED`.
 - `INSTALLED` adds `(failed verification)` when the files on disk no longer match what was checked at install time. The message that comes with it tells you to reinstall.
 - `APPROVED TENANTS` adds `(different permissions)` to a tenant where you approved an older set of permissions than the ones shown.
-- `REMOVED FIELDS` counts the fields that the registry removes from every response, which `--json` lists.- A `SECRET FIELDS` row appears when the version asks to keep secret fields. It says that the feature is experimental, and it lists each path with its reason. The `PERMISSIONS` row then ends with the number of secret fields.
+- `REMOVED FIELDS` counts the fields that the registry removes from every response, which `--json` lists.
+- A `SECRET FIELDS` row appears when the version asks to keep secret fields. It says that the feature is experimental, and it lists each path with its reason. The `PERMISSIONS` row then ends with the number of secret fields.
 - A `HOMEPAGE` row appears when the plugin sets one.
 - A `DEPRECATED` row appears when the registry marks the version as deprecated. The row shows the message, and `(use <replacement> instead)` when there is a replacement. A deprecated plugin keeps working.
 - A `COMMANDS` row lists the commands of the plugin, with the exit codes that each command documents. The codes come from the `plugin.json` of the installed copy, so the row says `Exit codes are shown once this version is installed.` for a version that you have not installed. A linked build shows its own codes.
@@ -167,7 +168,7 @@ Approval is per tenant, so other tenants are asked at their next run. When the t
 
 With `--json`, `update` prints one entry for each plugin, with the keys `id`, `version`, `previousVersion`, `action`, `pinned` and `approvalRequired`. When they apply, it also prints `approveCommand`, `available` and `error`. The `action` is one of `installed`, `switched`, `unchanged`, `skipped`, `declined` or `failed`. A new version that was downloaded is reported as `installed`.
 
-Installing and updating need a current copy of the registry index. They fail when the registry cannot be reached and the saved copy is more than a day old. Searching and running a plugin fall back to the saved copy, and a plugin keeps running from it for up to 7 days after the last good refresh, unless the signed index sets another number of days. See [Troubleshooting](troubleshooting.md).
+Installing and updating need a current copy of the registry index. They fail when the registry cannot be reached and the saved copy is more than a day old. Searching and running a plugin fall back to a saved copy that is still valid, and a plugin keeps running from it for up to 7 days after the last good refresh, unless the signed index sets another number of days. A run refreshes a saved index that is old, expired, missing or no longer verifies when the registry can be reached, and it is refused only when that refresh fails. See [Troubleshooting](troubleshooting.md).
 
 ## Approve a tenant
 

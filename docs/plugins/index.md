@@ -7,7 +7,7 @@ nav_order: 8
 
 Plugins add commands to the Auth0 CLI. You can install a plugin from the Auth0 registry and run it as `auth0 <name>`, or build one and release it through the same registry.
 
-Plugins are Beta and Experimental. They ship in a beta release of the CLI, and a stable release does not have the plugin commands. Commands, output and file formats can change between releases. A few parts of the registry and release path are still being built. The current state is on this page under [Status](#status).
+Plugins are Beta and Experimental. They ship in a beta release of the CLI, and a stable release does not have the plugin commands. A stable tag that you install with `go install` does not have them either. Commands, output and file formats can change between releases. A few parts of the registry and release path are still being built. The current state is on this page under [Status](#status).
 
 ## What a plugin is
 

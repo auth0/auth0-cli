@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,6 +126,10 @@ type pluginError struct {
 	// itself.
 	exitCode int
 
+	// ProcessCode is the code the process exits with when exitCodeForError does not
+	// decide it, which is the case after Ctrl-C, or zero.
+	processCode int
+
 	// DeniedCalls are the calls that the proxy denied or Auth0 refused during the
 	// run. It is nil when no proxy ran, and then the details have no list of
 	// denied calls. It is not nil, though maybe empty, for a run that was started.
@@ -146,7 +151,7 @@ func (e pluginError) ErrorDetails() json.RawMessage {
 	// envelope sees the same code the shell does.
 	code := e.exitCode
 	if e.reason != "plugin_exit" {
-		code = exitCodeForError(e)
+		code = cmp.Or(e.processCode, exitCodeForError(e))
 	}
 
 	details, err := json.Marshal(struct {

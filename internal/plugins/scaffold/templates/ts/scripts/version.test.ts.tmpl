@@ -8,7 +8,9 @@ describe("nextVersion", () => {
     ["major resets minor and patch", "1.2.3", "major", "2.0.0"],
     ["exact version", "1.2.3", "2.5.0", "2.5.0"],
     ["release after a prerelease", "2.0.0-rc.1", "2.0.0", "2.0.0"],
-    ["a number beyond 64 bits", "1.2.99999999999999999999", "patch", "1.2.100000000000000000000"],
+    ["a number beyond 53 bits", "1.2.9007199254740993", "patch", "1.2.9007199254740994"],
+    ["lowercase prerelease", "1.2.3", "1.3.0-rc.1", "1.3.0-rc.1"],
+    ["64 characters", "1.2.3", `1.0.0-${"a".repeat(58)}`, `1.0.0-${"a".repeat(58)}`],
   ];
   for (const [name, current, request, want] of cases) {
     test(name, () => expect(nextVersion(current, request)).toBe(want));
@@ -19,9 +21,13 @@ describe("nextVersion", () => {
     ["keyword on a prerelease", "2.0.0-rc.1", "patch", "is a prerelease"],
     ["leading v", "1.2.3", "v1.2.4", "Write 1.2.4 without the v"],
     ["build metadata", "1.2.3", "1.2.4+build", "not patch, minor, major"],
+    ["uppercase prerelease", "1.2.3", "1.3.0-RC.1", "not patch, minor, major"],
+    ["number of 20 digits", "1.2.3", "1.2.99999999999999999999", "not patch, minor, major"],
+    ["longer than 64 characters", "1.2.3", `1.0.0-${"a".repeat(59)}`, "not patch, minor, major"],
     ["leading zero", "1.2.3", "1.02.4", "not patch, minor, major"],
     ["newline", "1.2.3", "1.2.4\n", "not patch, minor, major"],
     ["invalid current", "dev", "patch", "not a semantic version"],
+    ["uppercase current", "1.0.0-RC.1", "1.0.0", "not a semantic version"],
   ];
   for (const [name, current, request, message] of failures) {
     test(name, () => expect(() => nextVersion(current, request)).toThrow(message));
@@ -56,7 +62,7 @@ describe("setVersion", () => {
   }
 
   test("a value that is not a semantic version is never written", () => {
-    for (const bad of ["dev", '1.0.0","x":"']) {
+    for (const bad of ["dev", "1.0.0-RC.1", '1.0.0","x":"']) {
       expect(() => setVersion('{"version":"1.0.0"}', bad)).toThrow("not a semantic version");
     }
   });

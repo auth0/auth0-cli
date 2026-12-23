@@ -6,6 +6,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -968,4 +972,230 @@ func TestConfig_Registries(t *testing.T) {
 		assert.Contains(t, string(saved), `"registries": [`)
 		assert.Contains(t, string(saved), `"url": "https://mirror.example.com/registry/"`)
 	})
+}
+
+func TestConfig_UpdateTenantToken(t *testing.T) {
+	expiresAt := time.Date(2030, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+	// The config as a long running command read it at its start.
+	startConfig := func(t *testing.T, dir string) *Config {
+		t.Helper()
+
+		config := &Config{path: filepath.Join(dir, "auth0", "config.json")}
+		require.NoError(t, config.AddTenant(Tenant{Name: "prod", Domain: "prod.us.auth0.com", ClientID: "client", DefaultAppID: "app", AccessToken: "old-token"}))
+		require.NoError(t, config.AddTenant(Tenant{Name: "legacy", Domain: "legacy.us.auth0.com", ClientID: "client"}))
+
+		return config
+	}
+
+	// What other commands did to the file since.
+	changeMeanwhile := func(t *testing.T, config *Config) {
+		t.Helper()
+
+		other := &Config{path: config.path}
+		require.NoError(t, other.AddTenant(Tenant{Name: "dev", Domain: "dev.us.auth0.com", ClientID: "client"}))
+		require.NoError(t, other.SetDefaultTenant("dev.us.auth0.com"))
+		require.NoError(t, other.RemoveTenant("legacy.us.auth0.com"))
+	}
+
+	t.Run("it saves the token and keeps what other commands changed", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+		changeMeanwhile(t, config)
+
+		renewed := config.Tenants["prod.us.auth0.com"]
+		renewed.AccessToken = "new-token"
+		renewed.ExpiresAt = expiresAt
+
+		require.NoError(t, config.UpdateTenantToken(renewed))
+
+		onDisk := &Config{path: config.path}
+		require.NoError(t, onDisk.Initialize())
+
+		assert.Equal(t, "dev.us.auth0.com", onDisk.DefaultTenant, "the new default tenant is kept")
+		assert.Contains(t, onDisk.Tenants, "dev.us.auth0.com", "the tenant that was added is kept")
+		assert.NotContains(t, onDisk.Tenants, "legacy.us.auth0.com", "the logout is kept")
+		assert.Equal(t, Tenant{
+			Name: "prod", Domain: "prod.us.auth0.com", ClientID: "client", DefaultAppID: "app",
+			AccessToken: "new-token", ExpiresAt: expiresAt,
+		}, onDisk.Tenants["prod.us.auth0.com"])
+
+		assert.Equal(t, "new-token", config.Tenants["prod.us.auth0.com"].AccessToken, "the copy in memory is refreshed")
+		assert.Equal(t, expiresAt, config.Tenants["prod.us.auth0.com"].ExpiresAt)
+		assert.Equal(t, "legacy.us.auth0.com", config.Tenants["legacy.us.auth0.com"].Domain, "the rest of the copy in memory is left alone")
+		assert.Equal(t, "prod.us.auth0.com", config.DefaultTenant, "the default tenant in memory is left alone")
+	})
+
+	t.Run("it clears the token in the file when the new one is in the keyring", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+
+		renewed := config.Tenants["prod.us.auth0.com"]
+		renewed.AccessToken = ""
+		renewed.ExpiresAt = expiresAt
+
+		require.NoError(t, config.UpdateTenantToken(renewed))
+
+		saved, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(saved), "old-token")
+		assert.NotContains(t, string(saved), "access_token")
+	})
+
+	t.Run("it does not bring back a tenant that logged out", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+		changeMeanwhile(t, config)
+
+		before, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+
+		err = config.UpdateTenantToken(Tenant{Name: "legacy", Domain: "legacy.us.auth0.com", ClientID: "client", AccessToken: "new-token"})
+		assert.ErrorIs(t, err, ErrTenantNotFound)
+
+		after, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after), "the file is not touched")
+		assert.Equal(t, "legacy.us.auth0.com", config.Tenants["legacy.us.auth0.com"].Domain)
+		assert.Empty(t, config.Tenants["legacy.us.auth0.com"].AccessToken, "the copy in memory is not refreshed")
+	})
+
+	t.Run("it reports a missing config file as a tenant that is gone", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+		require.NoError(t, os.Remove(config.path))
+
+		assert.ErrorIs(t, config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client"}), ErrTenantNotFound)
+
+		_, err := os.Stat(config.path)
+		assert.True(t, os.IsNotExist(err), "no file is created")
+	})
+
+	t.Run("it writes with the permissions of a private file and leaves no temporary file", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+
+		require.NoError(t, config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: "new-token", ExpiresAt: expiresAt}))
+
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(config.path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+		}
+
+		entries, err := os.ReadDir(filepath.Dir(config.path))
+		require.NoError(t, err)
+
+		for _, entry := range entries {
+			assert.Equal(t, "config.json", entry.Name())
+		}
+	})
+
+	t.Run("it keeps a config file that is a symbolic link", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating symbolic links needs a privilege on Windows")
+		}
+
+		dir := t.TempDir()
+		config := startConfig(t, dir)
+
+		target := filepath.Join(dir, "dotfiles", "config.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+		require.NoError(t, os.Rename(config.path, target))
+		require.NoError(t, os.Symlink(target, config.path))
+
+		require.NoError(t, config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: "new-token", ExpiresAt: expiresAt}))
+
+		info, err := os.Lstat(config.path)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link is still a link")
+
+		saved, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Contains(t, string(saved), "new-token", "the file that the link points to is updated")
+	})
+
+	t.Run("it writes in place when only the file can be written and not its directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("directory permissions do not stop writes on Windows")
+		}
+
+		config := startConfig(t, t.TempDir())
+		require.NoError(t, os.Chmod(filepath.Dir(config.path), 0o500))
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(config.path), 0o700) })
+
+		require.NoError(t, config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: "new-token", ExpiresAt: expiresAt}))
+
+		saved, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.Contains(t, string(saved), "new-token")
+	})
+
+	t.Run("it fails with ErrConfigNotWritable when the file cannot be saved", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("directory permissions do not stop writes on Windows")
+		}
+
+		config := startConfig(t, t.TempDir())
+		require.NoError(t, os.Chmod(config.path, 0o400))
+		require.NoError(t, os.Chmod(filepath.Dir(config.path), 0o500))
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(config.path), 0o700) })
+
+		err := config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: "new-token", ExpiresAt: expiresAt})
+		assert.ErrorIs(t, err, ErrConfigNotWritable)
+		assert.Equal(t, "old-token", config.Tenants["prod.us.auth0.com"].AccessToken, "the copy in memory is not refreshed")
+	})
+
+	t.Run("it leaves the file as it is when the disk is full", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+
+		before, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+
+		replaceConfigFile = func(string, []byte) error { return syscall.ENOSPC }
+
+		t.Cleanup(func() { replaceConfigFile = replaceFile })
+
+		err = config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: "new-token", ExpiresAt: expiresAt})
+		assert.ErrorIs(t, err, ErrConfigNotWritable)
+
+		after, err := os.ReadFile(config.path)
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after))
+	})
+
+	t.Run("it is safe to call from several goroutines", func(t *testing.T) {
+		config := startConfig(t, t.TempDir())
+
+		var wg sync.WaitGroup
+
+		for i := range 8 {
+			wg.Add(1)
+
+			go func() {
+				defer wg.Done()
+
+				assert.NoError(t, config.UpdateTenantToken(Tenant{Domain: "prod.us.auth0.com", ClientID: "client", AccessToken: fmt.Sprintf("token-%d", i), ExpiresAt: expiresAt}))
+			}()
+		}
+
+		wg.Wait()
+
+		onDisk := &Config{path: config.path}
+		require.NoError(t, onDisk.Initialize())
+		assert.True(t, strings.HasPrefix(onDisk.Tenants["prod.us.auth0.com"].AccessToken, "token-"))
+		assert.Equal(t, onDisk.Tenants["prod.us.auth0.com"].AccessToken, config.Tenants["prod.us.auth0.com"].AccessToken)
+	})
+}
+
+func TestConfig_EnsureLoginOnDisk(t *testing.T) {
+	config := &Config{path: filepath.Join(t.TempDir(), "auth0", "config.json")}
+	require.NoError(t, config.AddTenant(Tenant{Domain: "prod.us.auth0.com", ClientID: "client"}))
+
+	login := Tenant{Domain: "prod.us.auth0.com", ClientID: "client"}
+
+	assert.NoError(t, config.EnsureLoginOnDisk(login))
+	assert.ErrorIs(t, config.EnsureLoginOnDisk(Tenant{Domain: "other.us.auth0.com", ClientID: "client"}), ErrTenantNotFound)
+	assert.ErrorIs(t, config.EnsureLoginOnDisk(Tenant{Domain: "prod.us.auth0.com", ClientID: "another"}), ErrTenantNotFound)
+
+	other := &Config{path: config.path}
+	require.NoError(t, other.RemoveTenant("prod.us.auth0.com"))
+
+	assert.Contains(t, config.Tenants, "prod.us.auth0.com", "the copy in memory still has it")
+	assert.ErrorIs(t, config.EnsureLoginOnDisk(login), ErrTenantNotFound)
 }
