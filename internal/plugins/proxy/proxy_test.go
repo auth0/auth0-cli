@@ -2926,6 +2926,66 @@ func TestProxy_forward_ReadsTheBodyAfterWaitingForASlot(t *testing.T) {
 	assert.Equal(t, "{}", string(e.upstream.requests()[0].body), "the body was read in full")
 }
 
+func TestProxy_forward_TheReadTimeoutDoesNotCancelACallInFlight(t *testing.T) {
+	slow := func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(900 * time.Millisecond)
+		okJSON(w, r)
+	}
+
+	tests := []struct {
+		name   string
+		method string
+		scope  string
+		body   io.Reader
+	}{
+		{"a call without a body", http.MethodGet, "read:clients", nil},
+		{"a call with a body", http.MethodPost, "create:clients", strings.NewReader("{}")},
+		{"a call with a chunked body", http.MethodPost, "create:clients", io.NopCloser(strings.NewReader("{}"))},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			e := startProxy(t, []string{test.scope}, slow, func(c *Config) { c.readTimeout = 300 * time.Millisecond })
+
+			resp, content := e.do(test.method, "/api/v2/clients", test.body)
+
+			assert.Equal(t, http.StatusOK, resp.StatusCode, string(content))
+			assert.Len(t, e.upstream.requests(), 1)
+		})
+	}
+}
+
+func TestProxy_forward_AStalledBodyStillEndsAtTheReadTimeout(t *testing.T) {
+	e := startProxy(t, []string{"create:clients"}, okJSON, func(c *Config) { c.readTimeout = 300 * time.Millisecond })
+
+	conn, err := tls.Dial("tcp", e.proxy.addr, &tls.Config{RootCAs: e.pool})
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	require.NoError(t, conn.SetDeadline(time.Now().Add(20*time.Second)))
+
+	// The body is announced and never sent.
+	_, err = io.WriteString(conn, strings.Join([]string{
+		"POST /api/v2/clients HTTP/1.1",
+		"Host: " + e.proxy.addr,
+		"Authorization: Bearer " + e.proxy.secret,
+		"Content-Type: application/json",
+		"Content-Length: 2",
+		"Connection: close",
+		"", "",
+	}, "\r\n"))
+	require.NoError(t, err)
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Empty(t, e.upstream.requests(), "a request that was not read in full is not sent")
+}
+
 func TestProxy_ATransientRenewalFailureIsNotAnExpiredSession(t *testing.T) {
 	e := startProxy(t, []string{"read:clients"}, rejectEverything)
 

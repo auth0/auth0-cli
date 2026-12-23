@@ -1006,9 +1006,11 @@ func approvalSubject(cli *cli, svc *pluginService, ref pluginRef) (store.Verifie
 }
 
 // sayDevPolicy shows the person the dev policy that their approval of a linked
-// build covers: which Management API calls each scope allows, and a warning for a
-// rule that can match a call on any resource and for a rule that lets a call that
-// changes something through with read scopes only.
+// build covers: which Management API calls each scope allows, the fields that are
+// removed from responses besides the default ones, and a warning for a rule that
+// can match a call on any resource and for a rule that lets a call that changes
+// something through with read scopes only. The scopes of a rule are the
+// alternatives and the field scopes, because the proxy allows a call for either.
 func sayDevPolicy(cli *cli, policy *linkedPolicy) {
 	r := cli.renderer
 	path := plugins.SafeText(policy.path)
@@ -1022,23 +1024,43 @@ func sayDevPolicy(cli *cli, policy *linkedPolicy) {
 	r.Infof("This plugin is linked in dev mode. The dev policy at %s is not signed, and it decides which Management API calls each scope allows. Your approval covers its exact content, so any change to it needs a new approval.", path)
 
 	for _, rule := range policy.file.CopyRules() {
-		scopes := make([]string, 0, len(rule.AnyOf))
-		for _, scope := range rule.AnyOf {
-			scopes = append(scopes, plugins.SafeText(scope))
+		line := fmt.Sprintf("  %s %s  allows: %s", plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), safeList(rule.AnyOf))
+		if len(rule.FieldScopes) > 0 {
+			line += "  field scopes: " + safeList(rule.FieldScopes)
 		}
 
-		r.Infof("  %s %s  allows: %s", plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), strings.Join(scopes, ", "))
+		r.Infof("%s", line)
+	}
+
+	if fields := policy.file.SecretFields; !fields.IsZero() {
+		if len(fields.Anywhere) > 0 {
+			r.Infof("  Removed from every response, at any depth, besides the default fields: %s", safeList(fields.Anywhere))
+		}
+
+		if len(fields.Paths) > 0 {
+			r.Infof("  Removed from every response, at these paths, besides the default fields: %s", safeList(fields.Paths))
+		}
 	}
 
 	for _, rule := range policy.file.BroadRules() {
 		r.Warnf("The rule %s %s matches any resource, so it would let the plugin make any %s call with the scopes %s.",
-			plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), plugins.SafeText(rule.Method), plugins.SafeText(strings.Join(rule.AnyOf, ", ")))
+			plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), plugins.SafeText(rule.Method), safeList(devpolicy.AllowingScopes(rule)))
 	}
 
 	for _, rule := range policy.file.WriteWithReadScopes() {
 		r.Warnf("The rule %s %s lets the plugin make a %s call with only read scopes (%s). Check that this is what you expect.",
-			plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), plugins.SafeText(rule.Method), plugins.SafeText(strings.Join(rule.AnyOf, ", ")))
+			plugins.SafeText(rule.Method), plugins.SafeText(rule.Path), plugins.SafeText(rule.Method), safeList(devpolicy.ReadScopes(rule)))
 	}
+}
+
+// safeList joins the items for display, each one made safe to print.
+func safeList(items []string) string {
+	safe := make([]string, 0, len(items))
+	for _, item := range items {
+		safe = append(safe, plugins.SafeText(item))
+	}
+
+	return strings.Join(safe, ", ")
 }
 
 // pluginsDisabledEnv turns off the plugin commands that bring plugins onto a
@@ -1949,7 +1971,7 @@ func newPluginService(c *cli) (*pluginService, error) {
 	return &pluginService{
 		client:    client,
 		approvals: approved,
-		store:     &store.Store{Dir: dir, CLIVersion: buildinfo.Version, Approvals: approved, Versions: client},
+		store:     &store.Store{Dir: dir, CLIVersion: buildinfo.EnginesVersion(), Approvals: approved, Versions: client},
 		prompter:  newPluginPrompter(iostream.Input, iostream.Messages),
 	}, nil
 }
@@ -1972,13 +1994,28 @@ func loadPluginIndex(ctx context.Context, cli *cli, svc *pluginService) (*regist
 }
 
 // withRegistryNextAction adds what to do next to the registry errors that
-// reconnecting fixes.
+// reconnecting fixes, and classifies the one that only an update of the CLI fixes.
 func withRegistryNextAction(err error, command string) error {
+	if errors.Is(err, registry.ErrNoTrustedKeys) {
+		return noRegistryRootError(err)
+	}
+
 	if errors.Is(err, registry.ErrExpired) || errors.Is(err, registry.ErrOffline) {
 		return fmt.Errorf("%w. Reconnect and run: %s", err, command)
 	}
 
 	return err
+}
+
+// noRegistryRootError is the error for a build of the CLI that embeds no trusted
+// registry root, so that no registry index can be verified. Reconnecting does not
+// help, and the plugin commands cannot work until the CLI is a release that has
+// the root.
+func noRegistryRootError(err error) error {
+	return validationError{
+		err:    fmt.Errorf("this build of the auth0 CLI cannot use the plugin registry yet. Update the auth0 CLI to a release that supports plugins: %w", err),
+		reason: "plugin_registry_no_root",
+	}
 }
 
 // pluginPrompter reads the answers of the person from one reader, so that

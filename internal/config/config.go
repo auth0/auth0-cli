@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/google/uuid"
 	"github.com/lestrrat-go/jwx/v3/jwt"
@@ -19,6 +21,11 @@ var ErrConfigFileMissing = errors.New("config.json file is missing")
 // ErrNoAuthenticatedTenants is thrown when the config file has no authenticated tenants.
 var ErrNoAuthenticatedTenants = errors.New("not logged in. Try `auth0 login`")
 
+// ErrTenantNotFound is returned when a tenant is no longer in the config file on
+// disk, for example because it logged out while a long running command was still
+// using its session.
+var ErrTenantNotFound = errors.New("the tenant is no longer in the auth0 config file")
+
 // ErrConfigNotWritable indicates the config file cannot be persisted to disk, for
 // example on a read-only filesystem (as in some sandboxes). It is distinct from a
 // missing config: the CLI knows what to write but cannot save it.
@@ -28,6 +35,10 @@ var ErrConfigNotWritable = errors.New("auth0 config file is not writable")
 type Config struct {
 	onlyOnce  sync.Once
 	initError error
+
+	// TokenMu serializes UpdateTenantToken, which runs on another goroutine than
+	// the command while a plugin runs.
+	tokenMu sync.Mutex
 
 	path string
 
@@ -217,6 +228,85 @@ func (c *Config) SetDefaultAppIDForTenant(tenantName, appID string) error {
 	return c.saveToDisk()
 }
 
+// EnsureLoginOnDisk checks that the config file still has the tenant with the same
+// client ID. It returns ErrTenantNotFound when it does not, for example after a
+// logout, or a login as someone else, in another terminal.
+func (c *Config) EnsureLoginOnDisk(tenant Tenant) error {
+	_, _, err := c.readLoginFromDisk(tenant)
+
+	return err
+}
+
+// UpdateTenantToken saves the access token and the expiry of a tenant, which is
+// what RegenerateAccessToken changes, and nothing else. A command that runs for a
+// long time holds the config it read at the start, and writing that whole copy
+// back would undo what other commands saved since, such as a new default tenant
+// or a logout. So the file is read again, only the token of this tenant is
+// replaced in it, and it is written atomically: to a temporary file next to it,
+// which is then renamed. When the config path is a symbolic link, the file it
+// points to is replaced and the link stays.
+//
+// It returns ErrTenantNotFound when the file no longer has the tenant with the same
+// client ID. The copy in memory is refreshed for this tenant only.
+func (c *Config) UpdateTenantToken(tenant Tenant) error {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+
+	fresh, onDisk, err := c.readLoginFromDisk(tenant)
+	if err != nil {
+		return err
+	}
+
+	onDisk.AccessToken = tenant.AccessToken
+	onDisk.ExpiresAt = tenant.ExpiresAt
+	fresh.Tenants[tenant.Domain] = onDisk
+
+	if err := fresh.saveAtomically(); err != nil {
+		return err
+	}
+
+	if current, ok := c.Tenants[tenant.Domain]; ok {
+		current.AccessToken = tenant.AccessToken
+		current.ExpiresAt = tenant.ExpiresAt
+		c.Tenants[tenant.Domain] = current
+	} else if c.Tenants != nil {
+		c.Tenants[tenant.Domain] = onDisk
+	}
+
+	return nil
+}
+
+// readLoginFromDisk returns the config file as it is now, and the tenant in it
+// when it is still logged in with the same client ID.
+func (c *Config) readLoginFromDisk(tenant Tenant) (*Config, Tenant, error) {
+	fresh, err := c.readFromDisk()
+	if err != nil {
+		if errors.Is(err, ErrConfigFileMissing) {
+			return nil, Tenant{}, fmt.Errorf("%w: %s", ErrTenantNotFound, tenant.Domain)
+		}
+
+		return nil, Tenant{}, err
+	}
+
+	onDisk, ok := fresh.Tenants[tenant.Domain]
+	if !ok || onDisk.ClientID != tenant.ClientID {
+		return nil, Tenant{}, fmt.Errorf("%w: %s", ErrTenantNotFound, tenant.Domain)
+	}
+
+	return fresh, onDisk, nil
+}
+
+// readFromDisk reads the config file into a new Config, and leaves this one as it
+// is.
+func (c *Config) readFromDisk() (*Config, error) {
+	fresh := &Config{path: c.path}
+	if err := fresh.loadFromDisk(); err != nil {
+		return nil, err
+	}
+
+	return fresh, nil
+}
+
 func (c *Config) ensureInstallIDAssigned() {
 	if c.InstallID != "" {
 		return
@@ -273,6 +363,75 @@ func (c *Config) saveToDisk() error {
 	}
 
 	return nil
+}
+
+// saveAtomically writes the config to a temporary file in the directory of the
+// config file and renames it over the file, so that a reader sees either the old
+// or the new file and never half of one. A config path that is a symbolic link
+// is resolved first, so that the rename replaces the file it points to and not
+// the link.
+//
+// A file that can be written in a directory that cannot, such as a config file
+// that is mounted into a container on its own, cannot be replaced by a rename. It
+// is written in place then, as saveToDisk does. After any other failure, such as a
+// full disk, it is not, because that could cut the file short.
+func (c *Config) saveAtomically() error {
+	target := c.path
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+
+	buffer, err := json.MarshalIndent(c, "", "    ")
+	if err != nil {
+		return err
+	}
+
+	err = replaceConfigFile(target, buffer)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.EROFS) && !errors.Is(err, syscall.EBUSY) {
+		return fmt.Errorf("%w: %s: %v", ErrConfigNotWritable, target, err)
+	}
+
+	if err := os.WriteFile(target, buffer, configFilePerm); err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrConfigNotWritable, target, err)
+	}
+
+	return nil
+}
+
+// configFilePerm is the mode of the config file: read and write for the owner only.
+const configFilePerm os.FileMode = 0600
+
+// replaceConfigFile is replaced in tests.
+var replaceConfigFile = replaceFile
+
+// replaceFile writes the data to a temporary file next to the target and renames
+// it over the target. The target is unchanged when it returns an error.
+func replaceFile(target string, data []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(target), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+
+	tempName := temp.Name()
+
+	defer func() { _ = os.Remove(tempName) }() // A no-op once the rename has moved it.
+
+	_, writeErr := temp.Write(data)
+	closeErr := temp.Close()
+
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return err
+	}
+
+	if err := os.Chmod(tempName, configFilePerm); err != nil {
+		return err
+	}
+
+	return os.Rename(tempName, target)
 }
 
 func defaultPath() string {

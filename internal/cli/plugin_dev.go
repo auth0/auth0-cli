@@ -138,7 +138,7 @@ func requirePluginDevMode() error {
 // off. The setting it names is the one for a POSIX shell, or for PowerShell on
 // Windows.
 func devModeRequired(windows bool) error {
-	setting := strings.TrimRight(devModeCommand("", windows), "; ")
+	setting := devModeSetting(windows)
 
 	return validationError{
 		err:    fmt.Errorf("the commands for plugin authors are available only in dev mode. Turn it on with: %s", setting),
@@ -245,7 +245,7 @@ func createPluginCmd(cli *cli) *cobra.Command {
 			opts.Lang = scaffold.Lang(lang)
 			opts.Version = version
 			opts.Scopes = cleanScopes(scopes)
-			opts.CLIVersion = buildinfo.Version
+			opts.CLIVersion = buildinfo.EnginesVersion()
 
 			// The values that were not given.
 			setDefault(&opts.ID, registry.DefaultRegistryName+"/"+opts.Name)
@@ -1283,7 +1283,9 @@ func createNextSteps(opts scaffold.Options) []string {
 
 // createNextStepsFor is createNextSteps for the platform with the given GOOS: the
 // Go executable is named like devlink looks for it, with .exe on Windows, and the
-// variable of dev mode is set in the form the shell of the platform needs.
+// variable of dev mode is set in the form the shell of the platform needs. It is
+// set once, for the rest of the session, because linking, approving and running
+// the plugin all need dev mode.
 func createNextStepsFor(opts scaffold.Options, goos string) []string {
 	windows := goos == "windows"
 
@@ -1300,7 +1302,8 @@ func createNextStepsFor(opts scaffold.Options, goos string) []string {
 	return []string{
 		"cd " + quoteWord(opts.Dir, windows),
 		build,
-		devModeCommand("auth0 plugin dev link", windows),
+		devModeSetting(windows),
+		"auth0 plugin dev link",
 		"auth0 plugin approve " + opts.Name,
 		run,
 	}
@@ -1317,15 +1320,15 @@ func executableName(name, goos string) string {
 	return name
 }
 
-// devModeCommand returns a command line that turns dev mode on and then runs the
-// command: a prefix assignment for a POSIX shell, and the env: drive of PowerShell
-// on Windows, where the variable stays set for the session.
-func devModeCommand(command string, windows bool) string {
+// devModeSetting returns the command that turns dev mode on for the rest of the
+// session of the shell: an export for a POSIX shell, and the env: drive of
+// PowerShell on Windows.
+func devModeSetting(windows bool) string {
 	if windows {
-		return "$env:" + pluginDevModeEnv + " = \"true\"; " + command
+		return "$env:" + pluginDevModeEnv + " = \"true\""
 	}
 
-	return pluginDevModeEnv + "=true " + command
+	return "export " + pluginDevModeEnv + "=true"
 }
 
 // cleanScopes returns the scopes of the --scopes flag without the space around

@@ -578,9 +578,15 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 	}
 
 	// The read deadline of the server started when the headers arrived, and the
-	// wait for a slot may have used it up, so the body gets a deadline of its own.
-	// A connection that cannot change its deadline keeps the one it has.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(p.readTimeout))
+	// wait for a slot may have used it up, so a body gets a deadline of its own. A
+	// request without a body gets none: the server already reads the connection in
+	// the background, to notice that the client went away, and a deadline set now
+	// would cancel the call when it passes. A body that is read to its end is no
+	// risk, because the server clears the deadline when it starts that background
+	// read. A connection that cannot change its deadline keeps the one it has.
+	if r.Body != nil && r.Body != http.NoBody {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(p.readTimeout))
+	}
 
 	body, rej := readRequestBody(w, r)
 	if rej != nil {

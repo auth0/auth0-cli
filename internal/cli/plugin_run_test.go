@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -240,6 +241,10 @@ type runEnv struct {
 	// login opens.
 	Token  string
 	Domain string
+
+	// Engines is what the versions that releaseFixture builds require of the CLI.
+	// It is nil for no requirement.
+	engines *plugins.Engines
 }
 
 // newRunEnv returns an environment with version 1.0.0 of the fixture plugin
@@ -297,8 +302,10 @@ func (r *runEnv) releaseFixture(version string, commands []plugins.Command) regi
 	r.t.Helper()
 
 	manifest := fixtureManifest(r.platform, version, commands)
+	manifest.Engines = r.engines
 
 	record := registrytest.NewVersion(version)
+	record.Engines = r.engines
 	record.Platforms = manifest.Platforms
 	record.Permissions = manifest.Permissions()
 	record.Commands = manifest.ConsentCommands()
@@ -1573,6 +1580,117 @@ func TestPluginRun_Index(t *testing.T) {
 		assert.Zero(t, r.logins)
 	})
 
+	t.Run("an expired index is refreshed when the registry can be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands(), func(b *registrytest.IndexBuilder) {
+			b.SetExpires(time.Date(2026, time.October, 1, 13, 0, 0, 0, time.UTC))
+		})
+		r.approve()
+
+		r.Now = r.Now.Add(2 * time.Hour)
+		r.publishFixture([]func(*registrytest.IndexBuilder){func(b *registrytest.IndexBuilder) {
+			b.SetVersion(2).SetExpires(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+		}}, r.record)
+
+		before := r.server.Requests("/timestamp.json")
+
+		require.NoError(t, r.exec("checkmate"))
+
+		assert.Greater(t, r.server.Requests("/timestamp.json"), before, "the registry was asked")
+		assert.True(t, r.started())
+	})
+
+	t.Run("a saved index that was changed is replaced when the registry can be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		tamperSavedIndex(t, r)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.True(t, r.started())
+	})
+
+	t.Run("a saved index that was changed is refused when the registry cannot be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+		tamperSavedIndex(t, r)
+		r.server.Fail("/timestamp.json", http.StatusServiceUnavailable)
+
+		err := r.exec("checkmate")
+
+		require.Error(t, err)
+		assert.Equal(t, "plugin_registry_unavailable", errorReason(err))
+		assert.ErrorIs(t, err, registry.ErrSignatureInvalid)
+		assert.False(t, r.started())
+	})
+
+	t.Run("a saved index that was rolled back is replaced when the registry can be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		old := readDir(t, r.svc.client.Dir)
+
+		r.publishFixture([]func(*registrytest.IndexBuilder){func(b *registrytest.IndexBuilder) { b.SetVersion(2) }}, r.record)
+		_, err := r.svc.client.Refresh(context.Background())
+		require.NoError(t, err)
+
+		for name, data := range old {
+			if filepath.Base(name) != "state.json" {
+				require.NoError(t, os.WriteFile(name, data, 0o600))
+			}
+		}
+
+		_, _, err = r.svc.client.Load(context.Background())
+		require.ErrorIs(t, err, registry.ErrRollback)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.True(t, r.started())
+	})
+
+	t.Run("an index that is not saved is fetched when the registry can be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		require.NoError(t, os.RemoveAll(r.svc.client.Dir))
+
+		before := r.server.Requests("/timestamp.json")
+
+		require.NoError(t, r.exec("checkmate"))
+
+		assert.Greater(t, r.server.Requests("/timestamp.json"), before, "the registry was asked")
+		assert.True(t, r.started())
+	})
+
+	t.Run("an index that is not saved is refused when the registry cannot be reached", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		require.NoError(t, os.RemoveAll(r.svc.client.Dir))
+		r.server.Fail("/timestamp.json", http.StatusServiceUnavailable)
+
+		err := r.exec("checkmate")
+
+		require.Error(t, err)
+		assert.Equal(t, "plugin_registry_unavailable", errorReason(err))
+		assert.Contains(t, err.Error(), "registry index cannot be trusted")
+		assert.False(t, r.started())
+		assert.Zero(t, r.logins)
+	})
+
+	t.Run("a build with no trusted registry root does not run the plugin", func(t *testing.T) {
+		r := newRunEnv(t, fixtureCommands())
+		r.approve()
+
+		r.svc.client.Root = []byte("{}")
+
+		err := r.exec("checkmate")
+
+		require.Error(t, err)
+		assert.Equal(t, "plugin_registry_no_root", errorReason(err))
+		assert.ErrorIs(t, err, registry.ErrNoTrustedKeys)
+		assert.NotContains(t, err.Error(), "Reconnect")
+		assert.False(t, r.started())
+		assert.Zero(t, r.logins)
+	})
+
 	t.Run("an index that was not refreshed within the grace period", func(t *testing.T) {
 		r := newRunEnv(t, fixtureCommands(), func(b *registrytest.IndexBuilder) {
 			b.SetExpires(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
@@ -1589,6 +1707,39 @@ func TestPluginRun_Index(t *testing.T) {
 		assert.False(t, r.started())
 		assert.Zero(t, r.logins)
 	})
+}
+
+// tamperSavedIndex changes the last byte of the index that the client saved.
+func tamperSavedIndex(t *testing.T, r *runEnv) {
+	t.Helper()
+
+	name := filepath.Join(r.svc.client.Dir, "index.json")
+
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+
+	data[len(data)-1] ^= 0x01
+	require.NoError(t, os.WriteFile(name, data, 0o600))
+}
+
+// readDir returns the files under the directory by path.
+func readDir(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+
+	files := map[string][]byte{}
+
+	require.NoError(t, filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+
+		data, err := os.ReadFile(name)
+		files[name] = data
+
+		return err
+	}))
+
+	return files
 }
 
 func TestPluginRun_InteractiveAndOutput(t *testing.T) {
@@ -2850,9 +3001,9 @@ func TestPluginSession(t *testing.T) {
 		require.NoError(t, err)
 
 		session.renew = c.savedCredentialsRenewal(tenant, func(_ context.Context, tenant *config.Tenant) error {
-			tenant.ExpiresAt = time.Now().Add(time.Hour)
+			tenant.AccessToken, tenant.ExpiresAt = "new-token", time.Now().Add(time.Hour)
 
-			return keyring.StoreAccessToken(tenant.Domain, "new-token")
+			return nil
 		})
 
 		token, err := session.Refresh(context.Background())
@@ -2890,6 +3041,189 @@ func TestPluginSession(t *testing.T) {
 		token, err := session.Token(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "old-token", token)
+	})
+
+	t.Run("a renewal keeps what other commands saved in the config file meanwhile", func(t *testing.T) {
+		c := setup(t)
+		c.accessToken, c.sessionDomain = "old-token", pluginTestTenant
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client"})
+		saveTenant(t, config.Tenant{Domain: "legacy.us.auth0.com", ClientID: "client"})
+
+		session, err := c.newPluginSession()
+		require.NoError(t, err)
+
+		tenant, err := c.Config.GetTenant(pluginTestTenant)
+		require.NoError(t, err)
+
+		session.renew = c.savedCredentialsRenewal(tenant, func(_ context.Context, tenant *config.Tenant) error {
+			tenant.AccessToken, tenant.ExpiresAt = "new-token", time.Now().Add(time.Hour)
+
+			return nil
+		})
+
+		// In another terminal: log in to a new tenant, make it the default, and log
+		// out of another one.
+		var other config.Config
+
+		require.NoError(t, other.AddTenant(config.Tenant{Domain: "dev.us.auth0.com", ClientID: "client"}))
+		require.NoError(t, other.SetDefaultTenant("dev.us.auth0.com"))
+		require.NoError(t, other.RemoveTenant("legacy.us.auth0.com"))
+
+		token, err := session.Refresh(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "new-token", token)
+
+		var after config.Config
+
+		require.NoError(t, after.Initialize())
+		assert.Equal(t, "dev.us.auth0.com", after.DefaultTenant)
+		assert.Contains(t, after.Tenants, "dev.us.auth0.com")
+		assert.Contains(t, after.Tenants, pluginTestTenant)
+		assert.NotContains(t, after.Tenants, "legacy.us.auth0.com")
+		assert.True(t, after.Tenants[pluginTestTenant].ExpiresAt.After(time.Now()), "the expiry of the new token is saved")
+	})
+
+	t.Run("a tenant that logged out during the run is not renewed and the logout is not undone", func(t *testing.T) {
+		c := setup(t)
+		c.accessToken, c.sessionDomain = "old-token", pluginTestTenant
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client"})
+		saveTenant(t, config.Tenant{Domain: "dev.us.auth0.com", ClientID: "client"})
+
+		session, err := c.newPluginSession()
+		require.NoError(t, err)
+
+		tenant, err := c.Config.GetTenant(pluginTestTenant)
+		require.NoError(t, err)
+
+		fetched := false
+		session.renew = c.savedCredentialsRenewal(tenant, func(_ context.Context, tenant *config.Tenant) error {
+			fetched = true
+			tenant.AccessToken = "new-token"
+
+			return nil
+		})
+
+		var other config.Config
+
+		require.NoError(t, other.RemoveTenant(pluginTestTenant))
+
+		_, err = session.Refresh(context.Background())
+		assert.ErrorIs(t, err, proxy.ErrReloginRequired)
+		assert.False(t, fetched, "no new token is asked for")
+
+		stored, keyringErr := keyring.GetAccessToken(pluginTestTenant)
+		assert.Empty(t, stored, keyringErr)
+
+		var after config.Config
+
+		require.NoError(t, after.Initialize())
+		assert.NotContains(t, after.Tenants, pluginTestTenant, "the tenant is not added back")
+		assert.Contains(t, after.Tenants, "dev.us.auth0.com")
+
+		token, err := session.Token(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "old-token", token)
+	})
+
+	t.Run("a login that changes while the token is fetched is left alone", func(t *testing.T) {
+		userExpiry := time.Date(2030, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+		tests := []struct {
+			name      string
+			meanwhile func(t *testing.T, other *config.Config)
+			wantToken string
+			wantSaved config.Tenant
+		}{
+			{
+				name: "logout",
+				meanwhile: func(t *testing.T, other *config.Config) {
+					t.Helper()
+					require.NoError(t, other.RemoveTenant(pluginTestTenant))
+					require.NoError(t, keyring.DeleteSecretsForTenant(pluginTestTenant))
+				},
+			},
+			{
+				name: "login as a user",
+				meanwhile: func(t *testing.T, other *config.Config) {
+					t.Helper()
+					require.NoError(t, keyring.StoreAccessToken(pluginTestTenant, "user-token"))
+					require.NoError(t, other.AddTenant(config.Tenant{Domain: pluginTestTenant, ExpiresAt: userExpiry}))
+				},
+				wantToken: "user-token",
+				wantSaved: config.Tenant{Domain: pluginTestTenant, ExpiresAt: userExpiry},
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				c := setup(t)
+				c.accessToken, c.sessionDomain = "old-token", pluginTestTenant
+				saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client"})
+				require.NoError(t, keyring.StoreClientSecret(pluginTestTenant, "secret"))
+				require.NoError(t, keyring.StoreAccessToken(pluginTestTenant, "old-token"))
+
+				session, err := c.newPluginSession()
+				require.NoError(t, err)
+
+				tenant, err := c.Config.GetTenant(pluginTestTenant)
+				require.NoError(t, err)
+
+				session.renew = c.savedCredentialsRenewal(tenant, func(_ context.Context, tenant *config.Tenant) error {
+					var other config.Config
+
+					test.meanwhile(t, &other)
+
+					tenant.AccessToken, tenant.ExpiresAt = "new-token", time.Now().Add(time.Hour)
+
+					return nil
+				})
+
+				_, err = session.Refresh(context.Background())
+				assert.ErrorIs(t, err, proxy.ErrReloginRequired)
+
+				stored, _ := keyring.GetAccessToken(pluginTestTenant)
+				assert.Equal(t, test.wantToken, stored)
+
+				var after config.Config
+
+				require.NoError(t, after.Initialize())
+
+				saved := after.Tenants[pluginTestTenant]
+				assert.Empty(t, saved.ClientID)
+				assert.True(t, test.wantSaved.ExpiresAt.Equal(saved.ExpiresAt), "%v", saved.ExpiresAt)
+				assert.Equal(t, test.wantSaved.Domain, saved.Domain)
+			})
+		}
+	})
+
+	t.Run("a config file that cannot be saved is reported as such", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("directory permissions do not stop writes on Windows")
+		}
+
+		c := setup(t)
+		c.accessToken, c.sessionDomain = "old-token", pluginTestTenant
+		saveTenant(t, config.Tenant{Domain: pluginTestTenant, ClientID: "client"})
+
+		session, err := c.newPluginSession()
+		require.NoError(t, err)
+
+		tenant, err := c.Config.GetTenant(pluginTestTenant)
+		require.NoError(t, err)
+
+		session.renew = c.savedCredentialsRenewal(tenant, func(_ context.Context, tenant *config.Tenant) error {
+			tenant.AccessToken, tenant.ExpiresAt = "new-token", time.Now().Add(time.Hour)
+
+			return nil
+		})
+
+		configDir := filepath.Join(os.Getenv("HOME"), ".config", "auth0")
+		require.NoError(t, os.Chmod(filepath.Join(configDir, "config.json"), 0o400))
+		require.NoError(t, os.Chmod(configDir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(configDir, 0o700) })
+
+		_, err = session.Refresh(context.Background())
+		assert.ErrorIs(t, err, config.ErrConfigNotWritable)
 	})
 
 	t.Run("a session of a tenant that is not saved", func(t *testing.T) {
@@ -3677,6 +4011,69 @@ func (r *runEnv) linkFixture(version string, commands []plugins.Command) devBuil
 	return build
 }
 
+// The CLI can change after a plugin was installed, so the engines of the installed
+// version are checked on every run, before any login.
+func TestPluginRun_Engines(t *testing.T) {
+	// An installed version 2.0.0 that needs a CLI of 1.50.0 or newer, which was
+	// installed by a CLI that was new enough.
+	install := func(t *testing.T, cliVersion string) *runEnv {
+		t.Helper()
+
+		r := newRunEnv(t, fixtureCommands())
+
+		r.svc.store.CLIVersion = "1.60.0"
+		r.engines = &plugins.Engines{Auth0CLI: ">=1.50.0"}
+		r.record = r.releaseFixture("2.0.0", fixtureCommands())
+		r.republish(r.fixtureIndex(r.record))
+		r.installPlugin(pluginTestID, "2.0.0")
+		r.approve()
+
+		r.svc.store.CLIVersion = cliVersion
+
+		return r
+	}
+
+	t.Run("a CLI that is too old does not run the plugin", func(t *testing.T) {
+		r := install(t, "1.45.0")
+
+		err := r.exec("checkmate")
+
+		require.Error(t, err)
+		assertValidationError(t, err, "plugin_engines_unmet")
+		assert.Contains(t, err.Error(), "checkmate 2.0.0 requires auth0-cli >=1.50.0. You have 1.45.0.")
+		assert.Contains(t, err.Error(), "Use a version of the auth0 CLI in that range, or look for another version of the plugin with: auth0 plugin update checkmate")
+		assert.False(t, r.started())
+		assert.Zero(t, r.logins, "nobody is asked to log in for a plugin that does not run")
+		assert.Empty(t, r.tenant.seen())
+	})
+
+	t.Run("a prerelease CLI below the constraint does not run the plugin either", func(t *testing.T) {
+		r := install(t, "1.49.0-beta.2")
+
+		err := r.exec("checkmate", "scan")
+
+		require.Error(t, err)
+		assertValidationError(t, err, "plugin_engines_unmet")
+		assert.Zero(t, r.logins)
+	})
+
+	t.Run("a CLI that is new enough runs the plugin", func(t *testing.T) {
+		r := install(t, "1.50.0")
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.True(t, r.started())
+	})
+
+	for _, version := range []string{"dev", ""} {
+		t.Run("a build of the CLI that has no version, "+strconv.Quote(version)+", runs the plugin", func(t *testing.T) {
+			r := install(t, version)
+
+			require.NoError(t, r.exec("checkmate"))
+			assert.True(t, r.started())
+		})
+	}
+}
+
 func TestPluginRun_Linked(t *testing.T) {
 	// A refusal never starts the plugin, so it never starts the proxy either.
 	assertRefused := func(t *testing.T, r *runEnv, err error, reason string) {
@@ -3698,6 +4095,18 @@ func TestPluginRun_Linked(t *testing.T) {
 
 		return r, build
 	}
+
+	t.Run("engines are not checked for a linked build", func(t *testing.T) {
+		r, build := newLinked(t)
+
+		r.svc.store.CLIVersion = "1.45.0"
+		build.Manifest.Engines = &plugins.Engines{Auth0CLI: ">=1.50.0"}
+		build.save(t)
+		r.approveBuild(build)
+
+		require.NoError(t, r.exec("checkmate"))
+		assert.True(t, r.started())
+	})
 
 	t.Run("runs through the proxy with the scopes of its command", func(t *testing.T) {
 		r, build := newLinked(t)

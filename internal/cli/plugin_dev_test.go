@@ -188,7 +188,7 @@ func TestDevModeRequired_NamesTheSettingOfTheShell(t *testing.T) {
 		windows bool
 		want    string
 	}{
-		{"a POSIX shell", false, "Turn it on with: AUTH0_CLI_PLUGIN_DEV_MODE=true"},
+		{"a POSIX shell", false, "Turn it on with: export AUTH0_CLI_PLUGIN_DEV_MODE=true"},
 		{"PowerShell on Windows", true, `Turn it on with: $env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`},
 	}
 
@@ -1957,8 +1957,7 @@ func TestCreatePluginCmd(t *testing.T) {
 			assert.Contains(t, out, "Created auth0/demo in "+dir)
 			assert.Contains(t, out, "cd "+shellWord(dir))
 			assert.Contains(t, out, test.build)
-			assert.Contains(t, out, devModeCommand("auth0 plugin dev link", runtime.GOOS == "windows"))
-			assert.Contains(t, out, "auth0 plugin approve demo")
+			assert.Contains(t, out, "\n  "+devModeSetting(runtime.GOOS == "windows")+"\n  auth0 plugin dev link\n  auth0 plugin approve demo\n")
 			assert.Contains(t, out, "\n  auth0 demo\n")
 			assert.Contains(t, out, "the first push to main releases version 0.1.0. Release again with: "+test.release)
 			assert.NotContains(t, out, "declares no scopes")
@@ -2585,7 +2584,14 @@ func withoutFlag(args []string, flag string) []string {
 func TestCreateNextSteps(t *testing.T) {
 	opts := scaffold.Options{Name: "demo", Command: "demo", Dir: "demo", Lang: scaffold.LangGo}
 
-	windowsLink := "$env:AUTH0_CLI_PLUGIN_DEV_MODE = \"true\"; auth0 plugin dev link"
+	// Dev mode is turned on once, for the session, so the commands after it are
+	// plain: they all need it, and a prefix on the link alone would leave approve
+	// and run to fail.
+	const (
+		windowsSetting = "$env:AUTH0_CLI_PLUGIN_DEV_MODE = \"true\""
+		setting        = "export AUTH0_CLI_PLUGIN_DEV_MODE=true"
+		link           = "auth0 plugin dev link"
+	)
 
 	tests := []struct {
 		name   string
@@ -2596,38 +2602,38 @@ func TestCreateNextSteps(t *testing.T) {
 		{
 			name: "go on Windows",
 			goos: "windows",
-			want: []string{"cd demo", "go mod tidy && go build -o demo.exe .", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+			want: []string{"cd demo", "go mod tidy && go build -o demo.exe .", windowsSetting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 		{
 			name:   "typescript on Windows",
 			goos:   "windows",
 			change: func(o *scaffold.Options) { o.Lang = scaffold.LangTypeScript },
-			want:   []string{"cd demo", "bun install && bun run build", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+			want:   []string{"cd demo", "bun install && bun run build", windowsSetting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 		{
 			name:   "a directory with a space on Windows",
 			goos:   "windows",
 			change: func(o *scaffold.Options) { o.Dir = "my plugins/demo" },
-			want:   []string{"cd \"my plugins/demo\"", "go mod tidy && go build -o demo.exe .", windowsLink, "auth0 plugin approve demo", "auth0 demo"},
+			want:   []string{"cd \"my plugins/demo\"", "go mod tidy && go build -o demo.exe .", windowsSetting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 		{
 			name: "go",
-			want: []string{"cd demo", "go mod tidy && go build -o demo .", "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link", "auth0 plugin approve demo", "auth0 demo"},
+			want: []string{"cd demo", "go mod tidy && go build -o demo .", setting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 		{
 			name:   "typescript",
 			change: func(o *scaffold.Options) { o.Lang = scaffold.LangTypeScript },
-			want:   []string{"cd demo", "bun install && bun run build", "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link", "auth0 plugin approve demo", "auth0 demo"},
+			want:   []string{"cd demo", "bun install && bun run build", setting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 		{
 			name:   "another command",
 			change: func(o *scaffold.Options) { o.Command = "lister" },
-			want:   []string{"cd demo", "go mod tidy && go build -o demo .", "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link", "auth0 plugin approve demo", "auth0 demo lister"},
+			want:   []string{"cd demo", "go mod tidy && go build -o demo .", setting, link, "auth0 plugin approve demo", "auth0 demo lister"},
 		},
 		{
 			name:   "a directory with a space",
 			change: func(o *scaffold.Options) { o.Dir = "my plugins/demo" },
-			want:   []string{"cd " + shellWord("my plugins/demo"), "go mod tidy && go build -o demo .", "AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link", "auth0 plugin approve demo", "auth0 demo"},
+			want:   []string{"cd " + shellWord("my plugins/demo"), "go mod tidy && go build -o demo .", setting, link, "auth0 plugin approve demo", "auth0 demo"},
 		},
 	}
 

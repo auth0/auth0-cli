@@ -190,11 +190,11 @@ func Execute() {
 
 	// A command that is not found may be a plugin that is in the registry but is not
 	// installed.
-	err = cli.offerPluginInstall(rootCmd, buildinfo.Version, err)
+	err = cli.offerPluginInstall(rootCmd, buildinfo.FeatureVersion(), err)
 
 	// A command that held the interrupt has stopped what it started by now.
 	if interrupted(cancelCtx) {
-		os.Exit(exitInterrupted) // nolint:gocritic
+		os.Exit(finishInterrupted(cli, err)) // nolint:gocritic
 	}
 
 	if err == nil && cli.helpErr != nil {
@@ -209,6 +209,45 @@ func Execute() {
 	if err != nil {
 		os.Exit(finishWithError(cli, err)) // nolint:gocritic
 	}
+}
+
+// interruptedTrackingWait is how long the process waits for the event of an
+// interrupted plugin run to be sent before it exits.
+const interruptedTrackingWait = time.Second
+
+// finishInterrupted ends a command that Ctrl-C interrupted, and returns the exit
+// code of the process, which is always 130. Most commands end at once and report
+// nothing. A plugin run is different: the plugin was stopped on purpose and may
+// have made calls that were denied, so a script reads the plugin_interrupted
+// error with those calls in JSON and agent mode, and the run is counted as one
+// that was interrupted. A person gets nothing more than before. The context of
+// the command is already cancelled by now, so the event gets one of its own, and
+// the wait for it is short.
+func finishInterrupted(cli *cli, err error) int {
+	if cli.pluginRun == nil {
+		return exitInterrupted
+	}
+
+	// The error says the code that the process really exits with.
+	if failed, ok := errors.AsType[pluginError](err); ok {
+		failed.processCode = exitInterrupted
+		err = failed
+	}
+
+	if err != nil && cli.wantsJSONError() {
+		cli.renderer.ErrorJSON(buildErrorEnvelope(err))
+	}
+
+	if cli.tracker != nil {
+		trackCommandOutcome(cli, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), interruptedTrackingWait)
+		defer cancel()
+
+		cli.tracker.Wait(ctx)
+	}
+
+	return exitInterrupted
 }
 
 // reportException sends an error to crash reporting. It is a variable so that a
@@ -680,7 +719,7 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	rootCmd.AddCommand(universalPortalsCmd(cli))
 	rootCmd.AddCommand(poppyCmd(cli))
 	rootCmd.AddCommand(mcpCmd(cli))
-	registerPluginCmd(rootCmd, cli, buildinfo.Version)
+	registerPluginCmd(rootCmd, cli, buildinfo.FeatureVersion())
 
 	// The commands below are added after the installed plugins, so the plugins
 	// are given them to find out which names a core command owns. The agent
@@ -690,7 +729,7 @@ func addSubCommands(rootCmd *cobra.Command, cli *cli) {
 	// Keep completion at the bottom.
 	trailing = append(trailing, completionCmd(cli))
 
-	registerPluginCommands(rootCmd, cli, buildinfo.Version, trailing)
+	registerPluginCommands(rootCmd, cli, buildinfo.FeatureVersion(), trailing)
 	rootCmd.AddCommand(trailing...)
 }
 
