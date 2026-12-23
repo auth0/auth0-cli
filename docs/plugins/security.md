@@ -49,11 +49,17 @@ The registry is a signed index that lists each plugin, its versions, the platfor
 - The CLI remembers the newest index version it accepted, and it refuses an older one. It also refuses metadata that is older than what it has already seen, so a copy of an old index cannot roll your machine back to a version that was since revoked.
 - Revoked versions are listed in the index. A revoked version does not run, and the CLI stops it at the next index refresh.
 
-A build of the CLI that has no root built in cannot verify any index. It stops with the message `no trusted registry keys are embedded in this build`.
+A build of the CLI that has no root built in cannot verify any index. The plugin commands that need the registry stop with the reason `plugin_registry_no_root` and a message that ends in `no trusted registry keys are embedded in this build`. Updating the CLI to a release that has the root fixes it.
 
 ### Root rotation
 
 The registry can replace the keys of any role without a new CLI release. To do that, it publishes a new version of the root. The new root must be signed by enough keys of the previous root and by enough keys of its own, so that nobody can install keys without the old keys agreeing. The registry keeps every version of the root. On its next refresh, the CLI walks from the root it has to the newest one, checks each step, and stores the roots it accepted. This works for the targets, snapshot and timestamp keys and for the root keys.
+
+### Recovery from a stolen online key
+
+The CLI refuses an index with a lower version than the highest it accepted, so a thief who holds the key of the targets role could sign an index with a version so high that no honest index is ever newer. The registry recovers by replacing that key in a new root, which the root keys sign, so the thief cannot prevent it. After the CLI has walked to that root, it accepts a lower index version once, because the highest version on record was accepted under a key that the registry no longer vouches for. Metadata that the replaced key signed does not verify against the new root, so it cannot be served again. The CLI also remembers the newest root it accepted and refuses an older one.
+
+The thief's index cannot put this off for long. Whatever check interval an index asks for, the CLI looks for a newer index once the saved one is 7 days old. A stolen root key is a different case: a thief who has enough root keys to sign a root can only be shut out by a new CLI release with a new root built in.
 
 ### Offline use and the saved copy
 
@@ -62,6 +68,7 @@ The CLI keeps the last verified index on disk, and installed plugins can keep ru
 - The CLI does not trust the saved copy just because it is there. Each time it reads the saved copy, and without the network, it checks the chain of roots from the root built into the CLI, the signatures of the targets file, and the length and hash of the index. It then checks the schema, the expiry of the root, the targets file and the index, and that the index is not older than the newest one it accepted. Only the expiry of the timestamp and of the snapshot file is not checked at that point, because those files are short lived and there is no network to renew them. Signatures are always checked.
 - When a refresh fails because the registry cannot be reached, because it serves older metadata or an older index, because another auth0 process holds the lock of the cache, or because the timestamp it serves has expired, the CLI keeps using the last verified index. It shows a warning with the age of the index.
 - The time of the last refresh does not move in those cases. After 7 days without a good refresh, installed plugins stop until the index is refreshed. The signed index can set another number of days with `offlineGraceDays`, and 7 is the default.
+- A run does not stop at once when the saved copy has expired, is missing or no longer verifies. It first tries to refresh the index when the registry can be reached, and it is refused only when that fails.
 - A signature, threshold, hash or length failure never falls back to the saved copy. An expired root, snapshot or targets file does not either, and neither does a cancelled command.
 
 ## Hashes and the lockfile
@@ -108,7 +115,8 @@ Other protections on the proxy:
 - The proxy does not follow redirects. A redirect from the tenant returns `upstream_redirect`.
 - The proxy refreshes an expired token at most three times in one run. A command with `timeout` set to `none` has no time limit, so it is refreshed at most once a minute instead. A call that needs another refresh sooner gets a `503` with a `Retry-After` header, so the plugin can wait and try again. In a run with no time limit, a refresh that failed in a way that may pass gets the same answer. In a run with a time limit, a refresh that failed gets a `502` with the code `upstream_failed`. After five failed refreshes in a row in a run with no time limit, the plugin gets `session_expired` instead.
 - A user login cannot be renewed silently. The proxy returns `session_expired` and tells the plugin, and you, to run `auth0 login`.
-- A 4xx answer of Auth0 reaches the plugin with its status. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. A 401, or a 403 with another code, is passed through and is reported as a refusal that is not a scope problem. Other 4xx answers, such as a 404 or a 429, are passed through and are not listed. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
+- A renewal in a long run saves only the new token of the tenant, so changes that other commands made to the config file in the meantime are kept. When you log out of the tenant during the run, the proxy does not renew the session, and the plugin gets `session_expired`.
+- A 4xx answer of Auth0 reaches the plugin with its status, except a 401. A 403 with the error code `insufficient_scope` means that the login lacks a scope, and the CLI counts it as a scope problem. A 403 with another code is passed through and is reported as a refusal that is not a scope problem. Other 4xx answers, such as a 404 or a 429, are passed through and are not listed. A 401 is never passed through. The proxy renews the token and sends the call again once, and when that does not work the plugin gets `session_expired` or `upstream_failed`, as described above. In agent mode, the failed run lists the denied and refused calls in `details.deniedCalls`.
 
 ## Secret fields are removed
 
@@ -135,7 +143,7 @@ A plugin that an author links with `auth0 plugin dev link` is a local build that
 - The proxy applies the rules in the same way as the rules of the registry. A call that no rule matches is denied, and the built-in secret fields (`client_secret`, `signing_keys`, `encryption_key` and `private_key`) are always removed. The file can add names and paths but cannot remove these.
 - There is no permissive default. A linked build with no dev policy at the path its link uses, or with a file that cannot be used, does not run. When the link was made with `--policy <file>`, that file is the dev policy instead of `dev-policy.json`.
 - The approval of a linked build covers the exact bytes of the file as well as the permissions in `plugin.json`. A change to the file, including one that the plugin makes itself, stops the next run until a person approves it again. A valid edit gives `plugin_not_approved`, and an edit that makes the file unusable gives `plugin_dev_policy_invalid` first.
-- `auth0 plugin approve` prints every rule of the file before it asks, and warns about rules that match any resource and about rules that let read scopes make a write call. This is how the person who approves sees what the build can do.
+- `auth0 plugin approve` prints every rule of the file before it asks, with its scopes and field scopes, and the extra secret fields that the file removes from responses. It warns about rules that match any resource, and about a write rule that any `read:` scope allows, whether it is one of the alternatives or a field scope. This is how the person who approves sees what the build can do.
 - The file is read only for a linked build. An installed plugin or a plugin from the registry never reads `dev-policy.json`, and it still needs the signed registry index.
 - The `dev-links.json` file and the plugins directory follow the same rules as `approvals.json`. `plugin dev link` does not change the permissions of a plugins directory that already exists. It creates a missing one with mode `0700`, and it refuses an existing directory that a group or other users can write to, or that another user owns (Unix). A directory owned by root is accepted too. Every ID in `dev-links.json` must be a valid plugin ID, `registry/name`.
 - A linked build can keep secret paths too, with `permissions.secrets`. The proxy removes the built-in names and those of the dev policy, so a path can only keep a field that one of them removes. `plugin dev validate` warns when a path is not removed by the secret fields of the dev policy next to the manifest, because keeping it then has no effect. The registry may remove other fields than the dev policy does, so the warning is advice.
@@ -162,13 +170,13 @@ Each command has a timeout. The default is 10 minutes, and the manifest can set 
 - On macOS and Linux, a plugin that is not interactive runs in its own process group. The CLI sends SIGTERM to the whole group, waits 5 seconds, or the `gracePeriod` of the command (up to 60 seconds), and then sends SIGKILL. Helper processes that the plugin started go down with it.
 - On Windows, the plugin and everything it starts belong to a job object. The CLI ends the job object. Stopping on Windows is a best effort attempt.
 - An interactive command stays in the CLI's process group, so the terminal keeps working. On macOS and Linux a timeout then stops only the plugin process itself.
-- The proxy closes after every run, including a failed one, and its secret and certificate stop working at that point.
+- The proxy closes after every run, including a failed one, and its secret and certificate stop working at that point. After Ctrl-C, SIGTERM or SIGHUP it stays open for the grace period, so the plugin can still call the API to save its work.
 
-A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`. The CLI exits 1 after a timeout, and 130 when you pressed Ctrl-C. A second Ctrl-C does not wait for the grace period. The CLI kills every running plugin and everything it started, and exits at once. A plugin that exits by itself with a non-zero code ends with `plugin_exit`, and the CLI exits with the same code.
+A plugin that times out or is interrupted ends with the reason `plugin_timeout` or `plugin_interrupted`. The CLI exits 1 after a timeout, and 130 when you pressed Ctrl-C. In JSON and agent mode, Ctrl-C prints the `plugin_interrupted` error too, with `exitCode` 130 and the `deniedCalls`. A second Ctrl-C does not wait for the grace period. The CLI kills every running plugin and everything it started, and exits at once. A plugin that exits by itself with a non-zero code ends with `plugin_exit`, and the CLI exits with the same code.
 
 ## What a plugin cannot do
 
-- Read your access token or client secret from the CLI, from its environment, from its arguments or from a file the CLI writes.
+- Be handed your access token or client secret by the CLI. The proxy keeps the token, and the plugin gets only a secret that works for one run and is gone when the run ends. A plugin can still find a token in other ways, see [What a plugin can still do](#what-a-plugin-can-still-do).
 - Call an endpoint that is not in the scope table, or that the scopes of the running command do not allow.
 - Call a path outside `/api/v2`, such as the token endpoint.
 - Read a secret field from a response, such as a client secret.
@@ -183,6 +191,8 @@ A plugin runs as you, with your permissions. These limits are real, and the CLI 
 - It can read and write any file that you can read and write. The `files` entries in the manifest are declarations that the consent screen shows, and the CLI does not enforce them.
 - It can send any data it can read to any host. The `hosts` entries are declarations too, and the CLI does not enforce them.
 - Because it runs as you, it could read the credentials that the CLI stores in the operating system keyring, or run `auth0` commands with your saved login. A plugin that does this would bypass the proxy. Review of the plugin before it is published is the main control against this.
+- When no keyring is available, the CLI keeps the access token in plain text in `config.json`, and a plugin runs as the same user, so it can read that file.
+- With `AUTH0_CLI_AUTH_MODE=env`, the credentials are in the environment of the CLI, and a process of the same user may be able to read that environment, for example through `/proc` on Linux.
 - Anything it prints goes straight to your terminal. The CLI does not filter the output of a plugin.
 
 Tokens scoped to a single run, with only the scopes that run needs, are planned. With them, a plugin would no longer use the same kind of session as the CLI. Until then, the proxy and the declared scopes are the limit.
@@ -195,10 +205,12 @@ The events carry:
 
 - The plugin name, without the registry, and the plugin version.
 - The CLI version, the operating system and the CPU architecture.
-- For a run, whether it succeeded. For a failed run, the reason code of the CLI, or `other` when the code is not one of the known plugin codes.
+- For a run, whether it succeeded. For a failed run, the reason code of the CLI, or `other` when the code is not one of the known plugin codes. The exit code of the plugin is not sent.
 - The install ID that the CLI sends with its other events.
 
-The events never carry the arguments, the flags, the tenant name, the output of the plugin, file paths, or any token or secret.
+The plugin events never carry the arguments, the flags, the tenant name, the output of the plugin, file paths, or any token or secret.
+
+The commands `auth0 plugin install`, `auth0 plugin update` and `auth0 plugin uninstall` also send the regular usage event that every other CLI command sends. That event includes the tenant name when the CLI knows it, and the output format. A run of a plugin command sends only the plugin event.
 
 The CLI sends nothing for a plugin that comes from a registry other than the built-in one, for a linked build from `plugin dev link`, or for a run that stops before the installed files are verified. A debug build with no version does not send events either.
 

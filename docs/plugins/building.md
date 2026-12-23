@@ -15,7 +15,7 @@ A plugin is an executable plus a `plugin.json` file. The CLI runs the plugin onl
 error: AUTH0_PLUGIN_DOMAIN is not set. This plugin has to be started by the Auth0 CLI: run `auth0 checkmate` instead of running the file directly
 ```
 
-Plugins are Experimental and ship in a beta release of the CLI. The plugin commands are in beta builds and in builds that you make from source, and a stable release does not have them. The steps on this page need one of those builds.
+Plugins are Experimental and ship in a beta release of the CLI. The plugin commands are in beta builds and in builds that you make from source, and a stable release does not have them. A stable tag that you install with `go install` does not have them either. The steps on this page need one of those builds.
 
 The commands for plugin authors, the `auth0 plugin dev` group, are available only in dev mode. Turn dev mode on in the shell you build in:
 
@@ -30,7 +30,7 @@ Without dev mode, every `plugin dev` command stops with this message:
 ```text
 ===  error
 
- ▸    The commands for plugin authors are available only in dev mode. Turn it on with: AUTH0_CLI_PLUGIN_DEV_MODE=true.
+ ▸    The commands for plugin authors are available only in dev mode. Turn it on with: export AUTH0_CLI_PLUGIN_DEV_MODE=true.
 ```
 
 You also need the toolchain of the language you pick: Go 1.26 or later, or Bun, a JavaScript runtime that can also compile a program into one executable. The CI of the starter projects uses Bun 1.4.4, and the commands in this page ran with Bun 1.4.4 and Go 1.26.
@@ -48,14 +48,15 @@ auth0 plugin dev create checkmate --lang go --author "Platform team" --bugs http
  ▸    Next:
   cd checkmate
   go mod tidy && go build -o checkmate .
-  AUTH0_CLI_PLUGIN_DEV_MODE=true auth0 plugin dev link
+  export AUTH0_CLI_PLUGIN_DEV_MODE=true
+  auth0 plugin dev link
   auth0 plugin approve checkmate
   auth0 checkmate
  ▸    dev-policy.json holds the scope rules of the linked build. Edit it when the plugin calls routes the starter does not cover, and run auth0 plugin approve checkmate again after any change.
  ▸    To publish it, push the project to a new GitHub repository: the first push to main releases version 0.1.0. Release again with: make release BUMP=minor
 ```
 
-On Windows, the executable is `checkmate.exe`, so build with `go build -o checkmate.exe .`, and set dev mode in PowerShell with `$env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`, or in cmd with `set AUTH0_CLI_PLUGIN_DEV_MODE=true`. The `AUTH0_CLI_PLUGIN_DEV_MODE=true` prefix in the commands above is the form for macOS and Linux.
+On Windows, the executable is `checkmate.exe`, so build with `go build -o checkmate.exe .`, and set dev mode in PowerShell with `$env:AUTH0_CLI_PLUGIN_DEV_MODE = "true"`, or in cmd with `set AUTH0_CLI_PLUGIN_DEV_MODE=true`. The `export` line in the commands above is the form for macOS and Linux. It turns dev mode on for the rest of the session of the shell, because linking, approving and running the plugin all need it.
 
 The last line is the CLI's own output. A GitHub release alone does not make the plugin installable, because the registry catalog also has to list it, as a separate step. See [Releasing a plugin](releasing.md).
 
@@ -286,7 +287,7 @@ The starter declares two commands. The first one has the name of the plugin, so 
 
 ### Engines
 
-`engines.auth0-cli` says which versions of the CLI can run the plugin. It is one or more comparators separated by single spaces, such as `>=1.41.0 <2.0.0`. Each comparator is `>=`, `<=`, `>`, `<` or `=` followed by `MAJOR.MINOR.PATCH` and an optional prerelease. A comparator without a prerelease, such as `>=1.41.0`, compares only `MAJOR.MINOR.PATCH`, so a beta build of 1.41.0 meets it. A comparator with a prerelease, such as `>=1.41.0-beta.3`, compares the whole version including the prerelease, so use it when your plugin needs something that only a later beta has. Build metadata such as `+build.5` is not allowed in the range. When the CLI does not meet the range, the install says which range the plugin needs and which version you have. A CLI that has no version number, such as a build from source, cannot be compared, so it meets any range.
+`engines.auth0-cli` says which versions of the CLI can run the plugin. It is one or more comparators separated by single spaces, such as `>=1.41.0 <2.0.0`. Each comparator is `>=`, `<=`, `>`, `<` or `=` followed by `MAJOR.MINOR.PATCH` and an optional prerelease. A comparator without a prerelease, such as `>=1.41.0`, compares only `MAJOR.MINOR.PATCH`, so a beta build of 1.41.0 meets it. A comparator with a prerelease, such as `>=1.41.0-beta.3`, compares the whole version including the prerelease, so use it when your plugin needs something that only a later beta has. Build metadata such as `+build.5` is not allowed in the range. When the CLI does not meet the range, the install says which range the plugin needs and which version you have. A CLI that has no version number, such as a build from source, cannot be compared, so it meets any range. The range is checked at install and again on every run, before anyone logs in, so a plugin stops when a CLI update or downgrade leaves the range. The run fails with the reason `plugin_engines_unmet`. A linked build is not checked, because it is in no registry.
 
 ## Build, link and run
 
@@ -370,7 +371,7 @@ An underscore in `X` becomes a hyphen in the path. A scope that does not have th
 }
 ```
 
-- `rules` uses the same `method`, `path` and `anyOf` as the registry scope table. A rule can also have `fieldScopes`, a list of scopes that allow the call because they show more fields of the answer. A call is allowed when the command declared at least one scope of `anyOf` or of that rule's `fieldScopes`. A field scope of another rule does not count. A `{param}` segment in the path matches any one segment. A call that no rule matches is denied. The file needs at least one rule.
+- `rules` uses the same `method`, `path` and `anyOf` as the registry scope table. A rule can also have `fieldScopes`, a list of scopes that allow the call because they show more fields of the answer. A call is allowed when the command declared at least one scope of `anyOf` or of that rule's `fieldScopes`. A field scope of another rule does not count. A rule for a `POST`, `PUT`, `PATCH` or `DELETE` call that has a `read:` scope in `fieldScopes` lets the call through with read access only, and `approve` warns about it. A `{param}` segment in the path matches any one segment. A call that no rule matches is denied. The file needs at least one rule.
 - `secretFields` is optional. It adds fields that the proxy removes from every response, on top of the built-in names: `client_secret`, `signing_keys`, `encryption_key` and `private_key`. The built-in names cannot be removed. It is either a list of names, as in the example, or an object with `anywhere` and `paths`, see [Secret fields by path](#secret-fields-by-path).
 - The file is read strictly. Field names are case-sensitive, and an unknown key, a repeated key, a `secretFields` that is `null` or lists nothing, or that has an empty `anywhere` or `paths` list, with a message to leave the key out, a `secretFields` object with a key other than `anywhere` and `paths`, more than one JSON document, a file that is not a regular file, or a file over 1 MiB is refused.
 - There is no default. A linked plugin with no dev policy does not run, and a file that cannot be used stops the run too. When the link was made with `--policy <file>`, that file is meant instead of `dev-policy.json`.
@@ -502,7 +503,9 @@ For a linked plugin, `approve` also prints the rules of the dev policy before it
  ▸      GET /api/v2/clients/{id}  allows: read:clients
 ```
 
-`approve` warns about two kinds of rules. One is a rule whose path has only `{param}` segments after `/api/v2`, such as `/api/v2/{a}/{b}`, because it matches a call on any resource. The other is a `POST`, `PUT`, `PATCH` or `DELETE` rule that only `read:` scopes allow, because it lets a plugin change something while it holds read access. If the dev policy cannot be used, `approve` warns that the plugin will not run until the file is fixed, and it approves the permissions only.
+A rule that has `fieldScopes` shows them after the scopes that allow the call, as `field scopes: ...`. The names and paths of `secretFields` are listed too, as the fields that the proxy removes from every response besides the built-in ones.
+
+`approve` warns about two kinds of rules. One is a rule whose path has only `{param}` segments after `/api/v2`, such as `/api/v2/{a}/{b}`, because it matches a call on any resource. The other is a `POST`, `PUT`, `PATCH` or `DELETE` rule that any `read:` scope allows, whether it is one of the `anyOf` scopes or a field scope, because the proxy lets a call through when the command declared any one of the scopes of the rule, so it lets a plugin change something while it holds read access. If the dev policy cannot be used, `approve` warns that the plugin will not run until the file is fixed, and it approves the permissions only.
 
 The approval of a linked build covers the exact bytes of `dev-policy.json` as well as the permissions in `plugin.json`. If an edit makes the file unusable, the next run fails with `plugin_dev_policy_invalid` first. After a valid edit, the next run fails with `plugin_not_approved` until you run `auth0 plugin approve` again. This also holds when the plugin itself edits the file. If the file changes while the plugin is starting, the run stops with `plugin_changed`, and you run it again.
 
@@ -666,9 +669,9 @@ A command has a `timeout` in `plugin.json`, which is a Go duration such as `30s`
 - On Windows, a plugin that is not interactive runs in a job object, which is a group of processes that Windows can end together. The CLI sends a Ctrl-Break event, which is best effort, and ends the job after 5 seconds, or after the `gracePeriod` of the command (up to 60 seconds).
 - An interactive plugin stays in the process group of the CLI, so that the terminal keeps working. On macOS and Linux, a timeout then stops only the plugin process itself.
 
-A command can set `gracePeriod` in `plugin.json`, a Go duration such as `30s` that is greater than zero and at most 60 seconds, when it needs longer to stop cleanly, for example to print the ID of a job it started. It is not part of the approval. A second Ctrl-C does not wait for the grace period. The CLI kills every plugin that is running, with everything each one started, and exits at once. A plugin that ignores the first request to stop can therefore not hold the terminal.
+A command can set `gracePeriod` in `plugin.json`, a Go duration such as `30s` that is greater than zero and at most 60 seconds, when it needs longer to stop cleanly, for example to print the ID of a job it started. It is not part of the approval. After Ctrl-C, `SIGTERM` or `SIGHUP`, the proxy stays open for the grace period, so the plugin can still call the API, for example to save its work. It closes when the plugin has stopped. A second Ctrl-C does not wait for the grace period. The CLI kills every plugin that is running, with everything each one started, and exits at once. A plugin that ignores the first request to stop can therefore not hold the terminal.
 
-Both starter projects cancel their requests on Ctrl-C and `SIGTERM`. A run that goes over its timeout ends with the reason `plugin_timeout`. A run that was interrupted ends with `plugin_interrupted`, and the CLI exits with 130.
+Both starter projects cancel their requests on Ctrl-C and `SIGTERM`. A run that goes over its timeout ends with the reason `plugin_timeout`. A run that was interrupted ends with `plugin_interrupted`, and the CLI exits with 130. After Ctrl-C in JSON or agent mode, the CLI prints the `plugin_interrupted` error with `exitCode` 130 and the `deniedCalls`.
 
 ## Call the Management API
 
@@ -718,7 +721,7 @@ In JSON and agent mode, a failed run lists the same calls in `details.deniedCall
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, `refused` for any other 401 or 403 answer of Auth0, and `rejected` for a call that the proxy rejected for another reason, such as a wrong `Host` header or a path that is not canonical. |
+| `kind` | `scope` for a call that the proxy denied or that Auth0 refused for a missing scope, `refused` for any other 403 answer of Auth0, and `rejected` for a call that the proxy rejected for another reason, such as a wrong `Host` header or a path that is not canonical. |
 | `method`, `path` | The call. |
 | `scope` | The scope that would have allowed the call, for `scope` entries when it is known. |
 | `status`, `errorCode`, `message` | What Auth0 answered, for a call that it refused. Not set for a call that the proxy denied. |

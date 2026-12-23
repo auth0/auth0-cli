@@ -29,7 +29,9 @@ When you run `auth0 <plugin>`, the CLI checks things in a fixed order and stops 
 | --- | --- | --- |
 | No reason. The message names `AUTH0_CLI_PLUGINS_DISABLED`. | Plugins are turned off on this machine. | Unset the variable, or set it to `false`. Any value other than `true` or `false` also turns plugins off. |
 | `plugin_verification_failed` | A file of the installed plugin no longer matches what was checked at install time, so the plugin does not run. | Reinstall it with `auth0 plugin install <name>`. |
-| `plugin_registry_unavailable` | The registry index is missing, expired, or older than the 7 days an installed plugin may run on a saved copy, or the number of days that the signed index sets. A build linked in dev mode does not use the registry index, so it does not give this error. | Reconnect, then run `auth0 plugin search` to refresh the index. |
+| `plugin_registry_unavailable` | The CLI tried to refresh the registry index, and it could not use the saved copy either. The saved copy is missing, expired, no longer verifies, or older than the 7 days an installed plugin may run on a saved copy, or the number of days that the signed index sets, and the registry could not be reached or did not serve an index that can be trusted. A build linked in dev mode does not use the registry index, so it does not give this error. | Reconnect, then run `auth0 plugin search` to refresh the index. |
+| `plugin_registry_no_root` | This build of the CLI has no root of trust for the registry, so it cannot verify any index. The message is `this build of the auth0 CLI cannot use the plugin registry yet. Update the auth0 CLI to a release that supports plugins: no trusted registry keys are embedded in this build`. | Update the CLI to a release that supports plugins. Reconnecting does not help. |
+| `plugin_engines_unmet` | The installed version needs another version of the CLI than the one you run. The CLI checks this on every run, before anyone logs in. The message is `<name> <version> requires auth0-cli <range>. You have <version>. Use a version of the auth0 CLI in that range, or look for another version of the plugin with: auth0 plugin update <name>`. A linked build is not checked. | Use a version of the CLI in that range, or run `auth0 plugin update <name>` to look for another version of the plugin. |
 | `plugin_dev_policy_missing` | A linked plugin has no dev policy at the path its link uses. | See [A linked plugin and its dev policy](#a-linked-plugin-and-its-dev-policy). |
 | `plugin_dev_policy_invalid` | The dev policy of a linked plugin cannot be used. | See [A linked plugin and its dev policy](#a-linked-plugin-and-its-dev-policy). |
 | `plugin_revoked` | The registry revoked this version. | Run `auth0 plugin update <name>`. |
@@ -81,7 +83,7 @@ If the saved index does not list it, the CLI reports the command as unknown. In 
 
 ### The registry index is old or cannot be reached
 
-Searching and running a plugin use the saved copy of the registry index when the registry cannot be reached. The CLI tells you how old the copy is:
+Searching and running a plugin use the saved copy of the registry index when the registry cannot be reached. A run that finds the saved copy old, expired, missing or no longer verifying tries to refresh it first, and it is refused only when that refresh fails and there is no saved copy that it can use. The CLI tells you how old the copy is:
 
 ```text
  ▸    The registry could not be reached at <URL of the file>: <error> (using the cached index from 4 days ago)
@@ -93,7 +95,7 @@ The CLI uses the saved copy in the same way when the registry serves older metad
  ▸    The registry has not been re-signed since 2026-10-01T00:00:00Z (using the cached index from 9 days ago)
 ```
 
-In all of these cases the time of the last refresh does not change, so the saved copy keeps its age. A plugin keeps running on the saved copy for up to 7 days after the last good refresh, or the number of days that the signed index sets with `offlineGraceDays`. After that, it stops with `plugin_registry_unavailable`:
+In all of these cases the time of the last refresh does not change, so the saved copy keeps its age. A plugin keeps running on the saved copy for up to 7 days after the last good refresh, or the number of days that the signed index sets with `offlineGraceDays`. After that, a run tries to refresh the index first, and it stops with `plugin_registry_unavailable` only when that fails too:
 
 ```text
  ▸    checkmate 1.0.0 was not run, because the registry index cannot be trusted: The registry index was last refreshed 44 days ago, so installed plugins cannot run until it is refreshed. Reconnect and run: auth0 plugin search.
@@ -115,6 +117,7 @@ These errors have a reason:
 
 | Reason | What it means | What to do |
 | --- | --- | --- |
+| `plugin_registry_no_root` | This build of the CLI has no root of trust for the registry, so it cannot verify any index. The message is `this build of the auth0 CLI cannot use the plugin registry yet. Update the auth0 CLI to a release that supports plugins: no trusted registry keys are embedded in this build`. | Update the CLI to a release that supports plugins. Reconnecting does not help. |
 | `plugin_reference` | The plugin name or version is not valid. | Names use lowercase letters, digits and hyphens, and start with a letter or digit. A version has the form `MAJOR.MINOR.PATCH`, with an optional prerelease such as `-beta.1`. Build metadata, uppercase letters and a leading `v` are refused. To install an exact version, use `auth0 plugin install name@version`. |
 | `plugin_name_reserved` | The plugin has the name of a core command. | The plugin cannot be installed under that name. The message says `auth0 already has a command named "<name>". Plugin names cannot shadow core commands`. |
 | `plugin_not_installed` | `update`, `uninstall` or `approve` named a plugin that is not installed. | Install it first, or check the spelling. The message lists the installed plugins, or says that none are installed. |
@@ -200,13 +203,13 @@ A call can also fail because Auth0 answered it with an error, and a scope does n
         GET /api/v2/hooks: 403 hooks_not_allowed, "Hooks are not allowed for this tenant, please use Actions instead."
 ```
 
-The proxy tells two kinds of 403 apart. A 403 with the error code `insufficient_scope` is about scopes. Either the proxy denied the call because the command did not declare the scope, or Auth0 refused it because your login does not have the scope. Any other 403, and a 401, reaches the plugin as it is and is listed in the summary as refused by Auth0, with the message of Auth0 that says what is wrong. Any other 4xx answer of Auth0, such as a 404 for something the tenant does not have or a 429 for too many requests, also reaches the plugin as it is, but it is a normal answer that the plugin handles and is not listed. Wait and run again for a 429. For a refusal, the plugin's owner can help.
+The proxy tells two kinds of 403 apart. A 403 with the error code `insufficient_scope` is about scopes. Either the proxy denied the call because the command did not declare the scope, or Auth0 refused it because your login does not have the scope. Any other 403 reaches the plugin as it is and is listed in the summary as refused by Auth0, with the message of Auth0 that says what is wrong. Any other 4xx answer of Auth0, such as a 404 for something the tenant does not have or a 429 for too many requests, also reaches the plugin as it is, but it is a normal answer that the plugin handles and is not listed. Wait and run again for a 429. For a refusal, the plugin's owner can help. A 401 does not reach the plugin, because the proxy renews the token and sends the call again, see [A session that ends during a run](#a-session-that-ends-during-a-run).
 
 The summary can also have a third part for calls that the proxy rejected for another reason, such as a `Host` header that is not the proxy's own, a path that is not in its canonical form, a method that is not allowed, an ambiguous path or a forbidden path. It reads `N API calls were rejected by the proxy, not a scope problem:`, and the failed run lists these calls with the `kind` `rejected`. Declaring a scope does not fix them.
 
 ### A session that ends during a run
 
-A user login cannot be renewed while the plugin runs. When the session ends in the middle of a run, the plugin gets `session_expired`. Run `auth0 login` and start the command again. The CLI also warns before a run when the session ends before the command's timeout. In agent mode that warning is added to the error of a run that fails. See [Session limits](contract.md#session-limits) for what a plugin should do.
+A user login cannot be renewed while the plugin runs. When the session ends in the middle of a run, the plugin gets `session_expired`. The same happens when you log out of the tenant during the run. Run `auth0 login` and start the command again. The CLI also warns before a run when the session ends before the command's timeout. In agent mode that warning is added to the error of a run that fails. See [Session limits](contract.md#session-limits) for what a plugin should do.
 
 ## Author commands
 

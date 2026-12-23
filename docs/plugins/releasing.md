@@ -40,10 +40,10 @@ The workflows listen to `main`. If your default branch has another name, change 
 
 The version lives in the `version` field of `plugin.json`. The tag is `v` followed by the version, and the archives carry the version in their names.
 
-- Use `MAJOR.MINOR.PATCH` with an optional prerelease after a hyphen, such as `1.0.0` or `1.0.0-beta.1`, without a leading `v`. Prerelease identifiers are separated by dots and use lowercase letters, digits and hyphens, and numeric identifiers have no leading zeros. The whole version is at most 64 characters.
+- Use `MAJOR.MINOR.PATCH` with an optional prerelease after a hyphen, such as `1.0.0` or `1.0.0-beta.1`, without a leading `v`. Prerelease identifiers are separated by dots and use lowercase letters, digits and hyphens, and numeric identifiers have no leading zeros. The numbers have at most 19 digits, and the whole version is at most 64 characters.
 - A version with a prerelease is shown to people as a beta, with a tag such as `[beta]`. The version alone decides this, so there is nothing else to set in `plugin.json`.
 - Versions are ordered by semantic version precedence, so `1.0.0-beta.2` is lower than `1.0.0-beta.10`, which is lower than `1.0.0-rc.1`, which is lower than `1.0.0`.
-- The release command and the workflow accept a prerelease such as `1.0.0-rc.1` when you give the exact version. They refuse build metadata such as `1.0.0+build.5`, and so does the CLI everywhere else, because the tag and the archive names carry the version.
+- The release command and the workflow accept a prerelease such as `1.0.0-rc.1` when you give the exact version. They refuse build metadata such as `1.0.0+build.5` and a prerelease with capital letters such as `1.0.0-RC.1`, and so does the CLI everywhere else, because the tag and the archive names carry the version.
 - In the TypeScript project, `package.json` may have a `version` too. If it does, it must match `plugin.json`, and the release command keeps the two in step.
 
 ## Start a release
@@ -87,11 +87,11 @@ M README.md
 ```
 
 ```text
-release: "bogus" is not patch, minor, major or a semantic version such as 1.2.3 (no build metadata).
+release: "bogus" is not patch, minor, major or a semantic version such as 1.2.3 (lowercase, no build metadata, at most 64 characters).
 ```
 
 ```text
-release: "v1.0.0" is not patch, minor, major or a semantic version such as 1.2.3 (no build metadata). Write 1.0.0 without the v.
+release: "v1.0.0" is not patch, minor, major or a semantic version such as 1.2.3 (lowercase, no build metadata, at most 64 characters). Write 1.0.0 without the v.
 ```
 
 It also refuses these cases:
