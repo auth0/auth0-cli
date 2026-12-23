@@ -10,15 +10,29 @@ import (
 	"strings"
 )
 
-// semver matches a semantic version without build metadata.
-var semver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$`)
+// maxVersionLength is the longest version that the Auth0 CLI accepts in plugin.json.
+const maxVersionLength = 64
+
+// semver matches the versions that the Auth0 CLI accepts in plugin.json: numbers
+// of at most 19 digits and a lowercase prerelease, without build metadata. It
+// follows the version pattern of the plugin schema.
+var semver = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(-(0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*))*)?$`)
+
+// validVersion reports whether s is a version that the Auth0 CLI accepts.
+func validVersion(s string) bool {
+	return len(s) <= maxVersionLength && semver.MatchString(s)
+}
 
 // nextVersion returns the version that request (patch, minor, major or an exact
 // version) leads to.
 func nextVersion(current, request string) (string, error) {
-	parts := semver.FindStringSubmatch(current)
+	var parts []string
+	if len(current) <= maxVersionLength {
+		parts = semver.FindStringSubmatch(current)
+	}
+
 	if parts == nil {
-		return "", fmt.Errorf("the version %q in plugin.json is not a semantic version such as 1.2.3", current)
+		return "", fmt.Errorf("the version %q in plugin.json is not a semantic version such as 1.2.3 (lowercase, no build metadata, at most %d characters)", current, maxVersionLength)
 	}
 
 	switch request {
@@ -52,13 +66,13 @@ func nextVersion(current, request string) (string, error) {
 		return fmt.Sprintf("%d.%d.%d", n[0], n[1], n[2]), nil
 	}
 
-	if !semver.MatchString(request) {
+	if !validVersion(request) {
 		hint := ""
-		if strings.HasPrefix(request, "v") && semver.MatchString(request[1:]) {
+		if strings.HasPrefix(request, "v") && validVersion(request[1:]) {
 			hint = fmt.Sprintf(" Write %s without the v.", request[1:])
 		}
 
-		return "", fmt.Errorf("%q is not patch, minor, major or a semantic version such as 1.2.3 (no build metadata).%s", request, hint)
+		return "", fmt.Errorf("%q is not patch, minor, major or a semantic version such as 1.2.3 (lowercase, no build metadata, at most %d characters).%s", request, maxVersionLength, hint)
 	}
 
 	if request == current {
@@ -127,7 +141,7 @@ func readVersion(doc []byte) (string, error) {
 // setVersion replaces the top-level "version" and leaves every other byte as it
 // was, so the diff of a release is one line.
 func setVersion(doc []byte, version string) ([]byte, error) {
-	if !semver.MatchString(version) {
+	if !validVersion(version) {
 		return nil, fmt.Errorf("%q is not a semantic version", version)
 	}
 
