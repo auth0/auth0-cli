@@ -135,6 +135,15 @@ func (c *Client) loadCached() (*Index, state, error) {
 		return nil, state{}, err
 	}
 
+	// The state is stored before the roots, so roots that end before the root of the
+	// state are what a refresh left that was interrupted in between. The files next
+	// to them were signed by keys that the newer root may have replaced, and the
+	// highest version in the state can be lower than the version of that index, so
+	// it would not be refused below.
+	if version := chain.Root.Signed.Version; version < current.RootVersion {
+		return nil, state{}, rootRollbackError(version, current.RootVersion)
+	}
+
 	targetsData, err := c.readCacheFile(metadataFilePath(targetsFileName), maxMetadataBytes)
 	if err != nil {
 		return nil, state{}, notCachedOr(err)

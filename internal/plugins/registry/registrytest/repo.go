@@ -281,6 +281,15 @@ func (r *Repo) GrowRootKeys(n int) {
 	r.nextRoot(r.roleKeys[RoleRoot])
 }
 
+// SetMetadataVersions sets the versions of the targets, snapshot and timestamp
+// metadata that were signed last, so that the next publish signs the versions
+// after them. It lets a test sign metadata with lower versions than the metadata
+// that was signed before, as a registry does that starts over with new keys
+// after the old ones were stolen.
+func (r *Repo) SetMetadataVersions(targets, snapshot, timestamp int64) {
+	r.targets, r.snapshot, r.timestamp = targets, snapshot, timestamp
+}
+
 // SignWithRetiredKey makes the repository sign the next metadata of the role
 // with the key that was retired last instead of its current key, which a client
 // must reject once the root says that key is no longer the one.

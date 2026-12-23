@@ -62,15 +62,8 @@ func (s *Store) resolve(ctx context.Context, index *registry.Index, id, requeste
 		return plan{}, &RevokedError{ID: id, Version: version, Reason: revocation.Reason}
 	}
 
-	if record.Engines != nil {
-		met, err := plugins.EnginesSatisfied(record.Engines.Auth0CLI, s.CLIVersion)
-		if err != nil {
-			return plan{}, fmt.Errorf("%s %s: %w", id, version, err)
-		}
-
-		if !met {
-			return plan{}, &EnginesError{ID: id, Version: version, Requires: record.Engines.Auth0CLI, CLIVersion: s.CLIVersion}
-		}
+	if err := CheckEngines(id, version, record.Engines, s.CLIVersion); err != nil {
+		return plan{}, err
 	}
 
 	// A machine that is not a plugin platform gives an empty platform, which no
@@ -99,6 +92,28 @@ func (s *Store) resolve(ctx context.Context, index *registry.Index, id, requeste
 	}
 
 	return plan{id: id, version: version, record: record, artifact: artifact, policy: policy, pinned: requested != ""}, nil
+}
+
+// CheckEngines checks that the CLI version meets the engines of a plugin version.
+// It returns an *EnginesError when it does not, and another error when the
+// constraint cannot be read, so a constraint that is not valid is never taken as
+// met. A version with no engines needs nothing. A CLI version that cannot be
+// compared, such as the one of a local build, meets any constraint.
+func CheckEngines(id, version string, engines *plugins.Engines, cliVersion string) error {
+	if engines == nil {
+		return nil
+	}
+
+	met, err := plugins.EnginesSatisfied(engines.Auth0CLI, cliVersion)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", id, version, err)
+	}
+
+	if !met {
+		return &EnginesError{ID: id, Version: version, Requires: engines.Auth0CLI, CLIVersion: cliVersion}
+	}
+
+	return nil
 }
 
 // versions returns the versions of a plugin.

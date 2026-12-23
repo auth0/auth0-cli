@@ -1,6 +1,7 @@
 package registry_test
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -46,6 +47,9 @@ func TestLoad_ReVerifiesTheWholeCache(t *testing.T) {
 	tests := []struct {
 		name   string
 		damage func(t *testing.T, f *fixture)
+
+		// Want is the error, which is ErrSignatureInvalid when it is nil.
+		want error
 	}{
 		{
 			name: "a targets file with another version",
@@ -109,12 +113,14 @@ func TestLoad_ReVerifiesTheWholeCache(t *testing.T) {
 			damage: func(_ *testing.T, f *fixture) {
 				require.NoError(f.t, os.Remove(filepath.Join(f.dir, "roots", "2.root.json")))
 			},
+			want: registry.ErrRollback,
 		},
 		{
 			name: "the last root of the chain that is gone",
 			damage: func(_ *testing.T, f *fixture) {
 				require.NoError(f.t, os.Remove(filepath.Join(f.dir, "roots", "4.root.json")))
 			},
+			want: registry.ErrRollback,
 		},
 		{
 			name: "targets metadata of another repository",
@@ -134,7 +140,7 @@ func TestLoad_ReVerifiesTheWholeCache(t *testing.T) {
 			index, _, err := client.Load(t.Context())
 
 			assert.Nil(t, index)
-			assert.ErrorIs(t, err, registry.ErrSignatureInvalid)
+			assert.ErrorIs(t, err, cmp.Or(test.want, error(registry.ErrSignatureInvalid)))
 		})
 	}
 
