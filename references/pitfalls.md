@@ -14,4 +14,6 @@
 
 7. **Enabling telemetry/crash reporting for dev builds.** Both analytics and Sentry intentionally no-op when `buildinfo.Version` is empty or `dev`. Don't remove those guards.
 
-8. **`godot` lint failures.** Comments must be complete sentences ending in a period — an easy lint miss on new code.
+8. **Tests that pass on macOS and Linux but fail on Windows.** CI also runs the plugin tests on Windows. `.gitattributes` keeps every file at LF there, so do not remove that rule. For text that did not come from Git, such as command output, handle `\r\n` in the test. Build paths with `filepath.Join`, and skip checks of file permissions on Windows.
+
+9. **`godot` lint failures.** Comments must be complete sentences ending in a period — an easy lint miss on new code.
