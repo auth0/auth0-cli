@@ -84,6 +84,8 @@ func (t *Tracker) track(eventName string, id string, properties map[string]strin
 }
 
 func (t *Tracker) sendEvent(event *event) {
+	defer t.wg.Done()
+
 	jsonEvent, err := json.Marshal(event)
 	if err != nil {
 		return
@@ -103,8 +105,6 @@ func (t *Tracker) sendEvent(event *event) {
 		return
 	}
 
-	// Defers execute in LIFO order.
-	defer t.wg.Done()
 	defer func() {
 		_ = resp.Body.Close()
 	}()

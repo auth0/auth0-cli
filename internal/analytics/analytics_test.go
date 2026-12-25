@@ -1,11 +1,16 @@
 package analytics
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/auth0/auth0-cli/internal/buildinfo"
 )
 
 func TestGenerateEventName(t *testing.T) {
@@ -72,4 +77,51 @@ func TestNewEvent(t *testing.T) {
 		assert.Equal(t, "auth", event.Properties["error_class"])
 		assert.Equal(t, runtime.GOOS, event.Properties[osKey])
 	})
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestTrackerWait(t *testing.T) {
+	tests := []struct {
+		name      string
+		transport roundTripperFunc
+	}{
+		{
+			name: "returns once the event is sent",
+			transport: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			},
+		},
+		{
+			name: "returns once the event fails to send",
+			transport: func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection refused")
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("AUTH0_CLI_ANALYTICS", "true")
+
+			originalVersion, originalTransport := buildinfo.Version, http.DefaultTransport
+			t.Cleanup(func() {
+				buildinfo.Version, http.DefaultTransport = originalVersion, originalTransport
+			})
+			buildinfo.Version, http.DefaultTransport = "1.0.0", test.transport
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+
+			tracker := NewTracker()
+			tracker.TrackCommandRun("auth0 apps list", "id", nil)
+			tracker.Wait(ctx)
+
+			assert.NoError(t, ctx.Err(), "Wait should return before its context expires")
+		})
+	}
 }
