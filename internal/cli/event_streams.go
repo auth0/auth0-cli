@@ -811,7 +811,7 @@ func redeliverEventStreamCmd(cli *cli) *cobra.Command {
 				inputs.StreamID = args[0]
 			}
 			if len(args) == 2 {
-				inputs.DeliveryIDs = strings.Split(args[1], ",")
+				inputs.DeliveryIDs = parseCommaSeparated(args[1])
 			}
 
 			if inputs.StreamID == "" {
@@ -876,7 +876,13 @@ func redeliverManyEventStreamCmd(cli *cli) *cobra.Command {
 			var req management.BulkRedeliverRequest
 
 			if inputs.EventType != "" {
-				types := strings.Split(inputs.EventType, ",")
+				types := parseCommaSeparated(inputs.EventType)
+				if len(types) == 0 {
+					return usageError{
+						err:    fmt.Errorf("invalid --type value %q: expected one or more comma-separated event types", inputs.EventType),
+						reason: "invalid_flag_value",
+					}
+				}
 				req.EventTypes = &types
 			}
 
@@ -1036,4 +1042,15 @@ func promptForDeliveryIDs(cmd *cobra.Command, cli *cli, streamID string) ([]stri
 	}
 
 	return selectedIDs, nil
+}
+
+// parseCommaSeparated splits a comma-separated string into trimmed, non-empty values.
+func parseCommaSeparated(raw string) []string {
+	var items []string
+	for part := range strings.SplitSeq(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			items = append(items, part)
+		}
+	}
+	return items
 }

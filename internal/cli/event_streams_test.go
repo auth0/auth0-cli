@@ -7,9 +7,9 @@ import (
 
 	"github.com/auth0/go-auth0/management"
 	"github.com/spf13/cobra"
-	"go.uber.org/mock/gomock"
-
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/auth0/auth0-cli/internal/auth0"
 	"github.com/auth0/auth0-cli/internal/auth0/mock"
@@ -102,4 +102,161 @@ func TestEventStreamPickerOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRedeliverEventStreamCmd(t *testing.T) {
+	t.Run("trims whitespace and skips empty delivery IDs", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		gomock.InOrder(
+			eventStreamAPI.EXPECT().Redeliver(gomock.Any(), "est_123", "evt_a").Return(nil),
+			eventStreamAPI.EXPECT().Redeliver(gomock.Any(), "est_123", "evt_b").Return(nil),
+			eventStreamAPI.EXPECT().Redeliver(gomock.Any(), "est_123", "evt_c").Return(nil),
+		)
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", " evt_a , evt_b , , evt_c , "})
+
+		require.NoError(t, cmd.Execute())
+	})
+
+	t.Run("returns non-interactive error when delivery IDs are only whitespace and commas", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+			noInput:  true,
+		}
+
+		cmd := redeliverEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", " , , "})
+
+		err := cmd.Execute()
+		assert.EqualError(t, err, "missing delivery IDs in non-interactive mode: pass them as the second argument, for example `evt_abc123,evt_def456`")
+	})
+
+	t.Run("redelivers comma-separated delivery IDs without whitespace", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		gomock.InOrder(
+			eventStreamAPI.EXPECT().Redeliver(gomock.Any(), "est_123", "evt_a").Return(nil),
+			eventStreamAPI.EXPECT().Redeliver(gomock.Any(), "est_123", "evt_b").Return(nil),
+		)
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", "evt_a,evt_b"})
+
+		require.NoError(t, cmd.Execute())
+	})
+}
+
+func TestRedeliverManyEventStreamCmd(t *testing.T) {
+	t.Run("trims whitespace and skips empty event types", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		eventStreamAPI.EXPECT().
+			RedeliverMany(gomock.Any(), "est_123", gomock.Any()).
+			DoAndReturn(func(_ context.Context, _ string, req *management.BulkRedeliverRequest, _ ...management.RequestOption) error {
+				require.NotNil(t, req.EventTypes)
+				assert.Equal(t, []string{"user.created", "user.deleted", "user.updated"}, *req.EventTypes)
+				return nil
+			})
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverManyEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", "--type", " user.created , user.deleted , , user.updated , "})
+
+		require.NoError(t, cmd.Execute())
+	})
+
+	t.Run("rejects --type containing only whitespace and commas", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverManyEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", "--type", " , , "})
+
+		err := cmd.Execute()
+		var usageErr usageError
+		require.ErrorAs(t, err, &usageErr)
+		assert.Equal(t, "invalid_flag_value", usageErr.reason)
+		assert.ErrorContains(t, err, "invalid --type value")
+	})
+
+	t.Run("omits event types when --type is not provided", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		eventStreamAPI.EXPECT().
+			RedeliverMany(gomock.Any(), "est_123", gomock.Any()).
+			DoAndReturn(func(_ context.Context, _ string, req *management.BulkRedeliverRequest, _ ...management.RequestOption) error {
+				assert.Nil(t, req.EventTypes)
+				return nil
+			})
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverManyEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123"})
+
+		require.NoError(t, cmd.Execute())
+	})
+
+	t.Run("omits event types when --type is empty", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		eventStreamAPI.EXPECT().
+			RedeliverMany(gomock.Any(), "est_123", gomock.Any()).
+			DoAndReturn(func(_ context.Context, _ string, req *management.BulkRedeliverRequest, _ ...management.RequestOption) error {
+				assert.Nil(t, req.EventTypes)
+				return nil
+			})
+
+		c := &cli{
+			api:      &auth0.API{EventStream: eventStreamAPI},
+			renderer: testRenderer(),
+		}
+
+		cmd := redeliverManyEventStreamCmd(c)
+		cmd.SetArgs([]string{"est_123", "--type="})
+
+		require.NoError(t, cmd.Execute())
+	})
 }
