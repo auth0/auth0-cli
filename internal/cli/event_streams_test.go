@@ -10,6 +10,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/auth0/auth0-cli/internal/auth0"
 	"github.com/auth0/auth0-cli/internal/auth0/mock"
@@ -85,7 +86,7 @@ func TestEventStreamPickerOptions(t *testing.T) {
 
 			eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
 			eventStreamAPI.EXPECT().
-				List(gomock.Any()).
+				List(gomock.Any(), gomock.Any()).
 				Return(&management.EventStreamList{
 					EventStreams: test.eventStreams}, test.apiError)
 
@@ -102,4 +103,103 @@ func TestEventStreamPickerOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEventStreamPickerOptionsPagination(t *testing.T) {
+	t.Run("follows checkpoint pagination across pages", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		gomock.InOrder(
+			eventStreamAPI.EXPECT().
+				List(gomock.Any(), gomock.Any()).
+				Return(&management.EventStreamList{
+					EventStreams: []*management.EventStream{
+						{ID: auth0.String("est_1"), Name: auth0.String("first")},
+					},
+					List: management.List{Next: "checkpoint-2"},
+				}, nil),
+			eventStreamAPI.EXPECT().
+				List(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(&management.EventStreamList{
+					EventStreams: []*management.EventStream{
+						{ID: auth0.String("est_2"), Name: auth0.String("second")},
+					},
+				}, nil),
+		)
+
+		cli := &cli{
+			api: &auth0.API{EventStream: eventStreamAPI},
+		}
+
+		options, err := cli.eventStreamPickerOptions(context.Background())
+
+		require.NoError(t, err)
+		require.Len(t, options, 2)
+		assert.Equal(t, "est_1", options[0].value)
+		assert.Equal(t, "est_2", options[1].value)
+	})
+
+	t.Run("propagates an error on a later page", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+		gomock.InOrder(
+			eventStreamAPI.EXPECT().
+				List(gomock.Any(), gomock.Any()).
+				Return(&management.EventStreamList{
+					EventStreams: []*management.EventStream{
+						{ID: auth0.String("est_1"), Name: auth0.String("first")},
+					},
+					List: management.List{Next: "checkpoint-2"},
+				}, nil),
+			eventStreamAPI.EXPECT().
+				List(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(nil, errors.New("boom")),
+		)
+
+		cli := &cli{
+			api: &auth0.API{EventStream: eventStreamAPI},
+		}
+
+		_, err := cli.eventStreamPickerOptions(context.Background())
+
+		assert.ErrorContains(t, err, "boom")
+	})
+}
+
+func TestListEventStreamsCmdPagination(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	eventStreamAPI := mock.NewMockEventStreamAPI(ctrl)
+	gomock.InOrder(
+		eventStreamAPI.EXPECT().
+			List(gomock.Any(), gomock.Any()).
+			Return(&management.EventStreamList{
+				EventStreams: []*management.EventStream{
+					{ID: auth0.String("est_1"), Name: auth0.String("first")},
+				},
+				List: management.List{Next: "checkpoint-2"},
+			}, nil),
+		eventStreamAPI.EXPECT().
+			List(gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&management.EventStreamList{
+				EventStreams: []*management.EventStream{
+					{ID: auth0.String("est_2"), Name: auth0.String("second")},
+				},
+			}, nil),
+	)
+
+	cli := &cli{
+		api:      &auth0.API{EventStream: eventStreamAPI},
+		renderer: testRenderer(),
+	}
+
+	cmd := listEventStreamsCmd(cli)
+	cmd.SetArgs([]string{})
+
+	assert.NoError(t, cmd.Execute())
 }

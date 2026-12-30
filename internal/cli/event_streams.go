@@ -135,16 +135,16 @@ func listEventStreamsCmd(cli *cli) *cobra.Command {
 				}, inputs.Query)
 			}
 
-			var list *management.EventStreamList
+			var eventStreams []*management.EventStream
 
 			if err := ansi.Waiting(func() (err error) {
-				list, err = cli.api.EventStream.List(cmd.Context())
+				eventStreams, err = cli.listAllEventStreams(cmd.Context())
 				return err
 			}); err != nil {
 				return fmt.Errorf("failed to list event streams: %w", err)
 			}
 
-			return cli.renderer.EventStreamsList(list.EventStreams)
+			return cli.renderer.EventStreamsList(eventStreams)
 		},
 	}
 
@@ -984,14 +984,41 @@ func fetchRecentDeliveries(cmd *cobra.Command, cli *cli, streamID string) ([]*ma
 	return deliveries.Deliveries, nil
 }
 
+// listAllEventStreams fetches every event stream, following checkpoint
+// pagination until the API reports no further pages.
+func (c *cli) listAllEventStreams(ctx context.Context) ([]*management.EventStream, error) {
+	list, err := c.api.EventStream.List(ctx, management.Take(100))
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return nil, nil
+	}
+
+	eventStreams := append([]*management.EventStream{}, list.EventStreams...)
+	for list.HasNext() && list.Next != "" {
+		next := list.Next
+		list, err = c.api.EventStream.List(ctx, management.From(next), management.Take(100))
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			break
+		}
+		eventStreams = append(eventStreams, list.EventStreams...)
+	}
+
+	return eventStreams, nil
+}
+
 func (c *cli) eventStreamPickerOptions(ctx context.Context) (pickerOptions, error) {
-	list, err := c.api.EventStream.List(ctx)
+	eventStreams, err := c.listAllEventStreams(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var opts pickerOptions
-	for _, r := range list.EventStreams {
+	for _, r := range eventStreams {
 		label := fmt.Sprintf("%s %s", r.GetName(), ansi.Faint("("+r.GetID()+")"))
 
 		opts = append(opts, pickerOption{value: r.GetID(), label: label})
